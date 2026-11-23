@@ -28,11 +28,13 @@ const businessTables = [
 
 function parseArgs(args) {
   const reset = args.includes("--reset");
-  const files = args.filter((arg) => arg !== "--reset");
+  const merge = args.includes("--merge");
+  const files = args.filter((arg) => arg !== "--reset" && arg !== "--merge");
   if (files.length > 1)
-    throw new Error("Usage: pnpm seed [--reset] [path/to/database.sqlite]");
+    throw new Error("Usage: pnpm seed [--reset] [--merge] [path/to/database.sqlite]");
   return {
     reset,
+    merge,
     file: path.resolve(files[0] || path.join("build", "showcase-data.sqlite")),
   };
 }
@@ -87,8 +89,8 @@ function dateDaysAgo(days) {
   return date.toISOString().slice(0, 10);
 }
 
-function seed(store) {
-  store.saveCompanyProfile({
+function seed(store, { merge = false } = {}) {
+  if (!merge || !store.hasCompanyProfile()) store.saveCompanyProfile({
     name: "Crescent Trading Company",
     address: "Shop 12, Jodia Bazaar, Karachi",
     phone: "+92 21 3241 7788",
@@ -169,13 +171,14 @@ function seed(store) {
       accountType: "EXPENSE",
     },
   ];
-  accounts.forEach((account) =>
+  accounts.forEach((account) => {
+    if (merge && store.listAccounts().some((saved) => saved.code === account.code)) return;
     store.saveAccount({
       openingBalance: 0,
       openingBalanceSide: "DEBIT",
       ...account,
-    }),
-  );
+    });
+  });
 
 
   const items = [
@@ -363,11 +366,13 @@ function seed(store) {
   );
 
   const locations = ["Main Warehouse", "Saddar Branch", "Gulshan Outlet"];
-  locations.forEach((location) => store.saveLocation(location));
+  locations.forEach((location) => {
+    if (!store.listLocations().includes(location)) store.saveLocation(location);
+  });
   const products = items;
   for (const item of products)
     for (const location of locations)
-      store.addOpeningBalance({ itemCode: item.code, location, quantity: 18 });
+      store.addOpeningBalance({ itemCode: item.code, location, quantity: 120 });
 
   for (let i = 0; i < 36; i += 1) {
     const item = products[i % products.length];
@@ -562,7 +567,7 @@ function seed(store) {
   );
 }
 
-const { reset, file } = parseArgs(process.argv.slice(2));
+const { reset, merge, file } = parseArgs(process.argv.slice(2));
 if (reset) {
   for (const suffix of ["", "-wal", "-shm"])
     fs.rmSync(`${file}${suffix}`, { force: true });
@@ -572,10 +577,10 @@ if (reset) {
     `Reset database at ${file} and removed system application backups at ${backupDirectory}`,
   );
 }
-assertEmptyDatabase(file);
+if (!merge) assertEmptyDatabase(file);
 const store = openOfficeDatabase(file);
 try {
-  seed(store);
+  seed(store, { merge });
   console.log(`Seeded sample office data in ${file}`);
   console.log(
     "This dataset contains fictional parties, balanced opening balances, 96 challans, 24 vouchers, stock transfers, and all cheque statuses.",

@@ -24,14 +24,16 @@ export type Item = {
   code: string;
   description: string;
   unit: string;
-  brand?: string;
-  category?: string;
   saleRate?: number;
   purchaseRate: number;
   itemRate?: number;
   stockQuantity: number;
+  brands: string[];
+  categories: string[];
 };
 export type ItemAttributes = { brands: string[]; categories: string[] };
+export type ItemBrandDeletion = { attributes: ItemAttributes; usage: { items: number; challanLines: number } };
+export type ItemBrandUsage = { items: number; challanLines: number };
 export type ItemCategory = { id: number; name: string; description: string };
 export type Bank = {
   code: string;
@@ -190,6 +192,16 @@ export type AuditEvent = {
   action: string;
   details: string;
 };
+export type DataDependency = {
+  sourceTable: string;
+  sourceField: string;
+  targetTable: string;
+  targetField: string;
+  kind: string;
+  behavior: string;
+  count: number;
+  resolvedCount: number;
+};
 export type OfficeSession = {
   username: string;
   permissions: string[];
@@ -347,7 +359,7 @@ export type OfficeBridge = {
     }) => Promise<IssuedDeviceCredential>;
     revoke: (deviceId: string) => Promise<void>;
   };
-  audit: { list: () => Promise<AuditEvent[]> };
+  audit: { list: () => Promise<AuditEvent[]>; dependencies: () => Promise<DataDependency[]> };
   database: {
     backup: () => Promise<{ fileName: string; bytes: number; path: string }>;
     backupDirectory: () => Promise<{ directory: string }>;
@@ -409,6 +421,8 @@ export type OfficeBridge = {
       kind: "brand" | "category";
       value: string;
     }) => Promise<ItemAttributes>;
+    brandUsage: (name: string) => Promise<ItemBrandUsage>;
+    deleteBrand: (name: string) => Promise<ItemBrandDeletion>;
     renameCategory: (
       oldName: string,
       newName: string,
@@ -458,8 +472,6 @@ export type OfficeBridge = {
       quantity: number;
       date: string;
       rate: number;
-      brand: string;
-      category: string;
     }) => Promise<{
       itemCode: string;
       location: string;
@@ -474,8 +486,6 @@ export type OfficeBridge = {
       quantity: number;
       date: string;
       rate: number;
-      brand: string;
-      category: string;
     }) => Promise<void>;
     removeOpening: (id: number) => Promise<void>;
     transfer: (value: {

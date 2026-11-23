@@ -35,9 +35,13 @@ export function focusNextFormControl(current: HTMLElement) {
   return true;
 }
 
-export function focusNextFormControlAfterSelection(id?: string) {
+export function focusNextFormControlAfterSelection(id?: string, targetId?: string) {
   if (!id) return;
   window.requestAnimationFrame(() => {
+    if (targetId) {
+      document.getElementById(targetId)?.focus();
+      return;
+    }
     const current = document.getElementById(id);
     if (current instanceof HTMLElement) focusNextFormControl(current);
   });

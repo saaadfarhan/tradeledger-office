@@ -37,6 +37,10 @@ export function PrintDocument({
   total,
   challan,
   numericColumns = [],
+  landscape = false,
+  reportLayout = false,
+  reportFilters = [],
+  summaryFigures = [],
 }: {
   company: CompanyProfile | null;
   logo: string | null;
@@ -53,6 +57,10 @@ export function PrintDocument({
     location: string;
   };
   numericColumns?: string[];
+  landscape?: boolean;
+  reportLayout?: boolean;
+  reportFilters?: string[];
+  summaryFigures?: Array<{ label: string; value: string }>;
 }) {
   return createPortal(
     <div id="print-root" className="print-root" aria-hidden="true">
@@ -66,6 +74,10 @@ export function PrintDocument({
         total={total}
         challan={challan}
         numericColumns={numericColumns}
+        landscape={landscape}
+        reportLayout={reportLayout}
+        reportFilters={reportFilters}
+        summaryFigures={summaryFigures}
       />
     </div>,
     document.body,
@@ -85,6 +97,10 @@ export function PrintPreviewDialog({
   total,
   challan,
   numericColumns = [],
+  landscape = false,
+  reportLayout = false,
+  reportFilters = [],
+  summaryFigures = [],
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -104,6 +120,10 @@ export function PrintPreviewDialog({
     location: string;
   };
   numericColumns?: string[];
+  landscape?: boolean;
+  reportLayout?: boolean;
+  reportFilters?: string[];
+  summaryFigures?: Array<{ label: string; value: string }>;
 }) {
   const print = () => {
     onOpenChange(false);
@@ -112,14 +132,14 @@ export function PrintPreviewDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[94dvh] w-[min(96vw,64rem)] max-w-none sm:max-w-none flex-col gap-0 overflow-hidden p-0">
-        <DialogHeader className="shrink-0 border-b px-5 py-4">
+      <DialogContent className="flex max-h-[96dvh] w-[min(96vw,68rem)] max-w-none sm:max-w-none flex-col gap-0 overflow-hidden p-0">
+        <DialogHeader className="shrink-0 border-b px-5 py-3">
           <DialogTitle>Print preview · {title}</DialogTitle>
           <DialogDescription>
             Review the document details and page layout before printing.
           </DialogDescription>
         </DialogHeader>
-        <div className="min-h-0 flex-1 overflow-auto bg-muted/70 p-3 sm:p-6">
+        <div className="min-h-0 flex-1 overflow-auto bg-muted/70 p-2 sm:p-4">
           <PrintSheet
             preview
             company={company}
@@ -131,9 +151,13 @@ export function PrintPreviewDialog({
             total={total}
             challan={challan}
             numericColumns={numericColumns}
+            landscape={landscape}
+            reportLayout={reportLayout}
+            reportFilters={reportFilters}
+            summaryFigures={summaryFigures}
           />
         </div>
-        <DialogFooter className="shrink-0 items-center justify-between border-t px-5 py-3">
+        <DialogFooter className="shrink-0 items-center justify-between border-t p-6">
           <p className="mr-auto text-xs text-muted-foreground">
             A4 page · Printed{" "}
             {new Intl.DateTimeFormat(undefined, {
@@ -165,6 +189,10 @@ function PrintSheet({
   challan,
   numericColumns = [],
   preview = false,
+  landscape = false,
+  reportLayout = false,
+  reportFilters = [],
+  summaryFigures = [],
 }: {
   company: CompanyProfile | null;
   logo: string | null;
@@ -182,6 +210,10 @@ function PrintSheet({
   };
   numericColumns?: string[];
   preview?: boolean;
+  landscape?: boolean;
+  reportLayout?: boolean;
+  reportFilters?: string[];
+  summaryFigures?: Array<{ label: string; value: string }>;
 }) {
   const companyName = company?.name.trim() || "TradeLedger Office";
   const companyDetails = [
@@ -208,10 +240,10 @@ function PrintSheet({
 
   return (
     <article
-      className={`print-sheet${preview ? " print-preview-sheet" : ""}${challan ? " print-challan" : ""}`}
+      className={`print-sheet${preview ? " print-preview-sheet" : ""}${challan ? " print-challan" : ""}${landscape && !challan ? " print-landscape" : ""}${reportLayout && !challan ? " print-report" : ""}`}
     >
       <header className="print-company">
-        <div className="print-brand">
+        <div className={reportLayout ? "print-report-brand" : "print-brand"}>
           {logo && <img className="print-logo" src={logo} alt="" />}
           <div className="print-company-copy">
             <h1>{companyName}</h1>
@@ -224,21 +256,49 @@ function PrintSheet({
             )}
           </div>
         </div>
-        {challan ? (
+        {reportLayout ? (
+          <div className="print-report-title">
+            <h2>{title}</h2>
+            {subtitle && <p>{subtitle}</p>}
+          </div>
+        ) : challan ? (
           <div className="print-challan-title">
             <h2>{title}</h2>
           </div>
         ) : (
-          <p className="print-date">
-            Printed{" "}
-            {new Intl.DateTimeFormat("en-PK", {
-              timeZone: "Asia/Karachi",
-              dateStyle: "medium",
-              timeStyle: "short",
-            }).format(new Date())}{" "}
-            PKT
-          </p>
+          !reportLayout && (
+            <p className="print-date">
+              Printed{" "}
+              {new Intl.DateTimeFormat("en-PK", {
+                timeZone: "Asia/Karachi",
+                dateStyle: "medium",
+                timeStyle: "short",
+              }).format(new Date())}{" "}
+              PKT
+            </p>
+          )
         )}
+        {reportLayout && reportFilters.length > 0 ? (
+          <section
+            className="print-report-filter-section"
+            aria-label="Applied filters"
+          >
+            {!(["Stock Report", "Aging Report", "Party Ledger"].includes(title)) && <h3>Filters</h3>}
+            <dl className="print-report-filters">
+              {reportFilters.map((filter) => {
+                const separator = filter.indexOf(":");
+                const label = separator > -1 ? filter.slice(0, separator) : "Filter";
+                const value = separator > -1 ? filter.slice(separator + 1).trim() : filter;
+                return (
+                  <div key={filter}>
+                    <dt>{label}</dt>
+                    <dd>{value}</dd>
+                  </div>
+                );
+              })}
+            </dl>
+          </section>
+        ) : reportLayout ? <div aria-hidden="true" /> : null}
       </header>
       {challan && (
         <dl className="print-challan-meta">
@@ -261,12 +321,12 @@ function PrintSheet({
           <span>{challan.partyLabel || "Party"}</span>
           <strong>{challan.party}</strong>
         </div>
-      ) : (
+      ) : !reportLayout ? (
         <div className="print-document-heading">
           <h2>{title}</h2>
           {subtitle && <p>{subtitle}</p>}
         </div>
-      )}
+      ) : null}
       <table className="print-table">
         <thead>
           <tr>
@@ -301,6 +361,19 @@ function PrintSheet({
           ))}
         </tbody>
       </table>
+      {reportLayout && summaryFigures.length > 0 && (
+        <section className="print-report-summary" aria-label="Final report figures">
+          <h3>Final report figures</h3>
+          <dl>
+            {summaryFigures.map((figure) => (
+              <div key={figure.label}>
+                <dt>{figure.label}</dt>
+                <dd>{figure.value}</dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+      )}
       {total && (
         <p className={`print-total${challan ? " print-challan-total" : ""}`}>
           <span>{challan ? "Grand total" : "Total"}</span>

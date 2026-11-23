@@ -36,7 +36,8 @@ import {
   PrintPreviewDialog,
   requestPrint,
 } from "@/features/printing/PrintDocument";
-import { ConfirmActionDialog } from "@/components/feedback/ConfirmActionDialog";
+import { Checkbox } from "@/components/ui/checkbox";
+import { BulkDeleteDialog, TableSelectionToolbar, useRowSelection, useTableActionShortcuts } from "@/components/tables/RowSelection";
 import {
   Field,
   FormSelect,
@@ -129,7 +130,7 @@ export function VoucherEntryPage({
   const [editorOpen, setEditorOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [printVoucher, setPrintVoucher] = useState<Voucher | null>(null);
-  const [deleteVoucher, setDeleteVoucher] = useState<Voucher | null>(null);
+  const [deleteVouchers, setDeleteVouchers] = useState<string[]>([]);
   const [printPreviewOpen, setPrintPreviewOpen] = useState(false);
   const [newChequeOpen, setNewChequeOpen] = useState(false);
   const [newChequeSaving, setNewChequeSaving] = useState(false);
@@ -153,6 +154,11 @@ export function VoucherEntryPage({
           .toLowerCase()
           .includes(entryQuery.toLowerCase())),
   );
+  const { selectedIds, setSelectedIds, toggle, toggleAll } = useRowSelection(visible.map((voucher) => voucher.number));
+  useTableActionShortcuts(selectedIds, (voucherNumber) => {
+    const voucher = visible.find((entry) => entry.number === voucherNumber);
+    if (voucher) edit(voucher);
+  }, setDeleteVouchers);
   const clear = async () => {
     setEditing(false);
     setBaseline(null);
@@ -315,8 +321,7 @@ export function VoucherEntryPage({
     !line.debit &&
     !line.credit &&
     !line.chequeNumber;
-  const submit = async (event: React.FormEvent) => {
-    event.preventDefault();
+  const submit = async (addAnother = false) => {
     const enteredLines = lines.filter((line) => !isEmptyEntryLine(line));
     if (
       showJournalLineFields &&
@@ -350,8 +355,8 @@ export function VoucherEntryPage({
         update: editing,
         ...(editing && baseline ? { __baseline: baseline } : {}),
       });
-      await clear();
-      setEditorOpen(false);
+      if (addAnother) await clear();
+      else setEditorOpen(false);
     } catch (error) {
       toast.error(
         error instanceof Error ? error.message : "Could not save voucher",
@@ -557,7 +562,7 @@ export function VoucherEntryPage({
           <Card className="m-4 border-0 shadow-none">
             <CardContent className="pt-5">
               <form
-                onSubmit={(event) => void submit(event)}
+                onSubmit={(event) => { event.preventDefault(); void submit(); }}
                 className="flex flex-col gap-4"
               >
                 <FieldGroup className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -658,6 +663,7 @@ export function VoucherEntryPage({
                   >
                     Cancel
                   </Button>
+                  {!editing && <Button type="button" variant="secondary" onClick={() => void submit(true)} disabled={saving || accounts.length < 2}>{saving ? "Saving…" : "Post and add another"}</Button>}
                   <Button
                     data-operator-save
                     title="Save voucher (Ctrl+S)"
@@ -816,11 +822,13 @@ export function VoucherEntryPage({
             </div>
           </div>
         </CardHeader>
-        <CardContent className="pt-0">
+        <CardContent className="grid gap-3 pt-0">
+          <TableSelectionToolbar count={selectedIds.length} onDelete={() => setDeleteVouchers(selectedIds)} onClear={() => setSelectedIds([])} />
           <div className="overflow-x-auto">
             <Table filterable={false}>
               <TableHeader>
                 <TableRow>
+                  <TableHead className="w-10"><Checkbox aria-label="Select all vouchers" checked={visible.length > 0 && selectedIds.length === visible.length} indeterminate={selectedIds.length > 0 && selectedIds.length < visible.length} onCheckedChange={(checked) => toggleAll(checked === true)} /></TableHead>
                   <TableHead>Date</TableHead>
                   <TableHead>Number</TableHead>
                   <TableHead>Type</TableHead>
@@ -838,7 +846,8 @@ export function VoucherEntryPage({
                     0,
                   );
                   return (
-                    <TableRow key={voucher.number}>
+                    <TableRow key={voucher.number} data-state={selectedIds.includes(voucher.number) ? "selected" : undefined}>
+                      <TableCell><Checkbox aria-label={`Select voucher ${voucher.number}`} checked={selectedIds.includes(voucher.number)} onCheckedChange={() => toggle(voucher.number)} /></TableCell>
                       <TableCell>{voucher.date}</TableCell>
                       <TableCell className="font-medium">
                         {voucher.number}
@@ -889,7 +898,7 @@ export function VoucherEntryPage({
                             variant="ghost"
                             title="Delete voucher"
                             aria-label="Delete voucher"
-                            onClick={() => setDeleteVoucher(voucher)}
+                            onClick={() => setDeleteVouchers([voucher.number])}
                           >
                             <Trash2 />
                           </Button>
@@ -913,27 +922,7 @@ export function VoucherEntryPage({
           </div>
         </CardContent>
       </Card>
-      <ConfirmActionDialog
-        open={deleteVoucher !== null}
-        onOpenChange={(open) => {
-          if (!open) setDeleteVoucher(null);
-        }}
-        title={`Delete voucher ${deleteVoucher?.number ?? ""}?`}
-        description="This permanently removes the voucher from the saved entries."
-        confirmLabel="Delete voucher"
-        onConfirm={() => {
-          const target = deleteVoucher;
-          setDeleteVoucher(null);
-          if (target)
-            void onDelete(target.number).catch((error) =>
-              toast.error(
-                error instanceof Error
-                  ? error.message
-                  : "Could not delete voucher",
-              ),
-            );
-        }}
-      />
+      <BulkDeleteDialog ids={deleteVouchers} label="voucher" onOpenChange={(open) => { if (!open) setDeleteVouchers([]); }} onDelete={onDelete} onDeleted={(deleted) => setSelectedIds((current) => current.filter((number) => !deleted.includes(number)))} />
       {printVoucher && (
         <>
           <PrintDocument

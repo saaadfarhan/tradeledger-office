@@ -74,7 +74,7 @@ contextBridge.exposeInMainWorld('office', Object.freeze({
     create: (value) => invoke('devices:create', value),
     revoke: (deviceId) => invoke('devices:revoke', deviceId),
   },
-  audit: { list: () => invoke('audit:list') },
+  audit: { list: () => invoke('audit:list'), dependencies: () => invoke('audit:dependencies') },
   database: {
     backup: () => invoke('database:backup'),
     backupDirectory: () => invoke('database:backup-directory'),
@@ -103,6 +103,8 @@ contextBridge.exposeInMainWorld('office', Object.freeze({
     categories: () => invoke('items:categories'),
     saveCategory: (value) => invoke('items:category:save', value),
     addAttribute: (value) => invoke('items:attribute:add', value),
+    brandUsage: (name) => invoke('items:brand:usage', name),
+    deleteBrand: (name) => invoke('items:brand:delete', name),
     renameCategory: (oldName, newName) => invoke('items:category:rename', oldName, newName),
     deleteCategory: (name) => invoke('items:category:delete', name),
     save: (value) => invoke('items:save', value),

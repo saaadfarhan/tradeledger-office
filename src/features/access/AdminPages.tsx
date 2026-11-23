@@ -11,6 +11,7 @@ import {
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Card,
   CardContent,
@@ -39,16 +40,18 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type {
   AuditEvent,
+  DataDependency,
   AuthorizedDevice,
   OfficeUser,
   UserPermissionPreset,
 } from "@/types";
 import { ConfirmActionDialog } from "@/components/feedback/ConfirmActionDialog";
 import { FormSectionHeading } from "@/components/forms/FormSectionHeading";
-import { pageNames, permissionPages } from "@/app/navigation";
+import { pageNames, permissionPageNames, permissionPages } from "@/app/navigation";
 import { Field } from "@/components/forms/Fields";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { focusNextFormControlAfterSelection } from "@/lib/form-navigation";
+import { BulkDeleteDialog, TableSelectionToolbar, useRowSelection, useTableActionShortcuts } from "@/components/tables/RowSelection";
 
 export function UserRightsPage({
   currentUsername,
@@ -79,6 +82,7 @@ export function UserRightsPage({
   const [sheetOpen, setDialogOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [deleteUserOpen, setDeleteUserOpen] = useState(false);
+  const [deleteUserNames, setDeleteUserNames] = useState<string[]>([]);
   const [devices, setDevices] = useState<AuthorizedDevice[]>([]);
   const [deviceUser, setDeviceUser] = useState("");
   const [deviceName, setDeviceName] = useState("");
@@ -131,15 +135,6 @@ export function UserRightsPage({
         .catch(() => {});
     });
   }, [isAdministrator]);
-  const reset = () => {
-    setUsername("");
-    setPassword("");
-    setMacAddress("");
-    setPermissions([]);
-    setActivePreset("");
-    setEditing(false);
-    setDialogOpen(false);
-  };
   const selectUser = (user: OfficeUser) => {
     if (!isAdministrator) return;
     setUsername(user.username);
@@ -150,6 +145,12 @@ export function UserRightsPage({
     setEditing(true);
     setDialogOpen(true);
   };
+  const selectableUserNames = users.filter((user) => user.username !== currentUsername).map((user) => user.username);
+  const { selectedIds: selectedUserNames, setSelectedIds: setSelectedUserNames, toggle: toggleUser, toggleAll: toggleAllUsers } = useRowSelection(selectableUserNames);
+  useTableActionShortcuts(selectedUserNames, (selected) => {
+    const user = users.find((entry) => entry.username === selected);
+    if (user) selectUser(user);
+  }, setDeleteUserNames);
   const newUser = () => {
     if (!isAdministrator) return;
     setUsername("");
@@ -166,7 +167,7 @@ export function UserRightsPage({
     setSaving(true);
     try {
       await onSave({ username, password, permissions, macAddress });
-      reset();
+      setDialogOpen(false);
     } catch (error) {
       toast.error(
         error instanceof Error ? error.message : "Could not save user",
@@ -179,7 +180,7 @@ export function UserRightsPage({
     if (!isAdministrator) return;
     try {
       await onDelete(username);
-      reset();
+      setDialogOpen(false);
     } catch (error) {
       toast.error(
         error instanceof Error ? error.message : "Could not delete user",
@@ -359,9 +360,11 @@ export function UserRightsPage({
                 )}
               </div>
               <div className="hidden overflow-x-auto md:block">
+                <TableSelectionToolbar count={selectedUserNames.length} onClear={() => setSelectedUserNames([])} onDelete={() => setDeleteUserNames(selectedUserNames)} />
                 <Table>
                   <TableHeader>
                     <TableRow>
+                      <TableHead className="w-10"><Checkbox aria-label="Select all other users" checked={selectableUserNames.length > 0 && selectableUserNames.every((name) => selectedUserNames.includes(name))} indeterminate={selectableUserNames.some((name) => selectedUserNames.includes(name)) && !selectableUserNames.every((name) => selectedUserNames.includes(name))} onCheckedChange={(checked) => toggleAllUsers(checked)} /></TableHead>
                       <TableHead>User name</TableHead>
                       <TableHead>Accessible pages</TableHead>
                       <TableHead className="text-right">Action</TableHead>
@@ -369,7 +372,8 @@ export function UserRightsPage({
                   </TableHeader>
                   <TableBody>
                     {users.map((user) => (
-                      <TableRow key={user.username}>
+                      <TableRow key={user.username} data-state={selectedUserNames.includes(user.username) ? "selected" : undefined}>
+                        <TableCell><Checkbox aria-label={`Select user ${user.username}`} disabled={user.username === currentUsername} checked={selectedUserNames.includes(user.username)} onCheckedChange={() => toggleUser(user.username)} /></TableCell>
                         <TableCell className="font-medium">
                           {user.username}
                           {user.username === currentUsername && (
@@ -400,7 +404,7 @@ export function UserRightsPage({
                     {!users.length && (
                       <TableRow>
                         <TableCell
-                          colSpan={3}
+                          colSpan={4}
                           className="h-20 text-center text-muted-foreground"
                         >
                           No users.
@@ -665,14 +669,6 @@ export function UserRightsPage({
         onOpenChange={(open) => {
           if (!isAdministrator) return;
           setDialogOpen(open);
-          if (!open) {
-            setUsername("");
-            setPassword("");
-            setMacAddress("");
-            setPermissions([]);
-            setActivePreset("");
-            setEditing(false);
-          }
         }}
       >
         <DialogContent
@@ -800,7 +796,7 @@ export function UserRightsPage({
                       <input
                         className="size-4 accent-primary"
                         type="checkbox"
-                        checked={permissions.includes(pageNames[key])}
+                        checked={permissions.includes(permissionPageNames[key])}
                         disabled={
                           editing &&
                           username === currentUsername &&
@@ -810,9 +806,9 @@ export function UserRightsPage({
                           setActivePreset("");
                           setPermissions((current) =>
                             event.target.checked
-                              ? [...current, pageNames[key]]
+                              ? [...current, permissionPageNames[key]]
                               : current.filter(
-                                  (entry) => entry !== pageNames[key],
+                                  (entry) => entry !== permissionPageNames[key],
                                 ),
                           );
                         }}
@@ -849,7 +845,7 @@ export function UserRightsPage({
                   className="w-full"
                   type="button"
                   variant="outline"
-                  onClick={reset}
+                  onClick={() => setDialogOpen(false)}
                 >
                   Cancel
                 </Button>
@@ -933,13 +929,13 @@ export function UserRightsPage({
                       <input
                         className="size-4 accent-primary"
                         type="checkbox"
-                        checked={presetPermissions.includes(pageNames[key])}
+                        checked={presetPermissions.includes(permissionPageNames[key])}
                         onChange={(event) =>
                           setPresetPermissions((current) =>
                             event.target.checked
-                              ? [...current, pageNames[key]]
+                              ? [...current, permissionPageNames[key]]
                               : current.filter(
-                                  (value) => value !== pageNames[key],
+                                  (value) => value !== permissionPageNames[key],
                                 ),
                           )
                         }
@@ -981,6 +977,7 @@ export function UserRightsPage({
         confirmLabel="Remove preset"
         onConfirm={() => void deletePreset()}
       />
+      <BulkDeleteDialog ids={deleteUserNames} label="user" pluralLabel="users" onOpenChange={(open) => { if (!open) setDeleteUserNames([]); }} onDelete={onDelete} onDeleted={(deleted) => setSelectedUserNames((current) => current.filter((name) => !deleted.includes(name)))}/>
       <ConfirmActionDialog
         open={deleteUserOpen}
         onOpenChange={setDeleteUserOpen}
@@ -1004,6 +1001,11 @@ export function AuditLogPage({
   onRefresh: () => void;
 }) {
   const [filter, setFilter] = useState("");
+  const [dependencies, setDependencies] = useState<DataDependency[]>([]);
+  const refreshDependencies = () => void window.office.audit.dependencies().then(setDependencies).catch((error) => toast.error(error instanceof Error ? error.message : "Could not load data dependencies"));
+  useEffect(() => {
+    refreshDependencies();
+  }, []);
   const visible = events.filter((event) =>
     `${event.eventTime} ${event.username} ${event.action} ${event.details}`
       .toLowerCase()
@@ -1018,11 +1020,17 @@ export function AuditLogPage({
             value={filter}
             onChange={(event) => setFilter(event.target.value)}
           />
-          <Button variant="outline" onClick={onRefresh}>
+          <Button variant="outline" onClick={() => { onRefresh(); refreshDependencies(); }}>
             <RefreshCw data-icon="inline-start" />
             Refresh
           </Button>
         </div>} />
+      <Tabs defaultValue="changes" className="gap-4">
+      <TabsList className="grid w-full grid-cols-2 sm:w-fit">
+        <TabsTrigger value="changes">Change log</TabsTrigger>
+        <TabsTrigger value="dependencies">Data dependencies</TabsTrigger>
+      </TabsList>
+      <TabsContent value="changes" className="mt-0">
       <Card>
         <CardContent className="p-4 sm:p-5">
           <div className="overflow-x-auto">
@@ -1065,6 +1073,34 @@ export function AuditLogPage({
           </div>
         </CardContent>
       </Card>
+      </TabsContent>
+      <TabsContent value="dependencies" className="mt-0">
+        <Card>
+          <CardHeader>
+            <CardTitle>Data dependency audit</CardTitle>
+            <CardDescription>Current links across database tables, including enforced foreign keys and important app-level references. Rows counts stored references; resolved shows how many currently match a saved target. Live references can reflect edits to their target; saved snapshots and assignments remain as entered.</CardDescription>
+          </CardHeader>
+          <CardContent className="p-4 pt-0 sm:p-5 sm:pt-0">
+            <div className="overflow-x-auto">
+              <Table>
+                <TableHeader><TableRow><TableHead>Dependent data</TableHead><TableHead>References</TableHead><TableHead>Relationship</TableHead><TableHead>Current behavior</TableHead><TableHead className="text-right">Rows</TableHead><TableHead className="text-right">Resolved</TableHead></TableRow></TableHeader>
+                <TableBody>
+                  {dependencies.map((dependency, index) => <TableRow key={`${dependency.sourceTable}.${dependency.sourceField}-${dependency.targetTable}-${index}`}>
+                    <TableCell className="font-medium">{dependency.sourceTable}.{dependency.sourceField}</TableCell>
+                    <TableCell>{dependency.targetTable}.{dependency.targetField}</TableCell>
+                    <TableCell><Badge variant="secondary">{dependency.kind}</Badge></TableCell>
+                    <TableCell className="min-w-72 text-muted-foreground">{dependency.behavior}</TableCell>
+                    <TableCell className="text-right tabular-nums">{dependency.count}</TableCell>
+                    <TableCell className="text-right tabular-nums">{dependency.resolvedCount}</TableCell>
+                  </TableRow>)}
+                  {!dependencies.length && <TableRow><TableCell colSpan={6} className="h-24 text-center text-muted-foreground">No data relationships found.</TableCell></TableRow>}
+                </TableBody>
+              </Table>
+            </div>
+          </CardContent>
+        </Card>
+      </TabsContent>
+      </Tabs>
       <p className="text-xs text-muted-foreground">
         Showing up to the latest 1,000 events. The log is read-only from this
         screen.

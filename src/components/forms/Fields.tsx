@@ -13,7 +13,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Button } from "@/components/ui/button";
-import { ChevronDown, Plus, X } from "lucide-react";
+import { ChevronDown, Plus, Trash2, X } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
 import {
@@ -49,6 +49,7 @@ export function SearchableItemSelect({
   emptyHint,
   disabled = false,
   clearable = false,
+  nextFocusId,
 }: {
   id?: string;
   value: string;
@@ -58,6 +59,7 @@ export function SearchableItemSelect({
   emptyHint?: string;
   disabled?: boolean;
   clearable?: boolean;
+  nextFocusId?: string;
 }) {
   const [open, setOpen] = React.useState(false);
   const selected = items.find((item) => item.code === value);
@@ -111,7 +113,7 @@ export function SearchableItemSelect({
                       onSelect={() => {
                         onChange("");
                         setOpen(false);
-                        focusNextFormControlAfterSelection(id);
+                        focusNextFormControlAfterSelection(id, nextFocusId);
                       }}
                     >
                       Clear selection
@@ -126,7 +128,7 @@ export function SearchableItemSelect({
                       onSelect={() => {
                         onChange(item.code);
                         setOpen(false);
-                        focusNextFormControlAfterSelection(id);
+                        focusNextFormControlAfterSelection(id, nextFocusId);
                       }}
                     >
                       <span className="truncate">
@@ -411,6 +413,7 @@ export function PersistentSelectField({
   onChange,
   options,
   onAdd,
+  onDeleteOption,
   required = true,
   emptyHint,
   triggerClassName,
@@ -418,6 +421,10 @@ export function PersistentSelectField({
   showEmptyHint = true,
   disableWhenEmpty = true,
   searchable = false,
+  multiple = false,
+  values,
+  onChangeValues,
+  nextFocusId,
 }: {
   label?: string;
   id: string;
@@ -425,6 +432,7 @@ export function PersistentSelectField({
   onChange: (value: string) => void;
   options: string[];
   onAdd?: (value: string) => Promise<void>;
+  onDeleteOption?: (value: string) => Promise<void>;
   required?: boolean;
   emptyHint?: string;
   triggerClassName?: string;
@@ -432,11 +440,27 @@ export function PersistentSelectField({
   showEmptyHint?: boolean;
   disableWhenEmpty?: boolean;
   searchable?: boolean;
+  multiple?: boolean;
+  values?: string[];
+  onChangeValues?: (values: string[]) => void;
+  nextFocusId?: string;
 }) {
   const [saving, setSaving] = React.useState(false);
   const [open, setOpen] = React.useState(false);
   const [pickerOpen, setPickerOpen] = React.useState(false);
   const [draft, setDraft] = React.useState("");
+  const selectedValues = multiple ? (values ?? []) : value ? [value] : [];
+  const commitOption = (option: string, toggleSelected = false) => {
+    if (multiple) {
+      const selected = selectedValues.findIndex(
+        (value) => value.toLocaleLowerCase() === option.toLocaleLowerCase(),
+      );
+      if (selected >= 0) {
+        if (toggleSelected)
+          onChangeValues?.(selectedValues.filter((_, index) => index !== selected));
+      } else onChangeValues?.([...selectedValues, option]);
+    } else onChange(option);
+  };
   const selectedIsSaved = options.some(
     (option) => option.toLocaleLowerCase() === value.trim().toLocaleLowerCase(),
   );
@@ -452,14 +476,14 @@ export function PersistentSelectField({
       const existing = options.find(
         (option) => option.toLocaleLowerCase() === next.toLocaleLowerCase(),
       )!;
-      onChange(existing);
+      commitOption(existing);
       setOpen(false);
       return;
     }
     setSaving(true);
     try {
       await onAdd(next);
-      onChange(next);
+      commitOption(next);
       setDraft("");
       setOpen(false);
     } catch (error) {
@@ -477,24 +501,59 @@ export function PersistentSelectField({
     <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
       <PopoverTrigger
         render={
-          <Button
-            id={id}
-            type="button"
-            variant="outline"
-            role="combobox"
-            aria-expanded={pickerOpen}
-            className={`h-9 w-full min-w-0 justify-between px-3 font-normal ${triggerClassName ?? ""}`}
-          />
+          multiple ? (
+            <div
+              id={id}
+              role="combobox"
+              aria-expanded={pickerOpen}
+              aria-haspopup="listbox"
+              tabIndex={0}
+              className={`flex min-h-9 h-auto w-full min-w-0 items-center justify-between gap-2 rounded-lg border border-input bg-transparent px-2.5 py-1 text-sm transition-colors outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30 ${triggerClassName ?? ""}`}
+            />
+          ) : (
+            <Button
+              id={id}
+              type="button"
+              variant="outline"
+              role="combobox"
+              aria-expanded={pickerOpen}
+              className={`min-h-9 h-auto w-full min-w-0 justify-between px-3 py-1.5 font-normal ${triggerClassName ?? ""}`}
+            />
+          )
         }
       >
         <span
           className={
-            value
-              ? "truncate text-left"
-              : "truncate text-left text-muted-foreground"
+            multiple && selectedValues.length
+              ? "flex min-w-0 flex-1 flex-wrap gap-1 text-left"
+              : value
+                ? "truncate text-left"
+                : "truncate text-left text-muted-foreground"
           }
         >
-          {value || `Select ${label?.toLowerCase() || "option"}`}
+          {multiple
+            ? selectedValues.length
+              ? selectedValues.map((selected) => (
+                  <span key={selected} className="inline-flex max-w-full items-center gap-1 truncate rounded-md border bg-muted/60 py-0.5 pl-1.5 pr-1 text-xs leading-4">
+                    {selected}
+                    <button
+                      type="button"
+                      aria-label={`Remove ${selected} from ${label?.toLowerCase() || "selection"}`}
+                      className="inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      onClick={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        onChangeValues?.(selectedValues.filter((value) => value !== selected));
+                        window.requestAnimationFrame(() => document.getElementById(id)?.focus());
+                      }}
+                      onKeyDown={(event) => event.stopPropagation()}
+                    >
+                      <X className="size-3" />
+                    </button>
+                  </span>
+                ))
+              : `Select ${label?.toLowerCase() || "options"}`
+            : value || `Select ${label?.toLowerCase() || "option"}`}
         </span>
         <ChevronDown data-icon="inline-end" />
       </PopoverTrigger>
@@ -511,33 +570,58 @@ export function PersistentSelectField({
               {emptyHint ?? `No ${label?.toLowerCase() || "options"} found.`}
             </CommandEmpty>
             <CommandGroup>
-              {value && (
+              {!multiple && value && (
                 <CommandItem
                   value="clear selection"
                   onSelect={() => {
                     onChange("");
                     setPickerOpen(false);
-                    focusNextFormControlAfterSelection(id);
+                    focusNextFormControlAfterSelection(id, nextFocusId);
                   }}
                 >
                   Clear selection
                 </CommandItem>
               )}
-              {options.map((option) => (
-                <CommandItem
+              {options.map((option, index) => {
+                const isSelected = selectedValues.some((selected) => selected.toLocaleLowerCase() === option.toLocaleLowerCase());
+                const previousIsSelected = multiple && index > 0 && selectedValues.some((selected) => selected.toLocaleLowerCase() === options[index - 1].toLocaleLowerCase());
+                const nextIsSelected = multiple && index < options.length - 1 && selectedValues.some((selected) => selected.toLocaleLowerCase() === options[index + 1].toLocaleLowerCase());
+                const selectedRounding = isSelected && multiple
+                  ? `${previousIsSelected ? "rounded-t-none" : "rounded-t-md"} ${nextIsSelected ? "rounded-b-none" : "rounded-b-md"}`
+                  : "";
+                return <CommandItem
                   key={option}
                   value={option}
-                  data-active={value === option ? "true" : "false"}
-                  className="data-[active=true]:bg-accent data-[active=true]:text-accent-foreground"
+                  data-checked={!multiple && isSelected}
+                  data-value-selected={multiple && isSelected ? "true" : undefined}
+                  className={`${selectedRounding} ${onDeleteOption ? "[&>svg:last-child]:hidden" : ""} data-[value-selected=true]:bg-input/30 data-[value-selected=true]:text-foreground data-selected:bg-input/50`}
                   onSelect={() => {
-                    onChange(option);
-                    setPickerOpen(false);
-                    focusNextFormControlAfterSelection(id);
+                    commitOption(option, true);
+                    if (!multiple) {
+                      setPickerOpen(false);
+                      focusNextFormControlAfterSelection(id, nextFocusId);
+                    }
                   }}
                 >
-                  <span className="truncate">{option}</span>
+                  <span className="min-w-0 flex-1 truncate">{option}</span>
+                  {onDeleteOption && (
+                    <button
+                      type="button"
+                      aria-label={`Delete ${option}`}
+                      title={`Delete ${option} from saved brand names`}
+                      className="ml-auto inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onClick={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        void onDeleteOption(option).catch((error) => toast.error(error instanceof Error ? error.message : "Could not delete brand"));
+                      }}
+                    >
+                      <Trash2 className="size-3.5" />
+                    </button>
+                  )}
                 </CommandItem>
-              ))}
+              })}
             </CommandGroup>
           </CommandList>
         </Command>

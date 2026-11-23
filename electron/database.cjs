@@ -51,6 +51,8 @@ function initializeSchema(db) {
     );
     CREATE TABLE IF NOT EXISTS item_brands (name TEXT PRIMARY KEY COLLATE NOCASE);
     CREATE TABLE IF NOT EXISTS item_categories (name TEXT PRIMARY KEY COLLATE NOCASE, description TEXT NOT NULL DEFAULT '');
+    CREATE TABLE IF NOT EXISTS item_brand_assignments (item_code TEXT NOT NULL, brand TEXT NOT NULL, PRIMARY KEY(item_code, brand), FOREIGN KEY(item_code) REFERENCES items(code) ON DELETE CASCADE);
+    CREATE TABLE IF NOT EXISTS item_category_assignments (item_code TEXT NOT NULL, category TEXT NOT NULL, PRIMARY KEY(item_code, category), FOREIGN KEY(item_code) REFERENCES items(code) ON DELETE CASCADE);
     CREATE TABLE IF NOT EXISTS locations (name TEXT PRIMARY KEY COLLATE NOCASE);
     CREATE TABLE IF NOT EXISTS banks (
       code TEXT PRIMARY KEY, name TEXT NOT NULL, account_number TEXT,
@@ -132,7 +134,7 @@ function initializeSchema(db) {
     const rows = db.prepare(`SELECT rowid, permissions FROM ${table}`).all()
     const update = db.prepare(`UPDATE ${table} SET permissions=? WHERE rowid=?`)
     for (const row of rows) {
-      const aliases = { Voucher: 'Journal Voucher', 'Search Payment': 'Payment / Receipt (view only)' }
+      const aliases = { Home: 'Overview', Voucher: 'Journal Voucher', 'Search Payment': 'Payment / Receipt (view only)' }
       const permissions = [...new Set(String(row.permissions || '').split('\u001f').filter((permission) => permission && permission !== 'Stock Types').map((permission) => aliases[permission] || permission))]
       if (permissions.join('\u001f') !== String(row.permissions || '')) update.run(permissions.join('\u001f'), row.rowid)
     }
@@ -159,7 +161,7 @@ function initializeSchema(db) {
     const rows = db.prepare(`SELECT rowid, permissions FROM ${table}`).all()
     const update = db.prepare(`UPDATE ${table} SET permissions=? WHERE rowid=?`)
     for (const row of rows) {
-      const aliases = { Voucher: 'Journal Voucher', 'Search Payment': 'Payment / Receipt (view only)' }
+      const aliases = { Home: 'Overview', Voucher: 'Journal Voucher', 'Search Payment': 'Payment / Receipt (view only)' }
       const permissions = [...new Set(String(row.permissions || '').split('\u001f').filter(Boolean).map((permission) => aliases[permission] || permission))]
       if (permissions.join('\u001f') !== String(row.permissions || '')) update.run(permissions.join('\u001f'), row.rowid)
     }
@@ -248,9 +250,13 @@ function initializeSchema(db) {
   if (!categoryColumns.includes('description')) db.exec("ALTER TABLE item_categories ADD COLUMN description TEXT NOT NULL DEFAULT ''")
   if (!itemColumns.includes('brand')) db.exec("ALTER TABLE items ADD COLUMN brand TEXT NOT NULL DEFAULT ''")
   if (!itemColumns.includes('category')) db.exec("ALTER TABLE items ADD COLUMN category TEXT NOT NULL DEFAULT ''")
-  db.exec("UPDATE items SET brand='Unbranded' WHERE trim(brand)=''; UPDATE items SET category='Uncategorized' WHERE trim(category)='';")
   db.exec(`INSERT OR IGNORE INTO item_brands(name) SELECT DISTINCT trim(brand) FROM items WHERE trim(brand)<>'';
     INSERT OR IGNORE INTO item_categories(name) SELECT DISTINCT trim(category) FROM items WHERE trim(category)<>'';`)
+  db.exec(`INSERT OR IGNORE INTO item_brand_assignments(item_code, brand)
+      SELECT code, trim(brand) FROM items WHERE trim(brand)<>'';
+    INSERT OR IGNORE INTO item_category_assignments(item_code, category)
+      SELECT code, trim(category) FROM items WHERE trim(category)<>'';
+    UPDATE items SET brand='', category='' WHERE brand<>'' OR category<>'';`)
   const challanLineColumns = db.prepare('PRAGMA table_info(challan_lines)').all().map((column) => column.name)
   if (!challanLineColumns.includes('item_label')) {
     db.pragma('foreign_keys = OFF')
@@ -492,6 +498,46 @@ function createOfficeStore(db) {
     return db.prepare('SELECT event_time AS eventTime, username, action, details FROM audit_events ORDER BY id DESC LIMIT 1000').all()
   }
 
+  function dataDependencies() {
+    const quote = (identifier) => `"${String(identifier).replaceAll('"', '""')}"`
+    const dependencies = []
+    const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map((row) => row.name)
+    for (const sourceTable of tables) {
+      for (const key of db.prepare(`PRAGMA foreign_key_list(${quote(sourceTable)})`).all()) {
+        const sourceField = key.from
+        const targetTable = key.table
+        const targetField = key.to || 'rowid'
+        const count = db.prepare(`SELECT COUNT(*) AS count FROM ${quote(sourceTable)} s JOIN ${quote(targetTable)} t ON s.${quote(sourceField)}=t.${quote(targetField)}`).get().count
+        const onDelete = String(key.on_delete || 'NO ACTION').toUpperCase()
+        const onUpdate = String(key.on_update || 'NO ACTION').toUpperCase()
+        const deleteEffect = onDelete === 'CASCADE' ? 'deleting the target also deletes dependent rows' : onDelete === 'SET NULL' ? 'deleting the target clears the dependent field' : onDelete === 'SET DEFAULT' ? 'deleting the target resets the dependent field' : 'deleting the target is blocked while dependent rows exist'
+        const updateEffect = onUpdate === 'CASCADE' ? 'target key changes propagate to dependents' : onUpdate === 'SET NULL' ? 'target key changes clear the dependent field' : onUpdate === 'SET DEFAULT' ? 'target key changes reset the dependent field' : 'target key changes are blocked while dependent rows exist'
+        dependencies.push({ sourceTable, sourceField, targetTable, targetField, kind: 'Enforced reference', behavior: `On delete: ${deleteEffect}. On update: ${updateEffect}.`, count, resolvedCount: count })
+      }
+    }
+    const softReferences = [
+      ['challans', 'party', 'accounts', 'code', 'Live reference', 'Reports resolve the party name from the current account record.'],
+      ['challans', 'location', 'locations', 'name', 'Live reference', 'Location name is stored on the challan; renaming a location updates matching challans.'],
+      ['banks', 'ledger_account_code', 'accounts', 'code', 'Live reference', 'Bank ledger details resolve from the current account record.'],
+      ['cheques', 'party', 'accounts', 'code', 'Live reference', 'Party code points to the current account record.'],
+      ['cheques', 'bank_account_code', 'accounts', 'code', 'Live reference', 'Bank ledger details resolve from the current account record.'],
+      ['voucher_lines', 'cheque_number', 'cheques', 'number', 'Live reference', 'Cheque status and details are resolved from the current cheque record.'],
+      ['item_brand_assignments', 'brand', 'item_brands', 'name', 'Lookup relationship', 'Deleting the lookup value leaves item assignments unchanged.'],
+      ['item_category_assignments', 'category', 'item_categories', 'name', 'Lookup relationship', 'Deleting a category is blocked while item assignments exist.'],
+      ['challan_lines', 'brand', 'item_brands', 'name', 'Saved snapshot', 'Historical line brand is stored on the line and does not follow lookup changes.'],
+      ['challan_lines', 'category', 'item_categories', 'name', 'Saved snapshot', 'Historical line category is stored on the line and does not follow lookup changes.'],
+      ['stock_movements', 'location', 'locations', 'name', 'Stored value', 'Movement location text is stored with the movement.'],
+      ['stock_transfers', 'from_location', 'locations', 'name', 'Stored value', 'Transfer endpoints are stored on the transfer record.'],
+      ['stock_transfers', 'to_location', 'locations', 'name', 'Stored value', 'Transfer endpoints are stored on the transfer record.'],
+    ]
+    for (const [sourceTable, sourceField, targetTable, targetField, kind, behavior] of softReferences) {
+      const count = db.prepare(`SELECT COUNT(*) AS count FROM ${quote(sourceTable)} s WHERE s.${quote(sourceField)} IS NOT NULL AND CAST(s.${quote(sourceField)} AS TEXT)<>''`).get().count
+      const resolvedCount = db.prepare(`SELECT COUNT(*) AS count FROM ${quote(sourceTable)} s JOIN ${quote(targetTable)} t ON s.${quote(sourceField)}=t.${quote(targetField)} WHERE s.${quote(sourceField)} IS NOT NULL AND CAST(s.${quote(sourceField)} AS TEXT)<>''`).get().count
+      dependencies.push({ sourceTable, sourceField, targetTable, targetField, kind, behavior, count, resolvedCount })
+    }
+    return dependencies.sort((a, b) => a.sourceTable.localeCompare(b.sourceTable) || a.sourceField.localeCompare(b.sourceField))
+  }
+
   async function backupTo(target) {
     fs.mkdirSync(path.dirname(target), { recursive: true })
     await db.backup(target)
@@ -708,9 +754,10 @@ function createOfficeStore(db) {
   function listItems() {
     return db.prepare(`SELECT i.code, i.description, i.unit, i.item_rate AS itemRate, i.sale_rate AS saleRate,
       i.purchase_rate AS purchaseRate,
-      i.brand, i.category,
+      COALESCE((SELECT json_group_array(brand) FROM (SELECT brand FROM item_brand_assignments a WHERE a.item_code=i.code ORDER BY brand COLLATE NOCASE)), '[]') AS brandsJson,
+      COALESCE((SELECT json_group_array(category) FROM (SELECT category FROM item_category_assignments a WHERE a.item_code=i.code ORDER BY category COLLATE NOCASE)), '[]') AS categoriesJson,
       COALESCE((SELECT SUM(m.quantity) FROM stock_movements m WHERE m.item_code=i.code), 0) AS stockQuantity
-      FROM items i ORDER BY i.code`).all()
+      FROM items i ORDER BY i.code`).all().map(({ brandsJson, categoriesJson, ...item }) => ({ ...item, brands: JSON.parse(brandsJson), categories: JSON.parse(categoriesJson) }))
   }
 
   function listItemAttributes() {
@@ -735,6 +782,8 @@ function createOfficeStore(db) {
       db.transaction(() => {
         db.prepare('INSERT OR IGNORE INTO item_categories(name, description) VALUES (?, ?)').run(name, description)
         db.prepare('UPDATE items SET category=? WHERE category=?').run(name, originalName)
+        db.prepare('INSERT OR IGNORE INTO item_category_assignments(item_code, category) SELECT item_code, ? FROM item_category_assignments WHERE category=?').run(name, originalName)
+        db.prepare('DELETE FROM item_category_assignments WHERE category=?').run(originalName)
         db.prepare('DELETE FROM item_categories WHERE name=?').run(originalName)
         db.prepare('UPDATE item_categories SET description=? WHERE name=?').run(description, name)
       })()
@@ -756,6 +805,23 @@ function createOfficeStore(db) {
     return listItemAttributes()
   }
 
+  function itemBrandUsage(name) {
+    const value = required(name, 'Brand').trim()
+    return {
+      items: db.prepare('SELECT COUNT(DISTINCT item_code) AS count FROM item_brand_assignments WHERE brand=?').get(value).count,
+      challanLines: db.prepare('SELECT COUNT(*) AS count FROM challan_lines WHERE brand=?').get(value).count,
+    }
+  }
+
+  function deleteItemBrand(name) {
+    const value = required(name, 'Brand').trim()
+    const usage = itemBrandUsage(value)
+    const result = db.prepare('DELETE FROM item_brands WHERE name=?').run(value)
+    if (!result.changes) throw new Error('Brand does not exist')
+    recordAudit('ITEM_BRAND_DELETE', value)
+    return { attributes: listItemAttributes(), usage }
+  }
+
   function renameItemCategory(oldName, newName) {
     const oldValue = required(oldName, 'Category').trim()
     const nextValue = required(newName, 'Category').trim()
@@ -765,6 +831,8 @@ function createOfficeStore(db) {
     db.transaction(() => {
       db.prepare('INSERT OR IGNORE INTO item_categories(name) VALUES (?)').run(nextValue)
       db.prepare('UPDATE items SET category=? WHERE category=?').run(nextValue, oldValue)
+      db.prepare('INSERT OR IGNORE INTO item_category_assignments(item_code, category) SELECT item_code, ? FROM item_category_assignments WHERE category=?').run(nextValue, oldValue)
+      db.prepare('DELETE FROM item_category_assignments WHERE category=?').run(oldValue)
       db.prepare('DELETE FROM item_categories WHERE name=?').run(oldValue)
     })()
     recordAudit('ITEM_CATEGORY_RENAME', `${oldValue} → ${nextValue}`)
@@ -773,7 +841,7 @@ function createOfficeStore(db) {
 
   function deleteItemCategory(name) {
     const value = required(name, 'Category').trim()
-    if (db.prepare('SELECT 1 FROM items WHERE category=? LIMIT 1').get(value)) throw new Error('Move items to another category before deleting this category')
+    if (db.prepare('SELECT 1 FROM item_category_assignments WHERE category=? LIMIT 1').get(value)) throw new Error('Remove this category from items before deleting it')
     const result = db.prepare('DELETE FROM item_categories WHERE name=?').run(value)
     if (!result.changes) throw new Error('Category does not exist')
     recordAudit('ITEM_CATEGORY_DELETE', value)
@@ -786,25 +854,37 @@ function createOfficeStore(db) {
         code: required(input.code, 'Item code'), description: required(input.description, 'Description'),
         unit: String(input.unit || 'Unit').trim(), itemRate: nonNegative(input.itemRate ?? input.saleRate ?? 0, 'Item rate'), saleRate: nonNegative(input.saleRate, 'Sale rate'),
         purchaseRate: nonNegative(input.purchaseRate, 'Purchase rate'),
-        brand: String(input.brand || 'Unbranded').trim(),
-        category: String(input.category || 'Uncategorized').trim(),
+        brands: [...new Set((Array.isArray(input.brands) ? input.brands : []).map((value) => required(value, 'Brand').trim()))],
+        categories: [...new Set((Array.isArray(input.categories) ? input.categories : []).map((value) => required(value, 'Category').trim()))],
       }
       if (!item.unit) item.unit = 'Unit'
       const quantityToAdd = input.quantityToAdd == null || input.quantityToAdd === '' ? 0 : nonNegative(input.quantityToAdd, 'Quantity to add')
       const location = quantityToAdd > 0 ? knownLocation(input.location) : ''
-      const exists = db.prepare('SELECT code, description, unit, item_rate AS itemRate, sale_rate AS saleRate, purchase_rate AS purchaseRate, brand, category FROM items WHERE code = ?').get(item.code)
+      const exists = db.prepare('SELECT code, description, unit, item_rate AS itemRate, sale_rate AS saleRate, purchase_rate AS purchaseRate FROM items WHERE code = ?').get(item.code)
       const merged = input.__baseline
-        ? mergeConcurrentFields(exists, input.__baseline, item, [['description'], ['unit'], ['itemRate', 'number'], ['saleRate', 'number'], ['purchaseRate', 'number'], ['brand'], ['category']], 'item')
+        ? mergeConcurrentFields(exists, input.__baseline, item, [['description'], ['unit'], ['itemRate', 'number'], ['saleRate', 'number'], ['purchaseRate', 'number']], 'item')
         : item
       if (exists) {
-        db.prepare('UPDATE items SET description=?, unit=?, item_rate=?, sale_rate=?, purchase_rate=?, brand=?, category=? WHERE code=?')
-          .run(merged.description, merged.unit, merged.itemRate, merged.saleRate, merged.purchaseRate, merged.brand, merged.category, item.code)
+        db.prepare("UPDATE items SET description=?, unit=?, item_rate=?, sale_rate=?, purchase_rate=?, brand='', category='' WHERE code=?")
+          .run(merged.description, merged.unit, merged.itemRate, merged.saleRate, merged.purchaseRate, item.code)
         recordAudit('ITEM_UPDATE', item.code)
       } else {
-        db.prepare('INSERT INTO items(code, description, unit, item_rate, sale_rate, purchase_rate, brand, category) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-          .run(item.code, item.description, item.unit, item.itemRate, item.saleRate, item.purchaseRate, item.brand, item.category)
+        db.prepare("INSERT INTO items(code, description, unit, item_rate, sale_rate, purchase_rate, brand, category) VALUES (?, ?, ?, ?, ?, ?, '', '')")
+          .run(item.code, item.description, item.unit, item.itemRate, item.saleRate, item.purchaseRate)
         recordAudit('ITEM_SAVE', item.code)
       }
+      for (const brand of item.brands) {
+        db.prepare('INSERT OR IGNORE INTO item_brands(name) VALUES (?)').run(brand)
+      }
+      for (const category of item.categories) {
+        db.prepare('INSERT OR IGNORE INTO item_categories(name) VALUES (?)').run(category)
+      }
+      db.prepare('DELETE FROM item_brand_assignments WHERE item_code=?').run(item.code)
+      db.prepare('DELETE FROM item_category_assignments WHERE item_code=?').run(item.code)
+      const addBrand = db.prepare('INSERT INTO item_brand_assignments(item_code, brand) VALUES (?, ?)')
+      const addCategory = db.prepare('INSERT INTO item_category_assignments(item_code, category) VALUES (?, ?)')
+      item.brands.forEach((brand) => addBrand.run(item.code, brand))
+      item.categories.forEach((category) => addCategory.run(item.code, category))
       if (quantityToAdd > 0) {
         const amount = quantityToAdd * merged.purchaseRate
         db.prepare(`INSERT INTO stock_movements(date, document, type, item_code, location, quantity, rate, amount)
@@ -965,28 +1045,15 @@ function createOfficeStore(db) {
     return date
   }
 
-  function saveOpeningItemAttributes(itemCode, item, input) {
-    const brand = String(input.brand ?? item.brand).trim() || 'Unbranded'
-    const category = String(input.category ?? item.category).trim() || 'Uncategorized'
-    if (brand.length > 100 || category.length > 100) {
-      throw new Error('Brand and category names must be 100 characters or fewer')
-    }
-    db.prepare('UPDATE items SET brand=?, category=? WHERE code=?').run(brand, category, itemCode)
-    db.prepare('INSERT OR IGNORE INTO item_brands(name) VALUES (?)').run(brand)
-    db.prepare('INSERT OR IGNORE INTO item_categories(name) VALUES (?)').run(category)
-    if (brand !== item.brand || category !== item.category) recordAudit('ITEM_UPDATE', itemCode)
-  }
-
   const addOpeningBalanceTransaction = db.transaction((input) => {
     const itemCode = required(input.itemCode, 'Item code')
-    const item = db.prepare('SELECT purchase_rate AS rate, brand, category FROM items WHERE code=?').get(itemCode)
+    const item = db.prepare('SELECT purchase_rate AS rate FROM items WHERE code=?').get(itemCode)
     if (!item) throw new Error(`Unknown item: ${itemCode}`)
     const location = knownLocation(input.location)
     const quantity = positive(input.quantity, 'Opening quantity')
     const rate = Math.round(nonNegative(input.rate ?? item.rate, 'Opening rate'))
     const date = input.date ? validOpeningDate(input.date) : new Date().toISOString().slice(0, 10)
     const amount = quantity * rate
-    saveOpeningItemAttributes(itemCode, item, input)
     db.prepare(`INSERT INTO stock_movements(date, document, type, item_code, location, quantity, rate, amount)
       VALUES (?, 'OPENING', 'OPENING', ?, ?, ?, ?, ?)`).run(date, itemCode, location, quantity, rate, amount)
     recordAudit('OPENING_BALANCE_SAVE', `${itemCode} · ${location} · ${quantity}`)
@@ -1000,7 +1067,7 @@ function createOfficeStore(db) {
       FROM stock_movements WHERE id=? AND type='OPENING'`).get(id)
     if (!current) throw new Error('Opening balance does not exist')
     const itemCode = required(input.itemCode, 'Item code')
-    const item = db.prepare('SELECT brand, category FROM items WHERE code=?').get(itemCode)
+    const item = db.prepare('SELECT code FROM items WHERE code=?').get(itemCode)
     if (!item) throw new Error(`Unknown item: ${itemCode}`)
     const location = knownLocation(input.location)
     const quantity = positive(input.quantity, 'Opening quantity')
@@ -1161,7 +1228,7 @@ function createOfficeStore(db) {
     const lines = input.lines.map((line) => {
       const itemCode = String(line.itemCode || '').trim()
       const itemLabel = String(line.itemLabel || '').trim()
-      const item = itemCode ? db.prepare('SELECT code, description, sale_rate, purchase_rate, item_rate, brand, category FROM items WHERE code=?').get(itemCode) : null
+      const item = itemCode ? db.prepare('SELECT code, description, sale_rate, purchase_rate, item_rate FROM items WHERE code=?').get(itemCode) : null
       if (itemCode && !item) throw new Error(`Unknown item: ${itemCode}`)
       if (!itemCode && !itemLabel) throw new Error('Choose a catalog item or enter a line label')
       const quantity = positive(line.quantity, 'Quantity')
@@ -1197,7 +1264,7 @@ function createOfficeStore(db) {
       )
       if (discountAmount > gross) throw new Error('Discount cannot exceed line value')
       const amount = nonNegative(line.amount ?? gross - discountAmount, 'Applied amount')
-      return { itemCode: itemCode || null, itemLabel: itemCode ? null : itemLabel, quantity, rate, purchaseRate, saleRate, additionalRatePercent: resolvedAdditionalRatePercent, purchaseRateRatioPercent, saleRateRatioPercent, discountPercent, discountAmount, brand: String(line.brand ?? item?.brand ?? ''), category: String(line.category ?? item?.category ?? ''), amount }
+      return { itemCode: itemCode || null, itemLabel: itemCode ? null : itemLabel, quantity, rate, purchaseRate, saleRate, additionalRatePercent: resolvedAdditionalRatePercent, purchaseRateRatioPercent, saleRateRatioPercent, discountPercent, discountAmount, brand: String(line.brand ?? ''), category: String(line.category ?? ''), amount }
     })
     if (type === 'SALE') {
       const grouped = new Map()
@@ -1252,7 +1319,7 @@ function createOfficeStore(db) {
     const lines = changes.lines.map((line) => {
       const itemCode = String(line.itemCode || '').trim()
       const itemLabel = String(line.itemLabel || '').trim()
-      const item = itemCode ? db.prepare('SELECT description, sale_rate, purchase_rate, item_rate, brand, category FROM items WHERE code=?').get(itemCode) : null
+      const item = itemCode ? db.prepare('SELECT description, sale_rate, purchase_rate, item_rate FROM items WHERE code=?').get(itemCode) : null
       if (itemCode && !item) throw new Error(`Unknown item: ${itemCode}`)
       if (!itemCode && !itemLabel) throw new Error('Choose a catalog item or enter a line label')
       const quantity = positive(line.quantity, 'Quantity')
@@ -1288,7 +1355,7 @@ function createOfficeStore(db) {
       )
       if (discountAmount > gross) throw new Error('Discount cannot exceed line value')
       const amount = nonNegative(line.amount ?? gross - discountAmount, 'Applied amount')
-      return { itemCode: itemCode || null, itemLabel: itemCode ? null : itemLabel, quantity, rate, purchaseRate, saleRate, additionalRatePercent: resolvedAdditionalRatePercent, purchaseRateRatioPercent, saleRateRatioPercent, discountPercent, discountAmount, brand: String(line.brand ?? item?.brand ?? ''), category: String(line.category ?? item?.category ?? ''), amount }
+      return { itemCode: itemCode || null, itemLabel: itemCode ? null : itemLabel, quantity, rate, purchaseRate, saleRate, additionalRatePercent: resolvedAdditionalRatePercent, purchaseRateRatioPercent, saleRateRatioPercent, discountPercent, discountAmount, brand: String(line.brand ?? ''), category: String(line.category ?? ''), amount }
     })
     if (type === 'SALE') {
       const grouped = new Map()
@@ -1399,7 +1466,7 @@ function createOfficeStore(db) {
     close: () => db.close(), backupTo, exportData, verifyDatabase,
     nextId: (entity) => nextOfficeId(entity),
     getDashboard, getCompanyProfile, hasCompanyProfile, saveCompanyProfile, hasAdminToolsPassword, configureAdminToolsPassword, verifyAdminToolsPassword, listAccounts, saveAccount, deleteAccount,
-    listItems, listItemAttributes, listItemCategories, saveItemCategory, saveItemAttribute, renameItemCategory, deleteItemCategory, saveItem, deleteItem, listBanks, saveBank, deleteBank,
+    listItems, listItemAttributes, listItemCategories, saveItemCategory, saveItemAttribute, itemBrandUsage, deleteItemBrand, renameItemCategory, deleteItemCategory, saveItem, deleteItem, listBanks, saveBank, deleteBank,
     listChallans, postChallan: (input) => postChallanTransaction(input), updateChallan: (input) => updateChallanTransaction(input), deleteChallan: (number) => deleteChallanTransaction(number),
     getStock, listLocations, saveLocation, deleteLocation, listStockMovements, listOpeningBalances,
     addOpeningBalance: (input) => addOpeningBalanceTransaction(input),
@@ -1409,7 +1476,7 @@ function createOfficeStore(db) {
     listVouchers, saveVoucher: (input) => saveVoucherTransaction(input), deleteVoucher, getVoucherType,
     listCheques, saveCheque, deleteCheque: (number) => deleteChequeTransaction(number),
     getChallanType: (number) => db.prepare('SELECT type FROM challans WHERE number=?').get(number)?.type ?? null,
-    listUsers, getUserSession, saveUser, deleteUser, authenticate, createFirstUser, setCurrentUser, setAuditActor, auditEvents,
+    listUsers, getUserSession, saveUser, deleteUser, authenticate, createFirstUser, setCurrentUser, setAuditActor, auditEvents, dataDependencies,
     listPermissionPresets, savePermissionPreset, deletePermissionPreset,
     listDevices, registerDevice, getActiveDevice, revokeDevice,
     hasUsers: () => Boolean(db.prepare('SELECT 1 FROM users LIMIT 1').get()),
@@ -1447,6 +1514,7 @@ function verifyPassword(password, stored) {
 
 function normalizePermissions(values) {
   const aliases = {
+    Home: 'Overview',
     'Chart of Account': 'Chart of Accounts', Bank: 'Banks', 'Purchase Challan': 'Purchase Challans', 'Sale Challan': 'Sale Challans',
     Reports: 'Reports',
     'Cheque Detail': 'Cheque Detail', 'User Rights': 'User Rights', 'Audit Log': 'Audit Log',

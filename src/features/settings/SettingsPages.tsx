@@ -150,7 +150,7 @@ export function ManualPage() {
             </li>
             <li>
               Use the toolbar’s Home button to return to the overview. Press{" "}
-              <Kbd>Ctrl+K</Kbd> to find
+              <Kbd>Win+K / Ctrl+K</Kbd> to find
               a page or command.
             </li>
           </ol>
@@ -399,7 +399,7 @@ export function KeybindingsPage() {
         </CardContent>
       </Card>
       <p className="text-xs text-muted-foreground">
-        Ctrl+K opens navigation commands. Ctrl+Shift+F opens global record
+        Win+K on Windows, Ctrl+K on Linux, or Command+K on macOS opens navigation commands. Ctrl+Shift+F opens global record
         search; Ctrl+F focuses the current page’s search. Ctrl+N and Ctrl+S
         activate marked create and save controls. Esc closes the active dialog
         or panel when allowed. F5 refreshes office data, while Ctrl+R reloads

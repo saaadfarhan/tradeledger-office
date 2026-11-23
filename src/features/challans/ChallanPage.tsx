@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Pencil, Plus, Printer, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Card,
   CardContent,
@@ -37,7 +38,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { ConfirmActionDialog } from "@/components/feedback/ConfirmActionDialog";
 import type {
   Account,
   Challan,
@@ -62,6 +62,7 @@ import {
   SearchableItemSelect,
 } from "@/components/forms/Fields";
 import { PageHeader } from "@/components/layout/PageHeader";
+import { BulkDeleteDialog, TableSelectionToolbar, useRowSelection, useTableActionShortcuts } from "@/components/tables/RowSelection";
 
 function PrinterIcon() {
   return <Printer className="mr-2 size-4" />;
@@ -115,7 +116,7 @@ export function ChallanPage({
     rate: number;
     discountPercent: string;
     discountAmount: number | "";
-    netAmount: number | "";
+    netRate: number | "";
     brand: string;
     category: string;
   };
@@ -127,7 +128,7 @@ export function ChallanPage({
     rate: 0,
     discountPercent: "0",
     discountAmount: "",
-    netAmount: "",
+    netRate: 0,
     brand: "",
     category: "",
   });
@@ -142,7 +143,8 @@ export function ChallanPage({
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingNumber, setEditingNumber] = useState<string | null>(null);
   const [baseline, setBaseline] = useState<Challan | null>(null);
-  const [deleteNumber, setDeleteNumber] = useState<string | null>(null);
+  const [deleteNumbers, setDeleteNumbers] = useState<string[]>([]);
+  const { selectedIds, setSelectedIds, toggle, toggleAll } = useRowSelection(rows.map((row) => row.number));
   const [printChallan, setPrintChallan] = useState<Challan | null>(null);
   const [printPreviewOpen, setPrintPreviewOpen] = useState(false);
   const [itemAttributes, setItemAttributes] = useState<ItemAttributes>({
@@ -162,6 +164,14 @@ export function ChallanPage({
   async function addItemAttribute(kind: "brand" | "category", value: string) {
     setItemAttributes(await window.office.items.addAttribute({ kind, value }));
     toast.success(`${kind === "brand" ? "Brand" : "Category"} saved`);
+  }
+  async function deleteBrand(brand: string) {
+    const usage = await window.office.items.brandUsage(brand);
+    const approved = window.confirm(`Remove “${brand}” from the saved brand list? It appears on ${usage.items} item${usage.items === 1 ? "" : "s"} and ${usage.challanLines} challan line${usage.challanLines === 1 ? "" : "s"}. Those saved values will remain unchanged.`);
+    if (!approved) return;
+    const result = await window.office.items.deleteBrand(brand);
+    setItemAttributes(result.attributes);
+    toast.success(`Brand removed from the list. Existing records remain unchanged (${result.usage.items} items, ${result.usage.challanLines} challan lines).`);
   }
   const idKind = type === "PURCHASE" ? "purchaseChallan" : "saleChallan";
   async function beginCreate() {
@@ -243,6 +253,10 @@ export function ChallanPage({
         Math.round(line.rate).toLocaleString(),
         discountAmount.toLocaleString(),
         `${discountPercent}%`,
+        (line.quantity > 0
+          ? Math.round((line.amount / line.quantity) * 100) / 100
+          : line.rate
+        ).toLocaleString(),
         money(line.amount),
       ];
     }) ?? [];
@@ -254,7 +268,9 @@ export function ChallanPage({
       current.map((line, lineIndex) => {
         if (lineIndex !== index) return line;
         const next = { ...line, ...updates };
-        const baseAmount = lineRate(next) * (Number(next.quantity) || 0);
+        const baseRate = lineRate(next);
+        const quantity = Number(next.quantity) || 0;
+        const baseAmount = baseRate * quantity;
         if (Object.hasOwn(updates, "itemCode")) {
           const selectedItem = items.find(
             (item) => item.code === next.itemCode,
@@ -269,55 +285,81 @@ export function ChallanPage({
               )
             : 0;
           next.discountPercent = "0";
-          next.discountAmount = "";
-          next.netAmount = next.rate * (Number(next.quantity) || 0);
-        } else if (Object.hasOwn(updates, "netAmount")) {
-          const netAmount = next.netAmount === "" ? 0 : Math.round(Number(next.netAmount) || 0);
-          next.netAmount = netAmount;
-          next.discountAmount = Math.max(0, Math.min(baseAmount, baseAmount - netAmount));
-          next.discountPercent = baseAmount > 0
-            ? String((next.discountAmount / baseAmount) * 100)
-            : "0";
+          next.discountAmount = 0;
+          next.netRate = next.rate;
+        } else if (Object.hasOwn(updates, "netRate")) {
+          const netRate =
+            next.netRate === ""
+              ? 0
+              : Math.min(baseRate, Math.max(0, Number(next.netRate) || 0));
+          next.netRate = updates.netRate === "" ? "" : netRate;
+          next.discountAmount = Math.max(
+            0,
+            Math.round((baseRate - netRate) * quantity),
+          );
+          next.discountPercent =
+            baseAmount > 0
+              ? String((next.discountAmount / baseAmount) * 100)
+              : "0";
         } else if (Object.hasOwn(updates, "discountAmount")) {
           if (next.discountAmount === "") {
             next.discountPercent = "0";
-            next.netAmount = baseAmount;
+            next.discountAmount = 0;
+            next.netRate = baseRate;
           } else {
             next.discountAmount = Math.round(Number(next.discountAmount) || 0);
             next.discountPercent =
               baseAmount > 0
                 ? String((next.discountAmount / baseAmount) * 100)
                 : "0";
-            next.netAmount = Math.max(0, baseAmount - next.discountAmount);
+            next.netRate =
+              quantity > 0
+                ? Math.max(0, baseRate - next.discountAmount / quantity)
+                : baseRate;
           }
-        } else {
-          if (Object.hasOwn(updates, "discountPercent")) {
-            const percent = Number(next.discountPercent) || 0;
-            next.discountAmount = Math.round((baseAmount * percent) / 100);
-            next.netAmount = Math.max(0, baseAmount - next.discountAmount);
-          } else if (
-            (Object.hasOwn(updates, "quantity") ||
-              Object.hasOwn(updates, "rate")) &&
-            (next.discountAmount !== "" || Number(next.discountPercent) > 0)
-          ) {
-            next.discountAmount = Math.round(
-              (baseAmount * (Number(next.discountPercent) || 0)) / 100,
-            );
-            next.netAmount = Math.max(0, baseAmount - next.discountAmount);
-          }
+        } else if (Object.hasOwn(updates, "discountPercent")) {
+          const percent = Math.min(
+            100,
+            Math.max(0, Number(next.discountPercent) || 0),
+          );
+          next.discountPercent = String(percent);
+          next.discountAmount = Math.round((baseAmount * percent) / 100);
+          next.netRate =
+            quantity > 0
+              ? Math.max(0, baseRate - next.discountAmount / quantity)
+              : baseRate;
+        } else if (Object.hasOwn(updates, "quantity")) {
+          const netRate = next.netRate === "" ? 0 : Number(next.netRate) || 0;
+          next.discountAmount = Math.max(
+            0,
+            Math.round((baseRate - netRate) * quantity),
+          );
+          next.discountPercent =
+            baseAmount > 0
+              ? String((next.discountAmount / baseAmount) * 100)
+              : "0";
+        } else if (Object.hasOwn(updates, "rate")) {
+          const percent = Number(next.discountPercent) || 0;
+          next.discountAmount = Math.round((baseAmount * percent) / 100);
+          next.netRate =
+            quantity > 0
+              ? Math.max(0, baseRate - next.discountAmount / quantity)
+              : baseRate;
         }
         return next;
       }),
     );
   const lineAmount = (line: DraftLine) => {
     const quantity = Number(line.quantity) || 0;
-    if (line.netAmount !== "") return Math.max(0, Number(line.netAmount) || 0);
-    return Math.max(0, quantity * lineRate(line) - lineDiscount(line));
+    const netRate = line.netRate === "" ? 0 : Number(line.netRate) || 0;
+    return Math.max(
+      0,
+      Math.round((quantity * netRate + Number.EPSILON) * 100) / 100,
+    );
   };
   const hasInvalidLineValues = (line: DraftLine) => {
     const discountPercent = Number(line.discountPercent);
-    const baseAmount = Math.round(lineRate(line) * (Number(line.quantity) || 0));
-    const netAmount = line.netAmount === "" ? lineAmount(line) : Number(line.netAmount);
+    const netRate = line.netRate === "" ? Number.NaN : Number(line.netRate);
     return (
       line.quantity === "" ||
       !Number.isFinite(line.quantity) ||
@@ -330,9 +372,8 @@ export function ChallanPage({
       line.discountAmount < 0 ||
       line.discountAmount >
         Math.round(lineRate(line) * (Number(line.quantity) || 0)) ||
-      !Number.isFinite(netAmount) ||
-      netAmount < 0 ||
-      netAmount > baseAmount ||
+      !Number.isFinite(netRate) ||
+      netRate < 0 ||
       (line.labelOnly && (!Number.isFinite(line.rate) || line.rate < 0))
     );
   };
@@ -365,6 +406,21 @@ export function ChallanPage({
         ? -(earlierDraftQuantity + currentQuantity)
         : earlierDraftQuantity + currentQuantity)
     );
+  };
+  const maxLineQuantity = (itemCode: string, index: number) => {
+    let available =
+      items.find((item) => item.code === itemCode)?.stockQuantity ?? 0;
+    if (baseline) {
+      const original = baseline.lines
+        .filter((line) => line.itemCode === itemCode)
+        .reduce((sum, line) => sum + line.quantity, 0);
+      available += type === "SALE" ? original : -original;
+    }
+    available -= lines
+      .slice(0, index)
+      .filter((line) => line.itemCode === itemCode)
+      .reduce((sum, line) => sum + (Number(line.quantity) || 0), 0);
+    return type === "SALE" ? Math.max(0, available) : undefined;
   };
   const addLine = (focus = false) => {
     const newIndex = lines.length;
@@ -411,23 +467,25 @@ export function ChallanPage({
                 : Math.max(0, -(line.additionalRatePercent ?? 0)))) /
               100,
         ),
-        netAmount: Math.round(line.amount || 0),
-        brand:
-          line.brand ?? "",
-        category:
-          line.category ?? "",
+        netRate:
+          line.quantity > 0
+            ? Math.round((line.amount / line.quantity) * 100) / 100
+            : Math.round(line.rate * 100) / 100,
+        brand: line.brand ?? "",
+        category: line.category ?? "",
       })),
     );
     setEditorOpen(true);
   }
-  async function submit() {
+  useTableActionShortcuts(selectedIds, (id) => { const row = rows.find((candidate) => candidate.number === id); if (row) beginEdit(row); }, setDeleteNumbers);
+  async function submit(addAnother = false) {
     if (!location) {
       toast.error("Select a location");
       return;
     }
     if (lines.some(hasInvalidLineValues)) {
       toast.error(
-        "Enter a valid quantity, discount amount, and discount percent (0–100) for every line",
+        "Enter a positive quantity, a non-negative net rate, and a discount percent from 0 to 100 for every line",
       );
       return;
     }
@@ -438,8 +496,7 @@ export function ChallanPage({
         const quantity = Number(line.quantity);
         const discountPercent = Number(line.discountPercent) || 0;
         const discountAmount = lineDiscount(line);
-        const discountedRate =
-          quantity > 0 ? rate - discountAmount / quantity : rate;
+        const netRate = line.netRate === "" ? 0 : Number(line.netRate);
         const item = items.find(
           (candidate) => candidate.code === line.itemCode,
         );
@@ -447,10 +504,11 @@ export function ChallanPage({
           quantity,
           rate,
           purchaseRate:
-            type === "PURCHASE" ? discountedRate : (item?.purchaseRate ?? rate),
-          additionalRatePercent:
-            rate > 0 ? (discountedRate * 100) / rate - 100 : 0,
-          saleRate: type === "SALE" ? discountedRate : (item?.saleRate ?? rate),
+            type === "PURCHASE" ? netRate : (item?.purchaseRate ?? rate),
+          ...(rate > 0
+            ? { additionalRatePercent: (netRate * 100) / rate - 100 }
+            : {}),
+          saleRate: type === "SALE" ? netRate : (item?.saleRate ?? rate),
           amount: lineAmount(line),
           discountPercent,
           discountAmount,
@@ -482,13 +540,15 @@ export function ChallanPage({
           `${type === "PURCHASE" ? "Purchase" : "Sale"} challan posted`,
         );
       }
-      setEditingNumber(null);
-      setBaseline(null);
-      setNumber("");
-      setDate(today());
-      setChallanDescription("");
-      setLines([emptyLine()]);
-      setEditorOpen(false);
+      if (addAnother && !editingNumber) {
+        setEditingNumber(null);
+        setBaseline(null);
+        setDate(today());
+        setChallanDescription("");
+        setNumber(await window.office.ids.next(idKind));
+      } else {
+        setEditorOpen(false);
+      }
     } catch (error) {
       toast.error(
         error instanceof Error ? error.message : "Could not post challan",
@@ -518,10 +578,6 @@ export function ChallanPage({
         open={editorOpen}
         onOpenChange={(open) => {
           setEditorOpen(open);
-          if (!open) {
-            setEditingNumber(null);
-            setBaseline(null);
-          }
         }}
       >
         <DialogContent className="flex max-h-[92vh] w-[min(98vw,84rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-none">
@@ -587,10 +643,24 @@ export function ChallanPage({
                   id="challan-description"
                   maxLength={300}
                   rows={3}
+                  className="resize-none"
                   value={challanDescription}
                   onChange={(event) =>
                     setChallanDescription(event.target.value)
                   }
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                      event.preventDefault();
+                      const firstLine = lines[0];
+                      document
+                        .getElementById(
+                          firstLine?.labelOnly
+                            ? "challan-label-0"
+                            : "challan-brand-0",
+                        )
+                        ?.focus();
+                    }
+                  }}
                   placeholder="Optional note for this challan"
                 />
               </Field>
@@ -635,8 +705,8 @@ export function ChallanPage({
                       <FieldGroup
                         className={
                           line.labelOnly
-                            ? "grid min-w-196 grid-cols-[minmax(10rem,1fr)_5rem_6rem_6rem_4rem_6.5rem] gap-3 **:data-[slot=field-label]:whitespace-nowrap"
-                            : "grid min-w-264 grid-cols-[minmax(10rem,1fr)_minmax(7rem,1fr)_minmax(7rem,1fr)_5rem_6rem_6rem_4rem_6.5rem] gap-3 **:data-[slot=field-label]:whitespace-nowrap"
+                            ? "grid min-w-224 grid-cols-[minmax(10rem,1fr)_5rem_6rem_6rem_4rem_6rem_6.5rem] gap-3 **:data-[slot=field-label]:whitespace-nowrap"
+                            : "grid min-w-288 grid-cols-[minmax(10rem,1fr)_minmax(7rem,1fr)_minmax(7rem,1fr)_5rem_6rem_6rem_4rem_6rem_6.5rem] gap-1.5 **:data-[slot=field-label]:whitespace-nowrap"
                         }
                       >
                         <div className="order-3 flex flex-col gap-2">
@@ -666,6 +736,7 @@ export function ChallanPage({
                             >
                               <SearchableItemSelect
                                 id={`challan-item-${index}`}
+                                nextFocusId={`challan-quantity-${index}`}
                                 value={line.itemCode}
                                 onChange={(value) =>
                                   setLine(index, { itemCode: value })
@@ -683,10 +754,14 @@ export function ChallanPage({
                             <PersistentSelectField
                               label="Brand"
                               id={`challan-brand-${index}`}
+                              nextFocusId={`challan-category-${index}`}
                               value={line.brand}
                               onChange={(brand) => setLine(index, { brand })}
                               options={itemAttributes.brands}
-                              onAdd={(value) => addItemAttribute("brand", value)}
+                              onAdd={(value) =>
+                                addItemAttribute("brand", value)
+                              }
+                              onDeleteOption={deleteBrand}
                               required={false}
                               searchable
                             />
@@ -697,6 +772,7 @@ export function ChallanPage({
                             <PersistentSelectField
                               label="Category"
                               id={`challan-category-${index}`}
+                              nextFocusId={`challan-item-${index}`}
                               value={line.category}
                               onChange={(category) =>
                                 setLine(index, { category })
@@ -719,13 +795,25 @@ export function ChallanPage({
                             id={`challan-quantity-${index}`}
                             type="number"
                             min="0.01"
+                            max={
+                              line.itemCode
+                                ? maxLineQuantity(line.itemCode, index)
+                                : undefined
+                            }
                             step="any"
                             required
                             value={line.quantity}
                             onChange={(event) => {
                               const value = event.target.value;
                               setLine(index, {
-                                quantity: value === "" ? "" : Number(value),
+                                quantity:
+                                  value === ""
+                                    ? ""
+                                    : Math.min(
+                                        maxLineQuantity(line.itemCode, index) ??
+                                          Number.POSITIVE_INFINITY,
+                                        Math.max(0, Number(value)),
+                                      ),
                               });
                             }}
                           />
@@ -742,7 +830,11 @@ export function ChallanPage({
                           )}
                         </Field>
                         {line.labelOnly ? (
-                          <Field label="Rate" id={`challan-rate-${index}`} className="order-4">
+                          <Field
+                            label="Rate"
+                            id={`challan-rate-${index}`}
+                            className="order-4"
+                          >
                             <Input
                               id={`challan-rate-${index}`}
                               type="number"
@@ -773,26 +865,15 @@ export function ChallanPage({
                         <Field
                           label="Discount"
                           id={`challan-discount-${index}`}
-                          required
                           className="order-6"
                         >
-                          <Input
+                          <div
                             id={`challan-discount-${index}`}
-                            type="number"
-                            min="0"
-                            max={Math.round(
-                              rate * (Number(line.quantity) || 0),
-                            )}
-                            step="1"
-                            required
-                            readOnly
-                            className="bg-muted/40"
-                            value={
-                              line.discountAmount === ""
-                                ? ""
-                                : String(line.discountAmount)
-                            }
-                          />
+                            aria-label={`Discount ${index + 1}`}
+                            className="flex h-9 items-center rounded-lg border bg-muted/40 px-3 font-medium tabular-nums"
+                          >
+                            {Number(line.discountAmount || 0).toLocaleString()}
+                          </div>
                         </Field>
                         <Field
                           label="Disc. %"
@@ -826,26 +907,46 @@ export function ChallanPage({
                           </InputGroup>
                         </Field>
                         <Field
-                          label="Net amount"
+                          label="Net rate"
                           id={`challan-line-total-${index}`}
-                          className="order-8 **:data-[slot=field-label]:ml-0 **:data-[slot=field-label]:w-full **:data-[slot=field-label]:justify-end **:data-[slot=field-label]:text-right"
+                          required
+                          className="order-8"
                         >
                           <Input
                             id={`challan-line-total-${index}`}
-                            aria-label={`Net amount ${index + 1}`}
+                            aria-label={`Net rate ${index + 1}`}
                             type="number"
                             min="0"
-                            step="1"
+                            max={rate}
+                            step="any"
+                            required
                             className="text-right font-medium tabular-nums"
-                            value={line.netAmount === "" ? "" : String(line.netAmount)}
+                            value={
+                              line.netRate === "" ? "" : String(line.netRate)
+                            }
                             onChange={(event) =>
                               setLine(index, {
-                                netAmount:
+                                netRate:
                                   event.target.value === ""
                                     ? ""
                                     : Number(event.target.value),
                               })
                             }
+                          />
+                        </Field>
+                        <Field
+                          label="Total"
+                          id={`challan-line-amount-${index}`}
+                          className="order-9"
+                        >
+                          <Input
+                            id={`challan-line-amount-${index}`}
+                            aria-label={`Total amount ${index + 1}`}
+                            type="number"
+                            readOnly
+                            tabIndex={-1}
+                            className="bg-muted/40 text-right font-medium tabular-nums"
+                            value={String(lineAmount(line))}
                           />
                         </Field>
                       </FieldGroup>
@@ -896,6 +997,11 @@ export function ChallanPage({
                     ? "Save changes"
                     : `Post ${type === "PURCHASE" ? "purchase" : "sale"}`}
               </Button>
+              {!editingNumber && (
+                <Button variant="secondary" onClick={() => void submit(true)} disabled={posting || lines.some(hasInvalidLineValues)}>
+                  {posting ? "Saving…" : "Post and add another"}
+                </Button>
+              )}
             </div>
           </DialogFooter>
         </DialogContent>
@@ -908,10 +1014,12 @@ export function ChallanPage({
           </CardDescription>
         </CardHeader>
         <CardContent>
+          <TableSelectionToolbar count={selectedIds.length} onClear={() => setSelectedIds([])} onDelete={() => setDeleteNumbers(selectedIds)} />
           <div className="overflow-x-auto">
             <Table className="w-full min-w-208 table-fixed">
               <TableHeader>
                 <TableRow>
+                  <TableHead className="w-10"><Checkbox aria-label="Select all challans" checked={rows.length > 0 && rows.every((row) => selectedIds.includes(row.number))} indeterminate={rows.some((row) => selectedIds.includes(row.number)) && !rows.every((row) => selectedIds.includes(row.number))} onCheckedChange={(checked) => toggleAll(checked)} /></TableHead>
                   <TableHead className="w-[14%]">Number</TableHead>
                   <TableHead className="w-[14%]">Date</TableHead>
                   <TableHead className="w-[21%]">Party</TableHead>
@@ -922,7 +1030,8 @@ export function ChallanPage({
               </TableHeader>
               <TableBody>
                 {rows.map((row) => (
-                  <TableRow key={row.number}>
+                  <TableRow key={row.number} data-state={selectedIds.includes(row.number) ? "selected" : undefined}>
+                    <TableCell><Checkbox aria-label={`Select challan ${row.number}`} checked={selectedIds.includes(row.number)} onCheckedChange={() => toggle(row.number)} /></TableCell>
                     <TableCell className="truncate font-medium">
                       {row.number}
                     </TableCell>
@@ -966,7 +1075,7 @@ export function ChallanPage({
                           size="icon-sm"
                           title={`Delete challan ${row.number}`}
                           aria-label={`Delete challan ${row.number}`}
-                          onClick={() => setDeleteNumber(row.number)}
+                          onClick={() => setDeleteNumbers([row.number])}
                         >
                           <Trash2 />
                         </Button>
@@ -977,7 +1086,7 @@ export function ChallanPage({
                 {rows.length === 0 && (
                   <TableRow>
                     <TableCell
-                      colSpan={6}
+                      colSpan={7}
                       className="h-20 text-center text-muted-foreground"
                     >
                       No documents posted yet.
@@ -1006,6 +1115,7 @@ export function ChallanPage({
               "Rate list",
               "Discount",
               "Disc. %",
+              "Net rate",
               "Amount",
             ]}
             rows={printRows}
@@ -1036,6 +1146,7 @@ export function ChallanPage({
               "Rate list",
               "Discount",
               "Disc. %",
+              "Net rate",
               "Amount",
             ]}
             rows={printRows}
@@ -1050,29 +1161,7 @@ export function ChallanPage({
           />
         </>
       )}
-      <ConfirmActionDialog
-        open={deleteNumber !== null}
-        onOpenChange={(open) => {
-          if (!open) setDeleteNumber(null);
-        }}
-        title={`Delete challan ${deleteNumber ?? ""}?`}
-        description="This permanently removes the document and its stock movements. A purchase deletion is blocked if it would leave negative stock."
-        confirmLabel="Delete challan"
-        onConfirm={() => {
-          const target = deleteNumber;
-          if (target)
-            void onDelete(target)
-              .then(() => toast.success("Challan deleted"))
-              .catch((error) =>
-                toast.error(
-                  error instanceof Error
-                    ? error.message
-                    : "Could not delete challan",
-                ),
-              )
-              .finally(() => setDeleteNumber(null));
-        }}
-      />
+      <BulkDeleteDialog ids={deleteNumbers} label="challan" onOpenChange={(open) => { if (!open) setDeleteNumbers([]); }} onDelete={onDelete} onDeleted={(deleted) => setSelectedIds((current) => current.filter((id) => !deleted.includes(id)))} />
     </section>
   );
 }

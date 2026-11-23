@@ -14,6 +14,7 @@ import {
   ArrowUpFromLine,
   BookOpen,
   Building2,
+  Command as CommandIcon,
   Database,
   FileBarChart,
   FileClock,
@@ -135,7 +136,7 @@ import { ChallanPage } from "@/features/challans/ChallanPage";
 import { ChequePage } from "@/features/cheques/ChequePage";
 import type { Page } from "@/app/navigation";
 import { todayIsoDate as today } from "@/lib/formatters";
-import { pageNames } from "@/app/navigation";
+import { pageNames, permissionPageNames } from "@/app/navigation";
 
 const DatabaseToolsPage = lazy(() =>
   import("@/features/database/DatabaseToolsPage").then(
@@ -376,6 +377,7 @@ export function App() {
   const [selectedReport, setSelectedReport] = useState("Party Ledger");
   const [locations, setLocations] = useState<string[]>([]);
   const [query, setQuery] = useState("");
+  const [itemFocusCode, setItemFocusCode] = useState("");
   const [busy, setBusy] = useState(false);
   useEffect(
     () =>
@@ -455,7 +457,7 @@ export function App() {
       setBusy(true);
       try {
         const can = (name: Page) => Boolean(currentSession && (
-          currentSession.permissions.includes(pageNames[name])
+          currentSession.permissions.includes(permissionPageNames[name])
         ));
         const canPrint = [
           "company",
@@ -739,7 +741,7 @@ export function App() {
       nextPage === "database" ||
       nextPage === "company"
         ? isAdministrator
-        : session?.permissions.includes(pageNames[nextPage]))
+        : session?.permissions.includes(permissionPageNames[nextPage]))
     ) {
       toast.error("Your account does not have access to that page");
       return;
@@ -939,7 +941,7 @@ export function App() {
       ? isAdministrator
       : id === "settings" ||
         id === "keybindings" ||
-        session.permissions.includes(pageNames[id]),
+        session.permissions.includes(permissionPageNames[id]),
   );
   const searchableRecords: SearchRecord[] = [
     ...accounts.map((row) => ({
@@ -1053,7 +1055,7 @@ export function App() {
           quantity: String(row.quantity),
         },
       })),
-  ].filter((row) => session.permissions.includes(pageNames[row.page]));
+  ].filter((row) => session.permissions.includes(permissionPageNames[row.page]));
   const searchPageRecords = searchResultsQuery.trim()
     ? searchableRecords
         .map((row, index) => ({ row, index, score: recordSearchScore(row, searchResultsQuery) }))
@@ -1163,7 +1165,16 @@ export function App() {
             </h1>
             <div className="flex shrink-0 items-center gap-0.5">
               <Button
-                variant={page === "home" ? "secondary" : "ghost"}
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Navigation commands"
+                title="Navigation commands (Win+K on Windows, Ctrl+K on Linux, Command+K on macOS)"
+                onClick={() => { setPaletteQuery(""); setPaletteOpen(true); }}
+              >
+                <CommandIcon />
+              </Button>
+              <Button
+                variant="ghost"
                 size="icon-sm"
                 aria-label="Global search"
                 title="Global search (Ctrl+Shift+F)"
@@ -1638,6 +1649,8 @@ export function App() {
                   <ItemsTable
                     rows={filteredItems}
                     locations={locations}
+                    focusCode={itemFocusCode}
+                    onFocusHandled={() => setItemFocusCode("")}
                     onSave={async (value) => {
                       await window.office.items.save(value);
                       await refresh();
@@ -1806,11 +1819,13 @@ export function App() {
                     logo={companyLogo}
                     onOpenRecord={(target, code) => {
                       setQuery(code);
+                      if (target === "items") setItemFocusCode(code);
                       navigate(target);
                     }}
                     canOpenItems={isAllowed("items")}
                     canOpenAccounts={isAllowed("accounts")}
                     canOpenBanks={isAllowed("banks")}
+                    onExit={() => navigate("home")}
                   />
                 </Suspense>
               )}
@@ -2070,7 +2085,7 @@ export function App() {
             }}
           >
             <Menu />
-            Navigation<ContextMenuShortcut>Ctrl+K</ContextMenuShortcut>
+            Navigation<ContextMenuShortcut>Win+K</ContextMenuShortcut>
           </ContextMenuItem>
           <ContextMenuItem onClick={() => navigate("keybindings")}>
             <Keyboard />

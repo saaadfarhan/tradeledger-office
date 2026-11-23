@@ -34,6 +34,7 @@ function Table({
   sortScope,
   defaultSort,
   sorting = true,
+  preserveOrder = false,
   ...props
 }: React.ComponentProps<"table"> & {
   managed?: boolean;
@@ -42,6 +43,7 @@ function Table({
   sortScope?: string;
   defaultSort?: TableSort;
   sorting?: boolean;
+  preserveOrder?: boolean;
 }) {
   const [filter, setFilter] = React.useState("")
   const [page, setPage] = React.useState(0)
@@ -121,19 +123,24 @@ function Table({
   const [rowOrder, setRowOrder] = React.useState<string[]>([])
   React.useEffect(() => {
     const nextKeys = dataRows.map(rowKey)
+    if (preserveOrder) {
+      setRowOrder(nextKeys)
+      return
+    }
     setRowOrder((previous) => {
       const previousSet = new Set(previous)
       const existing = previous.filter((key) => nextKeys.includes(key))
       const added = nextKeys.filter((key) => !previousSet.has(key))
       return [...added, ...existing]
     })
-  }, [dataRows])
+  }, [dataRows, preserveOrder])
   const orderedRows = React.useMemo(() => {
+    if (preserveOrder) return dataRows
     const byKey = new Map(dataRows.map((row) => [rowKey(row), row]))
     const ordered = rowOrder.map((key) => byKey.get(key)).filter((row) => row !== undefined) as React.ReactNode[]
     for (const row of dataRows) if (!ordered.includes(row)) ordered.push(row)
     return ordered
-  }, [dataRows, rowOrder])
+  }, [dataRows, rowOrder, preserveOrder])
   const compareCell = (a: React.ReactNode, b: React.ReactNode, direction: "asc" | "desc") => {
     const av = rowText(a).trim()
     const bv = rowText(b).trim()
@@ -204,9 +211,12 @@ function Table({
   const pageCount = Math.max(1, Math.ceil(matching.length / pageSize))
   const currentPage = Math.min(page, pageCount - 1)
   const visibleRows = matching.slice(currentPage * pageSize, (currentPage + 1) * pageSize)
+  const noMatchRow = normalizedFilter && dataRows.length > 0 && matching.length === 0
+    ? <TableRow><TableCell colSpan={Math.max(1, sortableHeaders.length)} className="h-20 text-center text-muted-foreground">No matching records. Clear the filter to see all records.</TableCell></TableRow>
+    : null
   const transformed = (node: React.ReactNode): React.ReactNode => React.Children.map(node, (child) => {
     if (!React.isValidElement<{ children?: React.ReactNode }>(child)) return child
-    if (child.type === TableBody) return React.cloneElement(child, {}, matching.length ? visibleRows : emptyRow)
+    if (child.type === TableBody) return React.cloneElement(child, {}, matching.length ? visibleRows : noMatchRow ?? emptyRow)
     if (child.type === TableHeader) {
       const headerRows = React.Children.map(child.props.children, (headerRow) => {
         if (!React.isValidElement<{ children?: React.ReactNode }>(headerRow) || headerRow.type !== TableRow) return headerRow
@@ -233,7 +243,10 @@ function Table({
     <div className="flex w-full flex-col gap-3">
       {managed && <div className="flex flex-wrap items-center justify-between gap-2">
         {filterable ? <div className="relative min-w-48 flex-1 sm:max-w-xs"><Search className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" /><Input data-operator-search title="Focus search (Ctrl+F)" aria-label="Filter table rows" className="h-9 pl-9" placeholder="Filter these records…" value={filter} onChange={(event) => { setFilter(event.target.value); setPage(0) }} /></div> : <span />}
-        <div className="flex items-center gap-2 text-sm text-muted-foreground"><span>{from}–{to} of {matching.length}</span><Button type="button" variant="outline" size="icon-sm" aria-label="Previous table page" disabled={currentPage === 0} onClick={() => setPage((value) => Math.max(0, value - 1))}><ChevronLeft /></Button><span className="tabular-nums">{currentPage + 1} / {pageCount}</span><Button type="button" variant="outline" size="icon-sm" aria-label="Next table page" disabled={currentPage + 1 >= pageCount} onClick={() => setPage((value) => Math.min(pageCount - 1, value + 1))}><ChevronRight /></Button></div>
+        <div className="flex flex-wrap items-center justify-end gap-2 text-sm text-muted-foreground">
+          <span>{from}–{to} of {matching.length}</span>
+          <Button type="button" variant="outline" size="icon-sm" aria-label="Previous table page" disabled={currentPage === 0} onClick={() => setPage((value) => Math.max(0, value - 1))}><ChevronLeft /></Button><span className="tabular-nums">{currentPage + 1} / {pageCount}</span><Button type="button" variant="outline" size="icon-sm" aria-label="Next table page" disabled={currentPage + 1 >= pageCount} onClick={() => setPage((value) => Math.min(pageCount - 1, value + 1))}><ChevronRight /></Button>
+        </div>
       </div>}
       <div data-slot="table-container" className={cn("relative min-w-0 w-full overflow-x-auto", tableContainerClassName)}><table data-slot="table" className={cn("w-full caption-bottom text-sm", className)} {...props}>{content}</table></div>
     </div>
@@ -341,7 +354,7 @@ function TableCell({ className, ...props }: React.ComponentProps<"td">) {
     <td
       data-slot="table-cell"
       className={cn(
-        "p-2 align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0",
+        "p-2 text-left align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0",
         className
       )}
       {...props}

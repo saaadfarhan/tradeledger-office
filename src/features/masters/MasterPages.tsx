@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -24,6 +24,7 @@ import {
   FieldLabel,
 } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Table,
   TableBody,
@@ -42,6 +43,7 @@ import {
 } from "@/components/ui/dialog";
 import type { Account, Bank, Item } from "@/types";
 import { ConfirmActionDialog } from "@/components/feedback/ConfirmActionDialog";
+import { TableSelectionToolbar } from "@/components/tables/RowSelection";
 import { FormSectionHeading } from "@/components/forms/FormSectionHeading";
 import { formatMoney as money } from "@/lib/formatters";
 import { PersistentSelectField } from "@/components/forms/Fields";
@@ -102,17 +104,10 @@ function buildAccountTree(
   );
   const included = new Set(matches);
   const orderedAccounts = [...accounts];
-  const rootAccounts = orderedAccounts
-    .filter(
+  const rootAccounts = orderedAccounts.filter(
       (account) =>
         !account.parentCode ||
         !accounts.some((candidate) => candidate.code === account.parentCode),
-    )
-    .sort((a, b) =>
-      a.code.localeCompare(b.code, undefined, {
-        numeric: true,
-        sensitivity: "base",
-      }),
     );
   for (const account of orderedAccounts) {
     if (!matches.has(account.code)) continue;
@@ -338,7 +333,7 @@ export function AccountsTable({
           ...(baseline ? { __baseline: baseline as Partial<Account> } : {}),
         })
       }
-      onDelete={(index) => onDelete(shownRows[index].account.code)}
+      onDelete={onDelete}
     />
   );
 }
@@ -346,11 +341,15 @@ export function AccountsTable({
 export function ItemsTable({
   rows,
   locations,
+  focusCode,
+  onFocusHandled,
   onSave,
   onDelete,
 }: {
   rows: Item[];
   locations: string[];
+  focusCode?: string;
+  onFocusHandled?: () => void;
   onSave: (
     value: Item & {
       quantityToAdd?: number;
@@ -360,9 +359,15 @@ export function ItemsTable({
   ) => Promise<void>;
   onDelete: (code: string) => Promise<void>;
 }) {
+  const [itemAttributes, setItemAttributes] = useState({ brands: [] as string[], categories: [] as string[] });
+  useEffect(() => {
+    void window.office.items.attributes().then(setItemAttributes).catch(() => {});
+  }, []);
   return (
     <MasterTable
       idKind="item"
+      focusCode={focusCode}
+      onFocusHandled={onFocusHandled}
       title="Items"
       createLabel="Add item"
       columns={[
@@ -384,6 +389,8 @@ export function ItemsTable({
       ])}
       records={rows.map((row) => ({
         ...row,
+        brands: (row.brands ?? []).join("\u001f"),
+        categories: (row.categories ?? []).join("\u001f"),
         stockQuantity: String(row.stockQuantity ?? 0),
         saleRate: String(row.saleRate) || "—",
         itemRate: String(row.itemRate) || "—",
@@ -392,23 +399,39 @@ export function ItemsTable({
       baselineRecords={rows}
       fields={[
         {
+          key: "brands",
+          label: "Brands",
+          section: "Item details",
+          type: "persisted-multi-select",
+          optionKind: "brand",
+          options: itemAttributes.brands,
+          searchable: true,
+        },
+        {
+          key: "categories",
+          label: "Categories",
+          type: "persisted-multi-select",
+          optionKind: "category",
+          options: itemAttributes.categories,
+          searchable: true,
+        },
+        {
           key: "code",
           label: "Item code",
-          section: "Item details",
           auto: true,
         },
         { key: "description", label: "Name", required: true },
         {
           key: "purchaseRate",
-          label: "Purchase rate",
-          section: "Pricing",
+          label: "Item rate",
+          section: "Rate list",
           type: "number",
           required: true,
         },
         {
           key: "itemRate",
-          label: "Item rate",
-          section: "Rate list",
+          label: "Purchase rate",
+          section: "Purchase and sale rates",
           type: "number",
           required: false,
         },
@@ -439,6 +462,8 @@ export function ItemsTable({
         await onSave({
           code: value.code,
           description: value.description,
+          brands: value.brands.split("\u001f").filter(Boolean),
+          categories: value.categories.split("\u001f").filter(Boolean),
           unit: value.unit || "Unit",
           purchaseRate: Number(value.purchaseRate),
           itemRate: Number(value.itemRate),
@@ -449,7 +474,18 @@ export function ItemsTable({
           ...(baseline ? { __baseline: baseline as Partial<Item> } : {}),
         });
       }}
-      onDelete={(index) => onDelete(rows[index].code)}
+      onCreateOption={async (kind, value) => {
+        setItemAttributes(await window.office.items.addAttribute({ kind, value }));
+      }}
+      onDeleteOption={async (brand) => {
+        const usage = await window.office.items.brandUsage(brand);
+        const approved = window.confirm(`Remove “${brand}” from the saved brand list? It appears on ${usage.items} item${usage.items === 1 ? "" : "s"} and ${usage.challanLines} challan line${usage.challanLines === 1 ? "" : "s"}. Those saved values will remain unchanged.`);
+        if (!approved) return;
+        const result = await window.office.items.deleteBrand(brand);
+        setItemAttributes(result.attributes);
+        toast.success(`Brand removed from the list. Existing records remain unchanged (${result.usage.items} items, ${result.usage.challanLines} challan lines).`);
+      }}
+      onDelete={onDelete}
     />
   );
 }
@@ -536,7 +572,7 @@ export function BanksTable({
           ...(baseline ? { __baseline: baseline as Partial<Bank> } : {}),
         })
       }
-      onDelete={(index) => onDelete(rows[index].code)}
+      onDelete={onDelete}
     />
   );
 }
@@ -545,7 +581,7 @@ type EditorField = {
   key: string;
   label: string;
   section?: string;
-  type?: "text" | "number" | "select" | "location" | "persisted-select";
+  type?: "text" | "number" | "select" | "location" | "persisted-select" | "persisted-multi-select";
   optionKind?: "brand" | "category";
   searchable?: boolean;
   auto?: boolean;
@@ -638,8 +674,11 @@ export function MasterTable({
   onSave,
   onDelete,
   onCreateOption,
+  onDeleteOption,
   treeRows,
   rowAction,
+  focusCode,
+  onFocusHandled,
 }: {
   idKind: "account" | "item" | "bank";
   title: string;
@@ -654,10 +693,13 @@ export function MasterTable({
     value: Record<string, string>,
     baseline?: Record<string, unknown>,
   ) => Promise<void>;
-  onDelete: (index: number) => Promise<void>;
+  onDelete: (code: string) => Promise<void>;
   onCreateOption?: (kind: "brand" | "category", value: string) => Promise<void>;
+  onDeleteOption?: (brand: string) => Promise<void>;
   treeRows?: TreeRowControl[];
   rowAction?: { label: string; onSelect: (index: number) => void };
+  focusCode?: string;
+  onFocusHandled?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const [editIndex, setEditIndex] = useState<number | null>(null);
@@ -669,7 +711,25 @@ export function MasterTable({
   const [lastSelections, setLastSelections] = useState<Record<string, string>>(
     {},
   );
-  const [deleteCode, setDeleteCode] = useState<string | null>(null);
+  const [selectedCodes, setSelectedCodes] = useState<string[]>([]);
+  const [deleteCodes, setDeleteCodes] = useState<string[]>([]);
+  const [deleting, setDeleting] = useState(false);
+  const onFocusHandledRef = useRef(onFocusHandled);
+  useEffect(() => {
+    onFocusHandledRef.current = onFocusHandled;
+  }, [onFocusHandled]);
+  const focusRecordExists = Boolean(focusCode && records.some((record) => record.code === focusCode));
+  useEffect(() => {
+    if (idKind !== "item" || !focusCode || !focusRecordExists) return;
+    const code = focusCode;
+    setSelectedCodes((current) => current.length === 1 && current[0] === code ? current : [code]);
+    const frame = window.requestAnimationFrame(() => {
+      document.querySelector<HTMLElement>(`[data-record-code="${CSS.escape(code)}"]`)
+        ?.scrollIntoView({ behavior: "smooth", block: "center", inline: "nearest" });
+      onFocusHandledRef.current?.();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [idKind, focusCode, focusRecordExists]);
   const startCreate = async () => {
     try {
       setEditIndex(null);
@@ -711,7 +771,7 @@ export function MasterTable({
     setOpen(true);
   };
   const recordName = title.toLowerCase().replace(/s$/, "");
-  const submit = async () => {
+  const submit = async (addAnother = false) => {
     setSaving(true);
     try {
       await onSave(values, baseline);
@@ -730,7 +790,23 @@ export function MasterTable({
       toast.success(
         `${recordName[0].toUpperCase()}${recordName.slice(1)} ${editIndex === null ? "added" : "updated"}`,
       );
-      setOpen(false);
+      if (addAnother && editIndex === null) {
+        const repeated = { ...values };
+        const idField = fields.find((field) => field.auto);
+        if (idField) {
+          repeated[idField.key] = idKind === "account"
+            ? nextAccountCode(
+                values.parentCode ?? "",
+                [...accountCodeRecords, { code: values[idField.key], parentCode: values.parentCode ?? "" }],
+              )
+            : await window.office.ids.next(idKind);
+        }
+        if ("quantityToAdd" in repeated) repeated.quantityToAdd = "0";
+        if ("openingBalance" in repeated) repeated.openingBalance = "0";
+        setValues(repeated);
+      } else {
+        setOpen(false);
+      }
     } catch (error) {
       toast.error(
         error instanceof Error ? error.message : `Could not save ${recordName}`,
@@ -739,6 +815,23 @@ export function MasterTable({
       setSaving(false);
     }
   };
+  useEffect(() => {
+    const handleRowShortcut = (event: KeyboardEvent) => {
+      if (!selectedCodes.length || event.ctrlKey || event.metaKey || event.altKey || event.repeat) return;
+      const target = event.target;
+      if (target instanceof HTMLElement && target.closest("input:not([type='checkbox']), textarea, select, [contenteditable='true'], [role='dialog']")) return;
+      const key = event.key.toLowerCase();
+      if (key === "e" && selectedCodes.length === 1) {
+        event.preventDefault();
+        startEdit(selectedCodes[0]);
+      } else if (key === "d") {
+        event.preventDefault();
+        setDeleteCodes(selectedCodes);
+      }
+    };
+    window.addEventListener("keydown", handleRowShortcut);
+    return () => window.removeEventListener("keydown", handleRowShortcut);
+  }, [selectedCodes, records, fields, idKind, accountCodeRecords]);
   return (
     <>
       <Card>
@@ -759,14 +852,30 @@ export function MasterTable({
           </Button>
         </CardHeader>
         <CardContent>
+          {selectedCodes.length > 0 ? (
+            <TableSelectionToolbar
+              count={selectedCodes.length}
+              onClear={() => setSelectedCodes([])}
+              onDelete={() => setDeleteCodes(selectedCodes)}
+            />
+          ) : null}
           <div className="overflow-x-auto">
             <Table
               className={treeRows ? "min-w-[56rem] table-fixed" : undefined}
               filterable={!treeRows}
               sorting={!treeRows}
+              preserveOrder={Boolean(treeRows)}
             >
               <TableHeader>
                 <TableRow>
+                  <TableHead className="w-10">
+                    <Checkbox
+                      aria-label="Select all visible rows"
+                      checked={rows.length > 0 && rows.every((row) => selectedCodes.includes(row[0]))}
+                      indeterminate={rows.some((row) => selectedCodes.includes(row[0])) && !rows.every((row) => selectedCodes.includes(row[0]))}
+                      onCheckedChange={(checked) => setSelectedCodes(checked ? rows.map((row) => row[0]) : [])}
+                    />
+                  </TableHead>
                   {columns.map((column, index) => (
                     <TableHead
                       key={`${column}-${index}`}
@@ -792,12 +901,30 @@ export function MasterTable({
                 {rows.map((row, index) => (
                   <TableRow
                     key={treeRows?.[index]?.code ?? row[0]}
+                    data-record-code={idKind === "item" ? row[0] : undefined}
+                    data-state={selectedCodes.includes(row[0]) ? "selected" : undefined}
+                    aria-selected={selectedCodes.includes(row[0])}
+                    onClick={(event) => {
+                      if ((event.target as HTMLElement).closest("button, [data-slot='checkbox'], input, a, select, textarea")) return;
+                      setSelectedCodes((current) => current.includes(row[0])
+                        ? current.filter((code) => code !== row[0])
+                        : [...current, row[0]]);
+                    }}
                     className={
                       treeRows
-                        ? "transition-none has-aria-expanded:bg-transparent"
-                        : undefined
+                        ? "cursor-pointer transition-none has-aria-expanded:bg-transparent"
+                        : "cursor-pointer"
                     }
                   >
+                    <TableCell className="w-10">
+                      <Checkbox
+                        aria-label={`Select ${row[0]}`}
+                        checked={selectedCodes.includes(row[0])}
+                        onCheckedChange={() => setSelectedCodes((current) => current.includes(row[0])
+                          ? current.filter((code) => code !== row[0])
+                          : [...current, row[0]])}
+                      />
+                    </TableCell>
                     {row.map((cell, cellIndex) => (
                       <TableCell
                         key={cellIndex}
@@ -892,7 +1019,7 @@ export function MasterTable({
                           size="icon-sm"
                           title={`Delete ${row[0]}`}
                           aria-label={`Delete ${row[0]}`}
-                          onClick={() => setDeleteCode(String(row[0]))}
+                          onClick={() => setDeleteCodes([String(row[0])])}
                         >
                           <Trash2 />
                         </Button>
@@ -903,7 +1030,7 @@ export function MasterTable({
                 {rows.length === 0 && (
                   <TableRow>
                     <TableCell
-                      colSpan={columns.length}
+                      colSpan={columns.length + 2}
                       className="h-24 text-center text-muted-foreground"
                     >
                       No records yet. Use “{createLabel}” to add the first.
@@ -932,12 +1059,12 @@ export function MasterTable({
             {fields.map((field) => (
               <Fragment key={field.key}>
                 {field.section && <FormSectionHeading title={field.section} />}
-                {field.type === "persisted-select" ? (
+                {field.type === "persisted-select" || field.type === "persisted-multi-select" ? (
                   <PersistentSelectField
                     label={field.label}
                     id={`editor-${field.key}`}
-                    required={field.required}
-                    value={values[field.key] ?? ""}
+                    required={field.required ?? field.type !== "persisted-multi-select"}
+                    value={field.type === "persisted-multi-select" ? "" : values[field.key] ?? ""}
                     onChange={(value) =>
                       setValues((current) => ({
                         ...current,
@@ -946,11 +1073,15 @@ export function MasterTable({
                     }
                     options={(field.options as string[]) ?? []}
                     searchable={field.searchable}
+                    multiple={field.type === "persisted-multi-select"}
+                    values={field.type === "persisted-multi-select" ? (values[field.key] ? values[field.key].split("\u001f") : []) : undefined}
+                    onChangeValues={field.type === "persisted-multi-select" ? (selected) => setValues((current) => ({ ...current, [field.key]: selected.join("\u001f") })) : undefined}
                     onAdd={async (value) => {
                       if (!field.optionKind || !onCreateOption) return;
                       await onCreateOption(field.optionKind, value);
                       toast.success(`${field.label} saved`);
                     }}
+                    onDeleteOption={field.optionKind === "brand" ? onDeleteOption : undefined}
                   />
                 ) : (
                   <UiField>
@@ -1079,28 +1210,46 @@ export function MasterTable({
             >
               {saving ? "Saving…" : "Save changes"}
             </Button>
+            {editIndex === null && (
+              <Button
+                variant="secondary"
+                onClick={() => void submit(true)}
+                disabled={saving}
+              >
+                {saving ? "Saving…" : "Save and add another"}
+              </Button>
+            )}
           </DialogFooter>
         </DialogContent>
       </Dialog>
       <ConfirmActionDialog
-        open={deleteCode !== null}
+        open={deleteCodes.length > 0}
         onOpenChange={(value) => {
-          if (!value) setDeleteCode(null);
+          if (!value) setDeleteCodes([]);
         }}
-        title={`Delete ${deleteCode ?? "record"}?`}
-        description="This action cannot be undone."
-        onConfirm={() => {
-          const targetCode = deleteCode;
-          setDeleteCode(null);
-          if (targetCode !== null) {
-            const target = records.findIndex((record) => record.code === targetCode);
-            if (target >= 0) void onDelete(target).catch((error) =>
-              toast.error(
-                error instanceof Error
-                  ? error.message
-                  : "Could not delete record",
-              ),
-            );
+        title={deleteCodes.length === 1 ? `Delete ${deleteCodes[0]}?` : `Delete ${deleteCodes.length} records?`}
+        description={deleteCodes.length === 1
+          ? "This action cannot be undone."
+          : `This permanently deletes the selected records: ${deleteCodes.slice(0, 5).join(", ")}${deleteCodes.length > 5 ? ` and ${deleteCodes.length - 5} more` : ""}.`}
+        confirmLabel={deleting ? "Deleting…" : `Delete ${deleteCodes.length === 1 ? "record" : `${deleteCodes.length} records`}`}
+        onConfirm={async () => {
+          if (deleting) return;
+          setDeleting(true);
+          let deleted = 0;
+          try {
+            for (const code of deleteCodes) {
+              await onDelete(code);
+              deleted++;
+            }
+            setSelectedCodes((current) => current.filter((code) => !deleteCodes.includes(code)));
+            setDeleteCodes([]);
+            toast.success(`${deleted} ${recordName}${deleted === 1 ? "" : "s"} deleted`);
+          } catch (error) {
+            toast.error(error instanceof Error
+              ? `${deleted} deleted; ${error.message}`
+              : `${deleted} deleted; could not delete remaining records`);
+          } finally {
+            setDeleting(false);
           }
         }}
       />

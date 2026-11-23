@@ -603,6 +603,8 @@ function registerIpc() {
   registerHandler('items:categories', () => officeStore.listItemCategories(), 'Categories')
   registerHandler('items:category:save', (value) => officeStore.saveItemCategory(value), 'Categories')
   registerHandler('items:attribute:add', (value) => officeStore.saveItemAttribute(value), ['Items', 'Purchase Challans', 'Sale Challans'])
+  registerHandler('items:brand:usage', (name) => officeStore.itemBrandUsage(String(name)), ['Items', 'Purchase Challans', 'Sale Challans'])
+  registerHandler('items:brand:delete', (name) => officeStore.deleteItemBrand(String(name)), ['Items', 'Purchase Challans', 'Sale Challans'])
   registerHandler('items:category:rename', (oldName, newName) => officeStore.renameItemCategory(oldName, newName), 'Categories')
   registerHandler('items:category:delete', (name) => officeStore.deleteItemCategory(name), 'Categories')
   registerHandler('items:save', (value) => officeStore.saveItem(value), 'Items')
@@ -646,6 +648,7 @@ function registerIpc() {
   registerHandler('devices:create', async (input) => issueDeviceCredential(input), 'User Rights')
   registerHandler('devices:revoke', (deviceId) => officeStore.revokeDevice(String(deviceId)), 'User Rights')
   registerHandler('audit:list', () => officeStore.auditEvents(), 'Audit Log')
+  registerHandler('audit:dependencies', () => officeStore.dataDependencies(), 'Audit Log')
   registerHandler('database:backup', async () => {
     const backupDirectory = await getBackupDirectory()
     await fs.mkdir(backupDirectory, { recursive: true })
