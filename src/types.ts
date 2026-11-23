@@ -237,7 +237,8 @@ export type DatabaseVerification = {
   ok: boolean;
   integrity: string[];
   foreignKeyViolations: Array<Record<string, unknown>>;
-  openingBalanceCheck: { debits: number; credits: number; difference: number };
+  // Optional for compatibility with shared-office hosts running an older app version.
+  openingBalanceCheck?: { debits: number; credits: number; difference: number };
   tableCounts: Record<string, number>;
   checkedAt: string;
 };

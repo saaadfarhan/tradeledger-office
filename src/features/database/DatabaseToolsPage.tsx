@@ -489,7 +489,13 @@ export function DatabaseToolsPage({
                 </p>
               ))}
               <p className="mt-3 text-sm text-muted-foreground">
-                Opening balances: {Math.abs(verification.openingBalanceCheck.difference) <= 1e-8 ? "debits equal credits" : `difference ${verification.openingBalanceCheck.difference > 0 ? "Dr" : "Cr"} ${readableMoney(Math.abs(verification.openingBalanceCheck.difference))}`} · Debits {readableMoney(verification.openingBalanceCheck.debits)} · Credits {readableMoney(verification.openingBalanceCheck.credits)}
+                {verification.openingBalanceCheck ? (
+                  <>
+                    Opening balances: {Math.abs(verification.openingBalanceCheck.difference) <= 1e-8 ? "debits equal credits" : `difference ${verification.openingBalanceCheck.difference > 0 ? "Dr" : "Cr"} ${readableMoney(Math.abs(verification.openingBalanceCheck.difference))}`} · Debits {readableMoney(verification.openingBalanceCheck.debits)} · Credits {readableMoney(verification.openingBalanceCheck.credits)}
+                  </>
+                ) : (
+                  "Opening balance check is unavailable from this database host version."
+                )}
               </p>
             </div>
             <div>

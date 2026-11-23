@@ -1186,12 +1186,11 @@ export function App() {
               <Button
                 variant="ghost"
                 size="icon-sm"
-                aria-label="Refresh"
-                title="Refresh data (F5)"
-                onClick={() => void refresh()}
-                disabled={busy}
+                aria-label="Reload application"
+                title="Reload application (Ctrl+R)"
+                onClick={() => runMenuAction("reload")}
               >
-                <RefreshCw className={busy ? "animate-spin" : ""} />
+                <RefreshCw />
               </Button>
               <Button
                 className="hidden sm:inline-flex"

@@ -112,7 +112,7 @@ export function CompanyProfilePage({
             isAdministrator &&
               (onboarding
                 ? "lg:grid-cols-[minmax(0,1.15fr)_minmax(18rem,0.85fr)]"
-                : "lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]"),
+                : "lg:grid-cols-[minmax(0,1.2fr)_minmax(18rem,0.8fr)]"),
           )}
         >
           <Card
