@@ -97,6 +97,7 @@ import type {
 } from "@/types";
 import { REPORT_NAMES } from "@/lib/report-names";
 import { matchAppKeybinding } from "@/lib/app-keybindings";
+import { duplicatePostingWarnings } from "@/lib/duplicate-posting-warning";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -1786,9 +1787,11 @@ export function App() {
                     company={companyProfile}
                     logo={companyLogo}
                     onSave={async (value) => {
+                      const warnings = duplicatePostingWarnings(value, challans, cheques);
                       await window.office.vouchers.save(value);
                       await refresh();
                       toast.success(`${value.type} saved`);
+                      warnings.forEach((warning) => toast.warning(warning, { closeButton: true }));
                     }}
                     onCreateCheque={async (value) => {
                       const saved = await window.office.cheques.save(value);

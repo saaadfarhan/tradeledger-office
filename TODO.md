@@ -1,12 +1,17 @@
-# TODOs
+# TODOs and known gaps
 
-- [x] Add "clear selection" option on Catalog Item field on Challan page.
-- [x] On the select used on all searchable select field components to show active option by an active distinct background color instead of checkmark
-- [x] the accordion header entries plus standalone buttons (Home,Reports) has the same previous "stripping" effect from right and left side on active state.
-- [x] Ctrl+f doesnt triggering activating of active data page's search filter input
-- [x] Table sorting guide: Make only columns across app with a natural order sortable. Skip free-form, action, and non-orderable columns. Show chevrons on hover and on the active column only, keep a default sort (e.g. date descending), and make the whole header clickable with aria-sort. Sort the full in-memory dataset and persist sort state for the session. Never re-sort on edits or new entries: leave existing rows where they are, add new rows at the top with a brief highlight, and re-sort only when the user clicks a header or reloads.
-- [x] readonly discount field, editable and dynamic net amount field.
-- [x] restructure challan lines field order: brand,category,item,rate list, quantity,discount,disc%,net rate amount, (remove brand and category fields from item's model and adjust on impacted places accordingly)
-- [x] mention total quantity as well with total amount of all challan lines
+## Completed safe improvements
 
-<!-- - [] spec bill filter aging report -->
+- [x] Preserve before/after audit snapshots for edits and deletes of vouchers, challans, cheques, accounts, items, and stock records.
+- [x] Show a dismissible, non-blocking advisory for manual vouchers that match a challan or cleared cheque by party, date, and amount.
+- [x] Show opening debit/credit totals and their difference in the existing database integrity check.
+- [x] Preserve existing item brand/category values during startup migration and avoid writing placeholder item values.
+- [x] Restore a validated SQLite database on the local host after taking a safety backup, with rollback on failure.
+- [x] Record challan line amount differences as warnings without changing or rejecting saved values.
+
+## Known gaps
+
+- Invoice-level payment allocation and due-date-based aging are not implemented.
+- Inventory is quantity-based; FIFO/average-cost valuation and automatic cost-of-goods-sold posting are not implemented.
+- Offline shared-office change merging is not implemented.
+- Restore currently accepts only SQLite files stamped with the current schema version; files with another version are rejected.

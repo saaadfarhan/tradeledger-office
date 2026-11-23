@@ -82,6 +82,7 @@ contextBridge.exposeInMainWorld('office', Object.freeze({
     exportData: () => invoke('database:export'),
     verify: () => invoke('database:verify'),
     openBackups: () => invoke('database:open-backups'),
+    restore: () => invoke('database:restore'),
   },
   reports: { exportPdf: (fileName, landscape) => invoke('reports:export-pdf', { fileName, landscape }) },
   ids: { next: (entity) => invoke('ids:next', entity) },

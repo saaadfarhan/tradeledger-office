@@ -237,6 +237,7 @@ export type DatabaseVerification = {
   ok: boolean;
   integrity: string[];
   foreignKeyViolations: Array<Record<string, unknown>>;
+  openingBalanceCheck: { debits: number; credits: number; difference: number };
   tableCounts: Record<string, number>;
   checkedAt: string;
 };
@@ -374,6 +375,7 @@ export type OfficeBridge = {
     }>;
     verify: () => Promise<DatabaseVerification>;
     openBackups: () => Promise<void>;
+    restore: () => Promise<{ canceled: boolean; safetyBackupPath?: string }>;
   };
   reports: {
     exportPdf: (

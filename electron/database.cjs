@@ -3,14 +3,17 @@ const path = require('node:path')
 const crypto = require('node:crypto')
 const Database = require('better-sqlite3')
 const PASSWORD_HASH_ITERATIONS = 600_000
+const DATABASE_SCHEMA_VERSION = 1
 
 function openOfficeDatabase(filePath) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true })
   const db = new Database(filePath)
   db.pragma('foreign_keys = ON')
   db.pragma('journal_mode = WAL')
+  let currentAuditActor = 'system'
+  db.function('audit_actor', () => currentAuditActor)
   initializeSchema(db)
-  return createOfficeStore(db)
+  return createOfficeStore(db, (username) => { currentAuditActor = username || 'system' })
 }
 
 function initializeSchema(db) {
@@ -73,6 +76,11 @@ function initializeSchema(db) {
     CREATE TABLE IF NOT EXISTS audit_events (
       id INTEGER PRIMARY KEY AUTOINCREMENT, event_time TEXT NOT NULL,
       username TEXT NOT NULL, action TEXT NOT NULL, details TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS audit_snapshots (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, event_time TEXT NOT NULL, username TEXT NOT NULL,
+      entity_type TEXT NOT NULL, entity_id TEXT NOT NULL, action TEXT NOT NULL,
+      before_json TEXT, after_json TEXT
     );
     CREATE TABLE IF NOT EXISTS challans (
       number TEXT PRIMARY KEY, type TEXT NOT NULL, date TEXT NOT NULL, party TEXT NOT NULL,
@@ -255,8 +263,7 @@ function initializeSchema(db) {
   db.exec(`INSERT OR IGNORE INTO item_brand_assignments(item_code, brand)
       SELECT code, trim(brand) FROM items WHERE trim(brand)<>'';
     INSERT OR IGNORE INTO item_category_assignments(item_code, category)
-      SELECT code, trim(category) FROM items WHERE trim(category)<>'';
-    UPDATE items SET brand='', category='' WHERE brand<>'' OR category<>'';`)
+      SELECT code, trim(category) FROM items WHERE trim(category)<>'';`)
   const challanLineColumns = db.prepare('PRAGMA table_info(challan_lines)').all().map((column) => column.name)
   if (!challanLineColumns.includes('item_label')) {
     db.pragma('foreign_keys = OFF')
@@ -294,9 +301,90 @@ function initializeSchema(db) {
     INSERT OR IGNORE INTO locations(name) SELECT DISTINCT trim(location) FROM challans WHERE trim(location)<>'';
     INSERT OR IGNORE INTO locations(name) SELECT DISTINCT trim(from_location) FROM stock_transfers WHERE trim(from_location)<>'';
     INSERT OR IGNORE INTO locations(name) SELECT DISTINCT trim(to_location) FROM stock_transfers WHERE trim(to_location)<>'';`)
+
+  const snapshotEntities = [
+    ['accounts', ['code']], ['items', ['code']], ['vouchers', ['number']],
+    ['voucher_lines', ['voucher_number', 'line_number']], ['challans', ['number']],
+    ['challan_lines', ['challan_number', 'line_number']], ['cheques', ['number']],
+    ['stock_movements', ['id']], ['stock_transfers', ['transfer_id']],
+  ]
+  for (const [table, keyColumns] of snapshotEntities) {
+    const columns = db.prepare(`PRAGMA table_info("${table}")`).all().map((column) => column.name)
+    const jsonObject = (prefix) => `json_object(${columns.map((column) => `'${column.replaceAll("'", "''")}', ${prefix}."${column}"`).join(', ')})`
+    const idExpression = (prefix) => keyColumns.map((column) => `${prefix}."${column}"`).join(" || ':' || ")
+    for (const operation of ['update', 'delete']) db.exec(`DROP TRIGGER IF EXISTS audit_snapshot_${table}_${operation}`)
+    db.exec(`CREATE TRIGGER audit_snapshot_${table}_update AFTER UPDATE ON "${table}" BEGIN
+      INSERT INTO audit_snapshots(event_time, username, entity_type, entity_id, action, before_json, after_json)
+      VALUES (strftime('%Y-%m-%dT%H:%M:%fZ','now'), audit_actor(), '${table}', CAST(${idExpression('NEW')} AS TEXT),
+        'UPDATE', ${jsonObject('OLD')}, ${jsonObject('NEW')});
+    END`)
+    db.exec(`CREATE TRIGGER audit_snapshot_${table}_delete AFTER DELETE ON "${table}" BEGIN
+      INSERT INTO audit_snapshots(event_time, username, entity_type, entity_id, action, before_json, after_json)
+      VALUES (strftime('%Y-%m-%dT%H:%M:%fZ','now'), audit_actor(), '${table}', CAST(${idExpression('OLD')} AS TEXT),
+        'DELETE', ${jsonObject('OLD')}, NULL);
+    END`)
+  }
+  const version = db.pragma('user_version', { simple: true })
+  if (version > DATABASE_SCHEMA_VERSION) throw new Error('This database was created by a newer TradeLedger Office version')
+  db.pragma(`user_version = ${DATABASE_SCHEMA_VERSION}`)
 }
 
-function createOfficeStore(db) {
+function validateDatabaseFile(filePath) {
+  const candidate = new Database(filePath, { readonly: true, fileMustExist: true })
+  try {
+    const version = candidate.pragma('user_version', { simple: true })
+    if (version !== DATABASE_SCHEMA_VERSION) throw new Error(`Unsupported database schema version ${version}; expected ${DATABASE_SCHEMA_VERSION}`)
+    const integrity = candidate.pragma('integrity_check').map((row) => row.integrity_check)
+    if (integrity.length !== 1 || integrity[0] !== 'ok') throw new Error('The selected database failed SQLite integrity verification')
+    const foreignKeyViolations = candidate.pragma('foreign_key_check')
+    if (foreignKeyViolations.length) throw new Error('The selected database contains foreign-key violations')
+    const tables = new Set(candidate.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((row) => row.name))
+    for (const table of ['accounts', 'items', 'challans', 'challan_lines', 'vouchers', 'voucher_lines', 'stock_movements']) {
+      if (!tables.has(table)) throw new Error(`The selected database is missing required table: ${table}`)
+    }
+    return { version, integrity, foreignKeyViolations }
+  } finally {
+    candidate.close()
+  }
+}
+
+function replaceDatabaseFileAtomically(activePath, candidatePath, afterReplace = () => {}) {
+  const active = path.resolve(activePath)
+  const candidate = path.resolve(candidatePath)
+  if (active === candidate) throw new Error('Choose a separate SQLite database file to restore')
+  validateDatabaseFile(candidate)
+  const token = crypto.randomUUID()
+  const staged = `${active}.restore-${token}`
+  const previous = `${active}.previous-${token}`
+  let preservePrevious = false
+  fs.copyFileSync(candidate, staged, fs.constants.COPYFILE_EXCL)
+  validateDatabaseFile(staged)
+  fs.copyFileSync(active, previous, fs.constants.COPYFILE_EXCL)
+  try {
+    fs.renameSync(staged, active)
+    afterReplace()
+    validateDatabaseFile(active)
+    fs.rmSync(previous, { force: true })
+    return { schemaVersion: DATABASE_SCHEMA_VERSION }
+  } catch (error) {
+    const rollbackStage = `${active}.rollback-${token}`
+    try {
+      fs.copyFileSync(previous, rollbackStage, fs.constants.COPYFILE_EXCL)
+      fs.renameSync(rollbackStage, active)
+    } catch (rollbackError) {
+      preservePrevious = true
+      throw new Error(`Restore failed and automatic rollback could not complete; recovery copy remains at ${previous}: ${rollbackError.message}`, { cause: error })
+    } finally {
+      fs.rmSync(rollbackStage, { force: true })
+    }
+    throw error
+  } finally {
+    fs.rmSync(staged, { force: true })
+    if (!preservePrevious) fs.rmSync(previous, { force: true })
+  }
+}
+
+function createOfficeStore(db, setSqlAuditActor) {
   const findAccount = db.prepare(`SELECT code, description, parent_code AS parentCode,
     opening_balance AS openingBalance, opening_balance_side AS openingBalanceSide,
     account_type AS accountType, phone_no AS phoneNo, ntn_number AS ntnNumber, mobile_no AS mobileNo,
@@ -305,6 +393,20 @@ function createOfficeStore(db) {
   const now = () => new Date().toISOString()
   let currentUser = 'system'
   const recordAudit = (action, details) => audit.run(now(), currentUser, action, details)
+  const snapshotInsert = db.prepare(`INSERT INTO audit_snapshots
+    (event_time, username, entity_type, entity_id, action, before_json, after_json)
+    VALUES (?, ?, ?, ?, ?, ?, ?)`)
+  const recordSnapshot = (entityType, entityId, action, beforeValue, afterValue) =>
+    snapshotInsert.run(now(), currentUser, entityType, String(entityId), action,
+      beforeValue == null ? null : JSON.stringify(beforeValue),
+      afterValue == null ? null : JSON.stringify(afterValue))
+  const listAuditSnapshots = () => db.prepare(`SELECT id, event_time AS eventTime, username,
+    entity_type AS entityType, entity_id AS entityId, action, before_json AS beforeJson,
+    after_json AS afterJson FROM audit_snapshots ORDER BY id`).all().map((row) => ({
+      ...row,
+      before: row.beforeJson == null ? null : JSON.parse(row.beforeJson),
+      after: row.afterJson == null ? null : JSON.parse(row.afterJson),
+    }))
   const knownLocation = (value, label = 'Location') => {
     const name = required(value, label)
     if (!db.prepare('SELECT 1 FROM locations WHERE name=?').get(name)) throw new Error(`Select a saved location from Locations: ${name}`)
@@ -469,6 +571,7 @@ function createOfficeStore(db) {
       db.prepare('UPDATE users SET password_hash=? WHERE username=?').run(hashPassword(String(password)), user.username)
     }
     currentUser = user.username
+    setSqlAuditActor(currentUser)
     recordAudit('LOGIN', user.username)
     return { username: user.username, permissions: normalizePermissions(user.permissions ? user.permissions.split('\u001f').filter(Boolean) : []), isAdministrator: Boolean(user.isAdministrator) }
   }
@@ -481,17 +584,20 @@ function createOfficeStore(db) {
     const permissions = ['Overview', 'Company Profile', 'Chart of Accounts', 'Items', 'Categories', 'Banks', 'Locations', 'Item Opening Balances', 'Transfer', 'Cheque Detail', 'Purchase Challans', 'Sale Challans', 'Journal Voucher', 'Payment / Receipt', 'Reports', 'User Rights', 'Audit Log', 'Database Tools', 'Manual']
     db.prepare('INSERT INTO users(username, password_hash, permissions, is_admin) VALUES (?, ?, ?, 1)').run(username, hashPassword(password), permissions.join('\u001f'))
     currentUser = username
+    setSqlAuditActor(currentUser)
     recordAudit('INITIAL_ADMIN_CREATED', username)
     return { username, permissions: normalizePermissions(permissions), isAdministrator: true }
   }
 
   function setCurrentUser(username, recordLogout = true) {
     currentUser = username || 'system'
+    setSqlAuditActor(currentUser)
     if (username && recordLogout) recordAudit('LOGOUT', username)
   }
 
   function setAuditActor(username) {
     currentUser = username || 'system'
+    setSqlAuditActor(currentUser)
   }
 
   function auditEvents() {
@@ -555,11 +661,20 @@ function createOfficeStore(db) {
   function verifyDatabase() {
     const integrity = db.pragma('integrity_check').map((row) => row.integrity_check)
     const foreignKeyViolations = db.pragma('foreign_key_check')
+    const opening = db.prepare(`SELECT
+      COALESCE(SUM(CASE WHEN opening_balance_side='DEBIT' THEN opening_balance ELSE 0 END), 0) AS debits,
+      COALESCE(SUM(CASE WHEN opening_balance_side='CREDIT' THEN opening_balance ELSE 0 END), 0) AS credits
+      FROM accounts`).get()
+    const openingBalanceCheck = { debits: opening.debits, credits: opening.credits, difference: opening.debits - opening.credits }
     const tableNames = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map((row) => row.name)
     const tableCounts = Object.fromEntries(tableNames.map((table) => [table, db.prepare(`SELECT COUNT(*) AS count FROM "${table}"`).get().count]))
-    const result = { ok: integrity.length === 1 && integrity[0] === 'ok' && foreignKeyViolations.length === 0, integrity, foreignKeyViolations, tableCounts, checkedAt: now() }
+    const result = { ok: integrity.length === 1 && integrity[0] === 'ok' && foreignKeyViolations.length === 0, integrity, foreignKeyViolations, openingBalanceCheck, tableCounts, checkedAt: now() }
     recordAudit('DATABASE_VERIFY', result.ok ? 'Integrity and foreign keys passed' : 'Integrity or foreign-key errors found')
     return result
+  }
+
+  function recordDatabaseRestore(sourceName) {
+    recordAudit('DATABASE_RESTORE', path.basename(String(sourceName || 'restored database')))
   }
 
   function getCompanyProfile() {
@@ -1087,7 +1202,6 @@ function createOfficeStore(db) {
         throw new Error('Opening balance would make stock negative')
       }
     }
-    saveOpeningItemAttributes(itemCode, item, input)
     db.prepare(`UPDATE stock_movements SET date=?, item_code=?, location=?, quantity=?, rate=?, amount=?
       WHERE id=? AND type='OPENING'`).run(date, itemCode, location, quantity, rate, quantity * rate, id)
     recordAudit('OPENING_BALANCE_UPDATE', `${id} · ${itemCode} · ${location} · ${quantity}`)
@@ -1225,7 +1339,7 @@ function createOfficeStore(db) {
     if (!Array.isArray(input.lines) || input.lines.length === 0) throw new Error('Add at least one item line')
     if (db.prepare('SELECT 1 FROM challans WHERE number=?').get(number)) throw new Error(`Challan number already exists: ${number}`)
 
-    const lines = input.lines.map((line) => {
+    const lines = input.lines.map((line, index) => {
       const itemCode = String(line.itemCode || '').trim()
       const itemLabel = String(line.itemLabel || '').trim()
       const item = itemCode ? db.prepare('SELECT code, description, sale_rate, purchase_rate, item_rate FROM items WHERE code=?').get(itemCode) : null
@@ -1264,6 +1378,9 @@ function createOfficeStore(db) {
       )
       if (discountAmount > gross) throw new Error('Discount cannot exceed line value')
       const amount = nonNegative(line.amount ?? gross - discountAmount, 'Applied amount')
+      if (Math.abs(amount - (gross - discountAmount)) > 1e-8) {
+        recordAudit('CHALLAN_AMOUNT_WARNING', `${number} · line ${index + 1} · applied ${amount} · expected ${gross - discountAmount}`)
+      }
       return { itemCode: itemCode || null, itemLabel: itemCode ? null : itemLabel, quantity, rate, purchaseRate, saleRate, additionalRatePercent: resolvedAdditionalRatePercent, purchaseRateRatioPercent, saleRateRatioPercent, discountPercent, discountAmount, brand: String(line.brand ?? ''), category: String(line.category ?? ''), amount }
     })
     if (type === 'SALE') {
@@ -1316,7 +1433,7 @@ function createOfficeStore(db) {
     // sale is validated against the balance that would exist after the edit.
     const oldMovements = db.prepare('SELECT DISTINCT item_code AS itemCode, location FROM stock_movements WHERE document=?').all(number)
     db.prepare('DELETE FROM stock_movements WHERE document=?').run(number)
-    const lines = changes.lines.map((line) => {
+    const lines = changes.lines.map((line, index) => {
       const itemCode = String(line.itemCode || '').trim()
       const itemLabel = String(line.itemLabel || '').trim()
       const item = itemCode ? db.prepare('SELECT description, sale_rate, purchase_rate, item_rate FROM items WHERE code=?').get(itemCode) : null
@@ -1355,6 +1472,9 @@ function createOfficeStore(db) {
       )
       if (discountAmount > gross) throw new Error('Discount cannot exceed line value')
       const amount = nonNegative(line.amount ?? gross - discountAmount, 'Applied amount')
+      if (Math.abs(amount - (gross - discountAmount)) > 1e-8) {
+        recordAudit('CHALLAN_AMOUNT_WARNING', `${number} · line ${index + 1} · applied ${amount} · expected ${gross - discountAmount}`)
+      }
       return { itemCode: itemCode || null, itemLabel: itemCode ? null : itemLabel, quantity, rate, purchaseRate, saleRate, additionalRatePercent: resolvedAdditionalRatePercent, purchaseRateRatioPercent, saleRateRatioPercent, discountPercent, discountAmount, brand: String(line.brand ?? ''), category: String(line.category ?? ''), amount }
     })
     if (type === 'SALE') {
@@ -1463,7 +1583,7 @@ function createOfficeStore(db) {
   })
 
   return {
-    close: () => db.close(), backupTo, exportData, verifyDatabase,
+    close: () => db.close(), backupTo, exportData, verifyDatabase, recordDatabaseRestore,
     nextId: (entity) => nextOfficeId(entity),
     getDashboard, getCompanyProfile, hasCompanyProfile, saveCompanyProfile, hasAdminToolsPassword, configureAdminToolsPassword, verifyAdminToolsPassword, listAccounts, saveAccount, deleteAccount,
     listItems, listItemAttributes, listItemCategories, saveItemCategory, saveItemAttribute, itemBrandUsage, deleteItemBrand, renameItemCategory, deleteItemCategory, saveItem, deleteItem, listBanks, saveBank, deleteBank,
@@ -1477,7 +1597,7 @@ function createOfficeStore(db) {
     listCheques, saveCheque, deleteCheque: (number) => deleteChequeTransaction(number),
     getChallanType: (number) => db.prepare('SELECT type FROM challans WHERE number=?').get(number)?.type ?? null,
     listUsers, getUserSession, saveUser, deleteUser, authenticate, createFirstUser, setCurrentUser, setAuditActor, auditEvents, dataDependencies,
-    listPermissionPresets, savePermissionPreset, deletePermissionPreset,
+    listPermissionPresets, savePermissionPreset, deletePermissionPreset, listAuditSnapshots,
     listDevices, registerDevice, getActiveDevice, revokeDevice,
     hasUsers: () => Boolean(db.prepare('SELECT 1 FROM users LIMIT 1').get()),
   }
@@ -1581,4 +1701,4 @@ function validDiscountPercent(value) {
   return number
 }
 
-module.exports = { openOfficeDatabase }
+module.exports = { openOfficeDatabase, validateDatabaseFile, replaceDatabaseFileAtomically }

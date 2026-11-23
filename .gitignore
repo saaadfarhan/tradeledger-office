@@ -7,6 +7,7 @@ java-app/build/
 coverage/
 
 # Local configuration and credentials
+.aws/
 .env
 .env.*
 !.env.example

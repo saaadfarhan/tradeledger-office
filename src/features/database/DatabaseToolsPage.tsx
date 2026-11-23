@@ -31,6 +31,8 @@ const readableSize = (bytes: number) =>
   bytes < 1024 * 1024
     ? `${Math.max(1, Math.round(bytes / 1024))} KB`
     : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+const readableMoney = (value: number) =>
+  new Intl.NumberFormat(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value);
 
 export function DatabaseToolsPage({
   connection,
@@ -39,7 +41,7 @@ export function DatabaseToolsPage({
   connection: OfficeConnection;
   isAdministrator: boolean;
 }) {
-  const [working, setWorking] = useState<"backup" | "export" | "verify" | null>(
+  const [working, setWorking] = useState<"backup" | "export" | "verify" | "restore" | null>(
     null,
   );
   const [verification, setVerification] = useState<DatabaseVerification | null>(
@@ -99,7 +101,7 @@ export function DatabaseToolsPage({
   }
 
   async function run<T>(
-    action: "backup" | "export" | "verify",
+    action: "backup" | "export" | "verify" | "restore",
     task: () => Promise<T>,
     done: (result: T) => void,
   ) {
@@ -358,7 +360,7 @@ export function DatabaseToolsPage({
         <Card>
           <CardHeader>
             <Download className="mb-1 size-5 text-primary" />
-            <CardTitle className="text-base">Export office data</CardTitle>
+            <CardTitle className="text-base">Data export, not a full backup</CardTitle>
             <CardDescription>
               Save portable JSON records to a location you choose.
             </CardDescription>
@@ -388,6 +390,38 @@ export function DatabaseToolsPage({
             </Button>
           </CardContent>
         </Card>
+        {connection.mode === "local" && (
+          <Card>
+            <CardHeader>
+              <Archive className="mb-1 size-5 text-primary" />
+              <CardTitle className="text-base">Restore database</CardTitle>
+              <CardDescription>
+                Replace this host’s database from a validated SQLite backup.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="grid gap-3">
+              <p className="text-sm text-muted-foreground">
+                Restore pauses shared access and creates a safety backup of the current database first. Only run this on the office host.
+              </p>
+              <Button
+                variant="destructive"
+                disabled={working !== null}
+                onClick={() =>
+                  void run(
+                    "restore",
+                    () => window.office.database.restore(),
+                    (result) => {
+                      if (!result.canceled) toast.success(`Database restored · safety backup saved at ${result.safetyBackupPath}`);
+                    },
+                  )
+                }
+              >
+                <RefreshCw data-icon="inline-start" className={working === "restore" ? "animate-spin" : ""} />
+                {working === "restore" ? "Restoring database…" : "Choose backup and restore"}
+              </Button>
+            </CardContent>
+          </Card>
+        )}
         <Card>
           <CardHeader>
             <ShieldCheck className="mb-1 size-5 text-primary" />
@@ -454,6 +488,9 @@ export function DatabaseToolsPage({
                   {line}
                 </p>
               ))}
+              <p className="mt-3 text-sm text-muted-foreground">
+                Opening balances: {Math.abs(verification.openingBalanceCheck.difference) <= 1e-8 ? "debits equal credits" : `difference ${verification.openingBalanceCheck.difference > 0 ? "Dr" : "Cr"} ${readableMoney(Math.abs(verification.openingBalanceCheck.difference))}`} · Debits {readableMoney(verification.openingBalanceCheck.debits)} · Credits {readableMoney(verification.openingBalanceCheck.credits)}
+              </p>
             </div>
             <div>
               <p className="mb-2 text-sm font-medium">Tables and records</p>

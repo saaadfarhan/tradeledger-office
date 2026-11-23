@@ -12,6 +12,9 @@ The current app uses Electron, React, TypeScript, Vite, Tailwind CSS, and SQLite
 - Ledgers, trial balance, inventory, and other reports with CSV export where available
 - User accounts, page permissions, and an audit log
 - Local SQLite backups, data export, and database integrity checks
+- In-app SQLite restore with schema/integrity validation and a safety backup
+- Separate before/after snapshots for edited and deleted accounting and stock records
+- Non-blocking warnings for possible duplicate voucher postings and challan amount differences
 - Optional shared-office access with one computer hosting the database
 
 ## Development
@@ -79,6 +82,10 @@ Packages are written to `build-electron/`, which is intentionally excluded from 
 
 ## Project status and limits
 
-This is a pilot application, not an accounting-validated replacement for an existing system. Report calculations and business rules need office review before official use. Invoice-level payment allocation, due-date aging, in-app backup restore, verified legacy data migration, and offline change merging are not implemented. Keep the current office system authoritative until the workflows and results have been checked against approved records.
+This is a pilot application, not an accounting-validated replacement for an existing system. Report calculations and business rules need office review before official use. Invoice-level payment allocation, due-date aging, verified legacy data migration, and offline change merging are not implemented. Keep the current office system authoritative until the workflows and results have been checked against approved records.
+
+Database Tools can restore a separate SQLite file after checking its schema version, SQLite integrity, and foreign-key references. Restore first creates a timestamped safety backup in the configured backup folder. In shared-office mode, restore is available only on the host; remote clients cannot invoke it. The portable JSON export is a data export, not a full backup. The opening-balance check is informational and does not prevent use when the totals differ.
+
+The existing audit log display is unchanged. Edits and deletes of accounts, items, vouchers, challans, cheques, voucher/challan lines, and stock movement/transfer records also create before/after JSON snapshots in a separate SQLite table. Possible manual-voucher duplicates and challan amount differences are logged as warnings; they do not block saves or alter saved amounts.
 
 The Java Swing application is retained for reference. Its source, tests, and scripts are under `java-app/`; it is not used by the Electron package. Run its tests with `./java-app/scripts/test.sh` or launch it with `./java-app/scripts/run.sh`.

@@ -5,7 +5,7 @@ const crypto = require('node:crypto')
 const { pathToFileURL } = require('node:url')
 const { app, BrowserWindow, Menu, Tray, nativeImage, dialog, ipcMain, shell, safeStorage } = require('electron')
 const selfsigned = require('selfsigned')
-const { openOfficeDatabase } = require('./database.cjs')
+const { openOfficeDatabase, validateDatabaseFile, replaceDatabaseFileAtomically } = require('./database.cjs')
 const { contentSecurityPolicy } = require('./security.cjs')
 const { LOCAL_ONLY_CHANNELS, requiresAuthenticatedSession } = require('./operation-policy.cjs')
 const { userFacingError } = require('./error-messages.cjs')
@@ -397,6 +397,7 @@ function registerHandler(channel, handler, permission = null) {
   operationHandlers.set(channel, { handler, permission })
   registerIpcHandler(channel, async (event, ...args) => {
     assertTrustedSender(event)
+    if (channel === 'database:restore' && remoteClient) throw new Error('Database restore is available on the shared-office host computer only')
     if (channel === 'auth:login' && !remoteClient && args[0] && typeof args[0] === 'object') {
       args[0] = { ...args[0], macAddress: getLocalDeviceMacAddress() }
     }
@@ -433,6 +434,7 @@ function invokeOfficeOperation(channel, args, session, deviceId = 'local') {
   const task = async () => {
     const definition = operationHandlers.get(channel)
     if (!definition) throw new Error('Unsupported office operation')
+    if (channel === 'database:restore' && deviceId !== 'local') throw new Error('Database restore is available on the shared-office host computer only')
     if (channel === 'auth:authorize-bootstrap' && deviceId !== 'local') throw new Error('Installation approval must be imported on the company computer itself')
     if (requiresAuthenticatedSession(channel)) {
       if (!session) throw new Error('Please sign in to continue')
@@ -693,6 +695,55 @@ function registerIpc() {
     return { canceled: false, path: choice.filePath }
   })
   registerHandler('database:verify', () => officeStore.verifyDatabase(), 'User Rights')
+  registerHandler('database:restore', async () => {
+    if (remoteClient || !officeStore) throw new Error('Database restore is available on the shared-office host computer only')
+    const choice = await dialog.showOpenDialog(mainWindow, {
+      title: 'Choose a TradeLedger SQLite backup to restore',
+      properties: ['openFile'],
+      filters: [{ name: 'SQLite database', extensions: ['sqlite', 'sqlite3', 'db'] }],
+    })
+    if (choice.canceled || !choice.filePaths[0]) return { canceled: true }
+    const selectedPath = path.resolve(choice.filePaths[0])
+    if (selectedPath === path.resolve(getDatabasePath())) throw new Error('Choose a separate SQLite database file to restore')
+    validateDatabaseFile(selectedPath)
+    const confirmation = await dialog.showMessageBox(mainWindow, {
+      type: 'warning',
+      buttons: ['Restore database', 'Cancel'],
+      defaultId: 1,
+      cancelId: 1,
+      title: 'Restore office database?',
+      message: 'The selected database will replace the current office data.',
+      detail: 'A timestamped safety backup of the current database will be created first. Shared-office access will pause while the database is replaced.',
+    })
+    if (confirmation.response !== 0) return { canceled: true }
+
+    const backupDirectory = await getBackupDirectory()
+    await fs.mkdir(backupDirectory, { recursive: true })
+    const timestamp = new Date().toISOString().replaceAll(':', '-').replaceAll('.', '-')
+    const safetyBackupPath = path.join(backupDirectory, `purchase-sale-pre-restore-${timestamp}.sqlite`)
+    const wasHosting = Boolean(officeServer)
+    if (wasHosting) await stopOfficeServer()
+    try {
+      await officeStore.backupTo(safetyBackupPath)
+      officeStore.close()
+      officeStore = null
+      replaceDatabaseFileAtomically(getDatabasePath(), selectedPath, () => {
+        const probe = openOfficeDatabase(getDatabasePath())
+        probe.close()
+      })
+      officeStore = openOfficeDatabase(getDatabasePath())
+      officeStore.setAuditActor(activeSession?.username || 'system')
+      officeStore.recordDatabaseRestore(path.basename(selectedPath))
+      return { canceled: false, safetyBackupPath }
+    } catch (error) {
+      officeStore?.close()
+      officeStore = openOfficeDatabase(getDatabasePath())
+      officeStore.setAuditActor(activeSession?.username || 'system')
+      throw error
+    } finally {
+      if (wasHosting) await startOfficeServer()
+    }
+  }, 'User Rights')
   registerHandler('database:open-backups', async () => {
     const directory = await getBackupDirectory()
     await fs.mkdir(directory, { recursive: true })
