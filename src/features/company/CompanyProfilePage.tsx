@@ -1,3 +1,4 @@
+import { officeBridge } from "@/api/officeBridge";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -204,9 +205,8 @@ export function CompanyProfilePage({
                     onChange={(event) => {
                       const file = event.target.files?.[0];
                       if (!file) return;
-                      try {
-                        const logoPath =
-                          window.office.company.pathForFile(file);
+                      void (async () => { try {
+                        const logoPath = await officeBridge.company.pathForFile(file);
                         if (!logoPath)
                           throw new Error(
                             "Could not read the selected file path",
@@ -218,7 +218,7 @@ export function CompanyProfilePage({
                             ? error.message
                             : "Could not select logo",
                         );
-                      }
+                      } })();
                     }}
                   />
                   <p

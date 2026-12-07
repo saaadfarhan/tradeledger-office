@@ -1,15 +1,6 @@
+import { officeBridge } from "@/api/officeBridge";
 import { useEffect, useState } from "react";
-import {
-  Archive,
-  CheckCircle2,
-  Download,
-  FolderOpen,
-  RefreshCw,
-  Server,
-  ShieldCheck,
-  Square,
-  Wifi,
-} from "lucide-react";
+import { Mdl2Icon } from "@/components/ui/mdl2-icon";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -26,13 +17,13 @@ import type {
   OfficeConnection,
   OfficeServerInfo,
 } from "@/types";
+import { formatDateTime, formatMoney } from "@/lib/formatters";
 
 const readableSize = (bytes: number) =>
   bytes < 1024 * 1024
     ? `${Math.max(1, Math.round(bytes / 1024))} KB`
-    : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-const readableMoney = (value: number) =>
-  new Intl.NumberFormat(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value);
+    : `${Math.round(bytes / 1024 / 1024)} MB`;
+const readableMoney = formatMoney;
 
 export function DatabaseToolsPage({
   connection,
@@ -54,7 +45,7 @@ export function DatabaseToolsPage({
 
   if (!isAdministrator)
     return (
-      <section className="rounded-lg border bg-card p-6">
+      <section className="rounded-[2px] border bg-card p-6">
         <h1 className="text-xl font-semibold">Administrator access required</h1>
         <p className="mt-1 text-sm text-muted-foreground">
           Only an administrator can use database tools.
@@ -63,16 +54,16 @@ export function DatabaseToolsPage({
     );
 
   useEffect(() => {
-    void window.office.database
+    void officeBridge.database
       .backupDirectory()
       .then((result) => setBackupDirectory(result.directory))
       .catch(() => {});
     if (connection.mode === "local") {
-      void window.office.server
+      void officeBridge.server
         .status()
         .then(setServer)
         .catch(() => setServer(null));
-      void window.office.server
+      void officeBridge.server
         .getAutostart()
         .then(setAutoStart)
         .catch(() => setAutoStart(false));
@@ -82,8 +73,8 @@ export function DatabaseToolsPage({
   async function changeAutoStart(enabled: boolean) {
     setServerWorking(true);
     try {
-      setAutoStart(await window.office.server.setAutostart(enabled));
-      if (enabled) setServer(await window.office.server.status());
+      setAutoStart(await officeBridge.server.setAutostart(enabled));
+      if (enabled) setServer(await officeBridge.server.status());
       toast.success(
         enabled
           ? "Host will start when this Windows user signs in"
@@ -123,7 +114,7 @@ export function DatabaseToolsPage({
       {connection.mode === "remote" ? (
         <Card>
           <CardHeader>
-            <Wifi className="mb-1 size-5 text-primary" />
+            <Mdl2Icon name="wifi" className="mb-1 size-5 text-primary" />
             <CardTitle className="text-base">
               Connected to shared office
             </CardTitle>
@@ -145,7 +136,7 @@ export function DatabaseToolsPage({
       ) : (
         <Card>
           <CardHeader>
-            <Server className="mb-1 size-5 text-primary" />
+            <Mdl2Icon name="server" className="mb-1 size-5 text-primary" />
             <CardTitle className="text-base">
               Share this office database
             </CardTitle>
@@ -161,7 +152,7 @@ export function DatabaseToolsPage({
               outside-office access needs a private VPN.
             </p>
             {server ? (
-              <div className="grid gap-3 rounded-lg border bg-muted/30 p-4 text-sm">
+              <div className="grid gap-3 rounded-[2px] border bg-muted/30 p-4 text-sm">
                 <div>
                   <p className="font-medium">
                     Give one HTTPS address to each client
@@ -204,7 +195,7 @@ export function DatabaseToolsPage({
                     disabled={serverWorking}
                     onClick={() => {
                       setServerWorking(true);
-                      void window.office.server
+                      void officeBridge.server
                         .stop()
                         .then(() => setServer(null))
                         .catch((error) =>
@@ -217,7 +208,7 @@ export function DatabaseToolsPage({
                         .finally(() => setServerWorking(false));
                     }}
                   >
-                    <Square data-icon="inline-start" />
+                    <Mdl2Icon name="stop" data-icon="inline-start" />
                     Stop shared access
                   </Button>
                 </div>
@@ -227,7 +218,7 @@ export function DatabaseToolsPage({
                 disabled={!isAdministrator || serverWorking}
                 onClick={() => {
                   setServerWorking(true);
-                  void window.office.server
+                  void officeBridge.server
                     .start()
                     .then(setServer)
                     .catch((error) =>
@@ -240,12 +231,12 @@ export function DatabaseToolsPage({
                     .finally(() => setServerWorking(false));
                 }}
               >
-                <Wifi data-icon="inline-start" />
+                <Mdl2Icon name="wifi" data-icon="inline-start" />
                 {serverWorking ? "Starting…" : "Start shared office server"}
               </Button>
             )}
             {isAdministrator && (
-              <label className="flex items-start gap-3 rounded-lg border p-3 text-sm">
+              <label className="flex items-start gap-3 rounded-[2px] border p-3 text-sm">
                 <input
                   className="mt-1 size-4 accent-primary"
                   type="checkbox"
@@ -276,30 +267,37 @@ export function DatabaseToolsPage({
           </CardContent>
         </Card>
       )}
-      <div className="grid gap-4 xl:grid-cols-3">
-        <Card>
+      <div>
+        <div className="mb-3">
+          <h2 className="text-sm font-semibold">Database actions</h2>
+          <p className="text-sm text-muted-foreground">
+            Back up, restore, export, or check the database.
+          </p>
+        </div>
+        <div className="grid items-stretch gap-4 lg:grid-cols-2">
+        <Card className="order-1">
           <CardHeader>
-            <Archive className="mb-1 size-5 text-primary" />
+            <Mdl2Icon name="archive" className="mb-1 size-5 text-primary" />
             <CardTitle className="text-base">Create a backup</CardTitle>
             <CardDescription>
               Writes a consistent SQLite snapshot while the app is open.
             </CardDescription>
           </CardHeader>
-          <CardContent className="grid gap-3">
-            <p className="break-all rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">
+          <CardContent className="flex h-full flex-col gap-3">
+            <p className="break-all rounded-[2px] bg-muted px-3 py-2 text-sm text-muted-foreground">
               {backupDirectory || "Loading backup folder…"}
             </p>
             <p className="text-xs text-muted-foreground">
               Choose a folder on a drive with enough free space. For recovery,
               keep another copy on a separate drive.
             </p>
-            <div className="flex flex-wrap gap-2">
+            <div className="mt-auto flex flex-wrap gap-2">
               <Button
                 disabled={working !== null}
                 onClick={() =>
                   void run(
                     "backup",
-                    () => window.office.database.backup(),
+                    () => officeBridge.database.backup(),
                     (result) =>
                       toast.success(
                         `Backup created · ${readableSize(result.bytes)} · ${result.path}`,
@@ -307,7 +305,7 @@ export function DatabaseToolsPage({
                   )
                 }
               >
-                <Archive data-icon="inline-start" />
+                <Mdl2Icon name="archive" data-icon="inline-start" />
                 {working === "backup"
                   ? "Creating backup…"
                   : "Create backup now"}
@@ -316,7 +314,7 @@ export function DatabaseToolsPage({
                 variant="outline"
                 disabled={working !== null}
                 onClick={() =>
-                  void window.office.database
+                  void officeBridge.database
                     .chooseBackupDirectory()
                     .then((result) => {
                       if (!result.canceled) {
@@ -333,14 +331,14 @@ export function DatabaseToolsPage({
                     )
                 }
               >
-                <FolderOpen data-icon="inline-start" />
+                <Mdl2Icon name="folder" data-icon="inline-start" />
                 Choose folder
               </Button>
               <Button
                 variant="outline"
                 disabled={working !== null}
                 onClick={() =>
-                  void window.office.database
+                  void officeBridge.database
                     .openBackups()
                     .catch((error) =>
                       toast.error(
@@ -351,33 +349,34 @@ export function DatabaseToolsPage({
                     )
                 }
               >
-                <FolderOpen data-icon="inline-start" />
+                <Mdl2Icon name="folder" data-icon="inline-start" />
                 Open folder
               </Button>
             </div>
           </CardContent>
         </Card>
-        <Card>
+        <Card className="order-3 lg:order-2">
           <CardHeader>
-            <Download className="mb-1 size-5 text-primary" />
+            <Mdl2Icon name="download" className="mb-1 size-5 text-primary" />
             <CardTitle className="text-base">Data export, not a full backup</CardTitle>
             <CardDescription>
               Save portable JSON records to a location you choose.
             </CardDescription>
           </CardHeader>
-          <CardContent className="grid gap-3">
+          <CardContent className="flex h-full flex-col gap-3">
             <p className="text-sm text-muted-foreground">
               Includes company, accounts, inventory, transactions, and audit
               records. Password hashes and user credentials are excluded. This
               export is not a restorable database backup.
             </p>
             <Button
+              className="mt-auto self-start"
               variant="outline"
               disabled={working !== null}
               onClick={() =>
                 void run(
                   "export",
-                  () => window.office.database.exportData(),
+                  () => officeBridge.database.exportData(),
                   (result) => {
                     if (!result.canceled)
                       toast.success(`Data export saved · ${result.path}`);
@@ -385,63 +384,69 @@ export function DatabaseToolsPage({
                 )
               }
             >
-              <Download data-icon="inline-start" />
+              <Mdl2Icon name="download" data-icon="inline-start" />
               {working === "export" ? "Exporting…" : "Export data as JSON"}
             </Button>
           </CardContent>
         </Card>
         {connection.mode === "local" && (
-          <Card>
+          <Card className="order-2 lg:order-3">
             <CardHeader>
-              <Archive className="mb-1 size-5 text-primary" />
+              <Mdl2Icon name="archive" className="mb-1 size-5 text-primary" />
               <CardTitle className="text-base">Restore database</CardTitle>
               <CardDescription>
                 Replace this host’s database from a validated SQLite backup.
               </CardDescription>
             </CardHeader>
-            <CardContent className="grid gap-3">
+            <CardContent className="flex h-full flex-col gap-3">
               <p className="text-sm text-muted-foreground">
-                Restore pauses shared access and creates a safety backup of the current database first. Only run this on the office host.
+                Restore pauses shared access and creates a safety backup of the
+                current database first. Only run this on the office host.
+              </p>
+              <p className="rounded-[2px] border border-destructive/20 bg-destructive/5 p-3 text-xs text-muted-foreground">
+                The selected file replaces the current database. A safety backup is created before replacement.
               </p>
               <Button
+                className="mt-auto self-start"
                 variant="destructive"
                 disabled={working !== null}
                 onClick={() =>
                   void run(
                     "restore",
-                    () => window.office.database.restore(),
+                    () => officeBridge.database.restore(),
                     (result) => {
                       if (!result.canceled) toast.success(`Database restored · safety backup saved at ${result.safetyBackupPath}`);
                     },
                   )
                 }
               >
-                <RefreshCw data-icon="inline-start" className={working === "restore" ? "animate-spin" : ""} />
+                <Mdl2Icon name="refresh" data-icon="inline-start" className={working === "restore" ? "animate-spin" : ""} />
                 {working === "restore" ? "Restoring database…" : "Choose backup and restore"}
               </Button>
             </CardContent>
           </Card>
         )}
-        <Card>
+        <Card className="order-4">
           <CardHeader>
-            <ShieldCheck className="mb-1 size-5 text-primary" />
+            <Mdl2Icon name="shield" className="mb-1 size-5 text-primary" />
             <CardTitle className="text-base">Verify database</CardTitle>
             <CardDescription>
               Checks SQLite integrity and foreign-key references.
             </CardDescription>
           </CardHeader>
-          <CardContent className="grid gap-3">
+          <CardContent className="flex h-full flex-col gap-3">
             <p className="text-sm text-muted-foreground">
               This is a diagnostic check, not a repair operation. Make a backup
               first if you suspect damage.
             </p>
             <Button
+              className="mt-auto self-start"
               variant="outline"
               disabled={working !== null}
               onClick={() =>
                 void run(
                   "verify",
-                  () => window.office.database.verify(),
+                  () => officeBridge.database.verify(),
                   (result) => {
                     setVerification(result);
                     toast[result.ok ? "success" : "error"](
@@ -453,7 +458,8 @@ export function DatabaseToolsPage({
                 )
               }
             >
-              <RefreshCw
+              <Mdl2Icon
+                name="refresh"
                 data-icon="inline-start"
                 className={working === "verify" ? "animate-spin" : ""}
               />
@@ -461,6 +467,7 @@ export function DatabaseToolsPage({
             </Button>
           </CardContent>
         </Card>
+        </div>
       </div>
       {verification && (
         <Card>
@@ -472,7 +479,7 @@ export function DatabaseToolsPage({
               </Badge>
             </div>
             <CardDescription>
-              Checked {new Date(verification.checkedAt).toLocaleString()}. No
+              Checked {formatDateTime(verification.checkedAt)}. No
               data is changed by verification.
             </CardDescription>
           </CardHeader>
@@ -484,7 +491,7 @@ export function DatabaseToolsPage({
                   key={index}
                   className="flex items-center gap-2 text-sm text-muted-foreground"
                 >
-                  <CheckCircle2 className="size-4" />
+                  <Mdl2Icon name="checkCircle" className="size-4" />
                   {line}
                 </p>
               ))}
@@ -516,7 +523,7 @@ export function DatabaseToolsPage({
                 <p className="mb-2 text-sm font-medium text-destructive">
                   Foreign-key violations
                 </p>
-                <pre className="overflow-x-auto rounded-lg bg-muted p-3 text-xs">
+                <pre className="overflow-x-auto rounded-[2px] bg-muted p-3 text-xs">
                   {JSON.stringify(verification.foreignKeyViolations, null, 2)}
                 </pre>
               </div>

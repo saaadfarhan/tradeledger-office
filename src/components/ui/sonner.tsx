@@ -1,7 +1,7 @@
 "use client"
 
 import { Toaster as Sonner, type ToasterProps } from "sonner"
-import { CircleCheckIcon, InfoIcon, TriangleAlertIcon, OctagonXIcon, Loader2Icon } from "lucide-react"
+import { Mdl2Icon } from "@/components/ui/mdl2-icon"
 
 const Toaster = ({ ...props }: ToasterProps) => {
   return (
@@ -10,19 +10,19 @@ const Toaster = ({ ...props }: ToasterProps) => {
       className="toaster group"
       icons={{
         success: (
-          <CircleCheckIcon className="size-4" />
+          <Mdl2Icon name="checkCircle" className="size-4" />
         ),
         info: (
-          <InfoIcon className="size-4" />
+          <Mdl2Icon name="info" className="size-4" />
         ),
         warning: (
-          <TriangleAlertIcon className="size-4" />
+          <Mdl2Icon name="warning" className="size-4" />
         ),
         error: (
-          <OctagonXIcon className="size-4" />
+          <Mdl2Icon name="error" className="size-4" />
         ),
         loading: (
-          <Loader2Icon className="size-4 animate-spin" />
+          <Mdl2Icon name="sync" className="size-4 animate-spin" />
         ),
       }}
       style={

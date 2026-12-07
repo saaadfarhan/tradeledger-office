@@ -1,6 +1,6 @@
 import * as React from "react";
 import { Checkbox as CheckboxPrimitive } from "@base-ui/react/checkbox";
-import { Check, Minus } from "lucide-react";
+import { Mdl2Icon } from "@/components/ui/mdl2-icon";
 import { cn } from "cn";
 
 const Checkbox = React.forwardRef<
@@ -11,13 +11,13 @@ const Checkbox = React.forwardRef<
     ref={ref}
     data-slot="checkbox"
     className={cn(
-      "peer inline-flex size-4 shrink-0 items-center justify-center rounded-[4px] border border-input bg-background text-primary-foreground outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 data-checked:border-primary data-checked:bg-primary data-indeterminate:border-primary data-indeterminate:bg-primary",
+      "peer inline-flex size-[18px] shrink-0 items-center justify-center align-middle rounded-[2px] border-2 border-input bg-background text-primary-foreground outline-none transition-colors hover:border-foreground/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-50 data-checked:border-primary data-checked:bg-primary data-indeterminate:border-primary data-indeterminate:bg-primary",
       className,
     )}
     {...props}
   >
     <CheckboxPrimitive.Indicator className="flex items-center justify-center text-current">
-      {props.indeterminate ? <Minus className="size-3.5" /> : <Check className="size-3.5" />}
+      {props.indeterminate ? <Mdl2Icon name="remove" className="size-4" /> : <Mdl2Icon name="check" className="size-4" />}
     </CheckboxPrimitive.Indicator>
   </CheckboxPrimitive.Root>
 ));

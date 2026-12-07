@@ -74,7 +74,7 @@ export class RendererErrorBoundary extends React.Component<Props, State> {
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-3">
-            <pre className="max-h-[55svh] overflow-auto whitespace-pre-wrap break-words rounded-md border bg-muted p-3 font-mono text-xs select-text">
+            <pre className="max-h-[55svh] overflow-auto whitespace-pre-wrap break-words rounded-[2px] border bg-muted p-3 font-mono text-xs select-text">
               {this.report()}
             </pre>
             <div className="flex flex-wrap items-center gap-3">

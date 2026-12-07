@@ -1,6 +1,5 @@
 import { useState } from "react";
-import { Moon, Sun } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { Mdl2Icon } from "@/components/ui/mdl2-icon";
 import {
   Card,
   CardContent,
@@ -8,6 +7,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
 import { FieldGroup } from "@/components/ui/field";
 import {
   Select,
@@ -26,13 +26,37 @@ import { APP_KEYBINDINGS } from "@/lib/app-keybindings";
 import { Field } from "@/components/forms/Fields";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Kbd } from "@/components/ui/kbd";
+import {
+  ACCENT_PRESETS,
+  TEXT_SCALE_OPTIONS,
+  type ContrastMode,
+  type Direction,
+  type TextScale,
+  type ThemeMode,
+} from "@/lib/theme";
 
 export function SettingsPage({
-  darkMode,
-  onThemeChange,
+  themeMode,
+  onThemeModeChange,
+  contrastMode,
+  onContrastModeChange,
+  accentColor,
+  onAccentColorChange,
+  textScale,
+  onTextScaleChange,
+  direction,
+  onDirectionChange,
 }: {
-  darkMode: boolean;
-  onThemeChange: (dark: boolean) => void;
+  themeMode: ThemeMode;
+  onThemeModeChange: (mode: ThemeMode) => void;
+  contrastMode: ContrastMode;
+  onContrastModeChange: (mode: ContrastMode) => void;
+  accentColor: string;
+  onAccentColorChange: (color: string) => void;
+  textScale: TextScale;
+  onTextScaleChange: (scale: TextScale) => void;
+  direction: Direction;
+  onDirectionChange: (direction: Direction) => void;
 }) {
   const [pageSize, setPageSize] = useState(readTablePageSize);
   const updatePageSize = (value: string) => {
@@ -46,12 +70,194 @@ export function SettingsPage({
     setPageSize(next);
     saveTablePageSize(next);
   };
+  const themeOptions: Array<{ value: ThemeMode; label: string; icon: "sun" | "moon" | "desktop" }> = [
+    { value: "light", label: "Light", icon: "sun" },
+    { value: "dark", label: "Dark", icon: "moon" },
+    { value: "system", label: "System", icon: "desktop" },
+  ];
+  const contrastOptions: Array<{ value: ContrastMode; label: string }> = [
+    { value: "normal", label: "Normal" },
+    { value: "high", label: "High" },
+    { value: "system", label: "System" },
+  ];
   return (
     <section className="mx-auto flex w-full max-w-3xl flex-col gap-4">
       <PageHeader title="Settings" description="Preferences for this computer and signed-in account. These do not change office records." />
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Appearance and tables</CardTitle>
+          <CardTitle className="text-base">Appearance</CardTitle>
+          <CardDescription>
+            Follow Windows or choose a theme explicitly. Accent, contrast, and
+            text size preferences are saved on this computer.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-6">
+          <Field label="Theme" id="settings-theme">
+            <div
+              role="radiogroup"
+              aria-label="Theme"
+              className="grid w-full max-w-md grid-cols-3 gap-2"
+            >
+              {themeOptions.map((option) => (
+                <Button
+                  key={option.value}
+                  type="button"
+                  variant={themeMode === option.value ? "default" : "outline"}
+                  className="justify-center"
+                  aria-pressed={themeMode === option.value}
+                  onClick={() => onThemeModeChange(option.value)}
+                >
+                  <Mdl2Icon name={option.icon} data-icon="inline-start" />
+                  {option.label}
+                </Button>
+              ))}
+            </div>
+            <p className="text-xs text-muted-foreground">
+              System follows the Windows light/dark setting and updates
+              automatically. You can also switch themes from the header.
+            </p>
+          </Field>
+          <Field label="Accent color" id="settings-accent">
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                variant={accentColor === "default" ? "secondary" : "outline"}
+                size="sm"
+                aria-pressed={accentColor === "default"}
+                onClick={() => onAccentColorChange("default")}
+              >
+                <Mdl2Icon name="settings" data-icon="inline-start" />
+                Default
+              </Button>
+              {ACCENT_PRESETS.filter((preset) => preset.id !== "default").map(
+                (preset) => {
+                  const selected = accentColor === preset.value;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      title={preset.label}
+                      aria-label={preset.label}
+                      aria-pressed={selected}
+                      onClick={() => onAccentColorChange(preset.value)}
+                      className="grid size-9 place-items-center rounded-[2px] border-2 border-border text-white outline-none transition-transform hover:scale-105 focus-visible:border-ring"
+                      style={{ backgroundColor: preset.value }}
+                    >
+                      {selected && <Mdl2Icon name="accept" />}
+                    </button>
+                  );
+                },
+              )}
+              <label className="inline-flex h-9 items-center gap-2 rounded-[2px] border border-input px-2 text-sm">
+                <input
+                  type="color"
+                  aria-label="Custom accent color"
+                  value={accentColor === "default" ? "#0078d7" : accentColor}
+                  onChange={(event) => onAccentColorChange(event.target.value)}
+                  className="size-6 cursor-pointer border-0 bg-transparent p-0"
+                />
+                Custom
+              </label>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              High contrast keeps the Windows system palette and ignores the
+              custom accent.
+            </p>
+          </Field>
+          <Field label="Contrast" id="settings-contrast">
+            <div
+              role="radiogroup"
+              aria-label="Contrast"
+              className="grid w-full max-w-md grid-cols-3 gap-2"
+            >
+              {contrastOptions.map((option) => (
+                <Button
+                  key={option.value}
+                  type="button"
+                  variant={
+                    contrastMode === option.value ? "default" : "outline"
+                  }
+                  className="justify-center"
+                  aria-pressed={contrastMode === option.value}
+                  onClick={() => onContrastModeChange(option.value)}
+                >
+                  {option.label}
+                </Button>
+              ))}
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Strengthens text, borders, and focus outlines. System follows the
+              Windows high-contrast setting; the browser forced-colors palette
+              is always honoured.
+            </p>
+          </Field>
+          <Field label="Text size" id="settings-text-scale">
+            <Select
+              value={String(textScale)}
+              onValueChange={(value) => {
+                const next = Number(value) as TextScale;
+                if (TEXT_SCALE_OPTIONS.includes(next)) onTextScaleChange(next);
+              }}
+            >
+              <SelectTrigger id="settings-text-scale" className="h-10 w-full max-w-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  {TEXT_SCALE_OPTIONS.map((scale) => (
+                    <SelectItem key={scale} value={String(scale)}>
+                      {scale === 100
+                        ? "Compact (100%)"
+                        : scale === 106
+                          ? "Default (106%)"
+                          : "Large (118%)"}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+            <p className="text-xs text-muted-foreground">
+              Scales the whole interface while respecting the Windows text-size
+              setting.
+            </p>
+          </Field>
+          <Field label="Layout direction" id="settings-direction">
+            <div
+              role="radiogroup"
+              aria-label="Layout direction"
+              className="flex w-full max-w-xs gap-2"
+            >
+              <Button
+                type="button"
+                variant={direction === "ltr" ? "default" : "outline"}
+                className="flex-1 justify-center"
+                aria-pressed={direction === "ltr"}
+                onClick={() => onDirectionChange("ltr")}
+              >
+                <Mdl2Icon name="arrowRight" data-icon="inline-start" />
+                Left to right
+              </Button>
+              <Button
+                type="button"
+                variant={direction === "rtl" ? "default" : "outline"}
+                className="flex-1 justify-center"
+                aria-pressed={direction === "rtl"}
+                onClick={() => onDirectionChange("rtl")}
+              >
+                <Mdl2Icon name="arrowLeft" data-icon="inline-start" />
+                Right to left
+              </Button>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Mirrors directional icons and navigation rails. Localized strings
+              can be layered on top without further layout changes.
+            </p>
+          </Field>
+        </CardContent>
+      </Card>
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Table display</CardTitle>
           <CardDescription>
             Preferences are saved on this computer and applied throughout the
             app.
@@ -59,27 +265,6 @@ export function SettingsPage({
         </CardHeader>
         <CardContent>
           <FieldGroup className="gap-6">
-            <Field label="Color theme" id="settings-theme">
-              <div className="flex flex-wrap items-center gap-3">
-                <Button
-                  id="settings-theme"
-                  type="button"
-                  variant="outline"
-                  aria-pressed={darkMode}
-                  onClick={() => onThemeChange(!darkMode)}
-                >
-                  {darkMode ? (
-                    <Sun data-icon="inline-start" />
-                  ) : (
-                    <Moon data-icon="inline-start" />
-                  )}
-                  {darkMode ? "Use light theme" : "Use dark theme"}
-                </Button>
-                <span className="text-sm text-muted-foreground">
-                  Current theme: {darkMode ? "Dark" : "Light"}
-                </span>
-              </div>
-            </Field>
             <Field label="Items per table page" id="settings-page-size">
               <Select
                 value={String(pageSize)}
@@ -89,7 +274,7 @@ export function SettingsPage({
               >
                 <SelectTrigger
                   id="settings-page-size"
-                  className="h-9 w-full max-w-xs"
+                  className="h-10 w-full max-w-xs"
                 >
                   <SelectValue />
                 </SelectTrigger>
@@ -118,7 +303,7 @@ export function ManualPage() {
   const steps =
     "list-decimal space-y-2 pl-5 marker:font-medium marker:text-foreground";
   const note =
-    "rounded-lg border bg-muted/40 p-3 text-sm text-muted-foreground";
+    "rounded-[2px] border bg-muted/40 p-3 text-sm text-muted-foreground";
   return (
     <section className="mx-auto max-w-5xl space-y-5">
       <PageHeader title="User Manual" description="Guidance for common office workflows, record entry, and reports." />
@@ -191,9 +376,9 @@ export function ManualPage() {
               <strong>Item Opening Balances</strong>.
             </li>
             <li>
-              Create bank records in <strong>Banks</strong> before entering
-              cheques, and link each bank to its Chart of Accounts ledger
-              account there.
+              Add bank accounts as leaf sub-accounts under{" "}
+              <strong>Cash &amp; Banks</strong> in the Chart of Accounts before
+              entering cheques.
             </li>
           </ol>
           <p className={note}>
@@ -252,30 +437,40 @@ export function ManualPage() {
             4. Record money and cheques
           </CardTitle>
           <CardDescription>
-            These records do not automatically settle a specific challan.
+            Use Payment / Receipt for a simple party voucher. Bills are not
+            selected or allocated on this screen.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3 text-sm">
           <ol className={steps}>
             <li>
-              Use <strong>Payment / Receipt</strong> for a double-entry record.
-              Add at least two account lines; each line has a debit or credit,
-              and total debits must equal total credits.
+              Create a Sale or Purchase Challan. Saving it records stock and
+              party activity; it does not create a voucher.
             </li>
             <li>
-              In <strong>Cheque Detail</strong>, choose a bank and party, then
-              enter the cheque date, amount, status, and optional check number.
-              For a cleared cheque, also choose its payment/receipt direction,
-              cleared date, and bank ledger account. The cleared cheque posts a
-              balanced entry to financial reports; editing or deleting it
-              updates those reports.
+              Open the separate <strong>Payment / Receipt</strong> screen
+              (separate from <strong>Journal Voucher</strong>), choose Payment
+              or Receipt, then enter the Party, date, amount, Cash or Cheque,
+              and narration.
+            </li>
+            <li>
+              Save the simple voucher. It records the payment or receipt for
+              the party; there is no bill selection or per-bill allocation.
+            </li>
+            <li>
+              Record the related cheque in <strong>Cheque Detail</strong> when
+              applicable. Changing its status updates that cheque record only.
+            </li>
+            <li>
+              If a cheque bounces, update its status in Cheque Detail. This
+              does not change the saved Payment / Receipt or challan.
             </li>
           </ol>
           <p className={note}>
-            Payments are not allocated to individual invoices, and challans do
-            not automatically create vouchers. Account balances and some
-            financial reports therefore need office reconciliation before they
-            can be treated as official.
+            Manage cheque details in <strong>Cheque Detail</strong>:
+            choose a Cash &amp; Banks account and party, then enter the cheque
+            date, amount, status, and optional number. A cleared cheque posts
+            to financial reports; editing or deleting it updates those reports.
           </p>
         </CardContent>
       </Card>
@@ -288,8 +483,15 @@ export function ManualPage() {
         <CardContent className="space-y-3 text-sm">
           <ol className={steps}>
             <li>
-              Open <strong>Reports</strong> and select a report. Apply its date
-              or text filters; use CSV export or print when available.
+              Open <strong>Reports</strong>. Party Ledger, Stock Ledger, and
+              Aging Report are available; other reports are intentionally
+              disabled per client request. Use the report filters, CSV export,
+              or print when available.
+            </li>
+            <li>
+              The simple <strong>Aging Report</strong> shows Party, Total,
+              Paid, and Remaining. Challan Due Date is informational only; the
+              report has no Days Overdue, Overdue Only filter, or aging buckets.
             </li>
             <li>
               Use the print action on a challan or voucher to review the
@@ -307,11 +509,10 @@ export function ManualPage() {
             </li>
           </ol>
           <p className={note}>
-            Receivable, Payable, Aging, Balance Sheet, Profit &amp; Loss, and
-            profitability reports have known limits: invoice allocations, due
-            dates, account classifications, or automatic challan accounting
-            entries are not fully captured. Verify report meaning and totals
-            against authorized office records.
+            TradeLedger Office v0.3.1 Simplified Mode supports Office
+            Operations + Simple Udhaar; it is not a full accounting suite.
+            Review report meaning and totals against authorized office records
+            before official use.
           </p>
         </CardContent>
       </Card>
@@ -351,15 +552,15 @@ export function ManualPage() {
             Keep the server on a trusted private network or approved VPN. Do not
             expose it to the public internet. The app does not encrypt the live
             database file; protect the host account and enable device
-            encryption. This is a pilot and is not validated for official
-            accounting.
+            encryption. Offline changes do not merge, and there is no
+            forgot-password flow. This is not a full accounting suite.
           </p>
         </CardContent>
       </Card>
       <p className="text-xs text-muted-foreground">
         Navigation: Back/Forward follows pages visited this session;{" "}
         <Kbd>Alt+←</Kbd> and <Kbd>Alt+→</Kbd> do the same.
-        Theme and table-size settings are local to this computer.
+        Table-size settings are local to this computer.
       </p>
     </section>
   );
@@ -393,7 +594,7 @@ export function KeybindingsPage() {
             </div>
           ))}
           <div className="flex flex-wrap items-center justify-between gap-3 py-3">
-            <span className="text-sm">Add a line from the last field in challan, voucher, or journal voucher editors</span>
+            <span className="text-sm">Add a line from the last field in challan or Payment / Receipt editors</span>
             <Kbd className="h-6 px-2 font-mono text-foreground">Enter</Kbd>
           </div>
         </CardContent>

@@ -1,14 +1,19 @@
 # TradeLedger Office
 
-TradeLedger Office is a desktop application for keeping company accounts, inventory, challans, vouchers, cheques, and reports together. It is an active development project being prepared for a controlled office pilot.
+TradeLedger Office v0.3.1 - Simplified Mode is a desktop application for office operations and simple Udhaar tracking, including company accounts, inventory, challans, vouchers, cheques, and reports. Cash and bank accounts are maintained in the Chart of Accounts. It is not a full accounting suite.
 
-The current app uses Electron, React, TypeScript, Vite, Tailwind CSS, and SQLite. A legacy Java Swing implementation is kept under [`java-app/`](java-app/).
+The current desktop runtime is Tauri 2. The interface uses React, TypeScript, Vite, and Tailwind CSS, with a Rust and SQLite backend. The previous Electron runtime remains available as a compatibility path while existing installations move to Tauri. A legacy Java Swing implementation is kept under [`java-app/`](java-app/).
+
+The interface follows the Windows 10 UWP/Metro design language; see [`DESIGN.md`](DESIGN.md) for tokens, typography, adaptive layout, and component rules, and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for bundled font and icon licences.
 
 ## What it includes
 
 - Company profile and printable company branding
-- Accounts, items, banks, stock locations, and opening balances
+- Chart of Accounts, including cash and bank sub-accounts, items, stock locations, and opening balances
 - Purchase and sales challans, stock transfers, vouchers, payments, and cheque tracking
+- Challans record stock and party activity; they do not create accounting vouchers
+- Simple Journal, Payment, and Receipt voucher entry, without bill-wise allocations
+- Simple Aging Report with Party, Total, Paid, and Remaining; no due-date calculations or aging buckets
 - Ledgers, trial balance, inventory, and other reports with CSV export where available
 - User accounts, page permissions, and an audit log
 - Local SQLite backups, data export, and database integrity checks
@@ -19,12 +24,14 @@ The current app uses Electron, React, TypeScript, Vite, Tailwind CSS, and SQLite
 
 ## Development
 
-Requirements: Node.js 24 and pnpm.
+Requirements: Node.js 24, pnpm, Rust 1.90 or newer, and the native dependencies required by [Tauri 2](https://v2.tauri.app/start/prerequisites/).
 
 ```sh
 pnpm install
 pnpm dev
 ```
+
+This starts the Tauri desktop app. To run the legacy Electron app during transition, use `pnpm dev:electron`.
 
 Run the automated checks and production build with:
 
@@ -33,7 +40,7 @@ pnpm test
 pnpm build
 ```
 
-To create a fictional showcase database and launch the app against it:
+To create a fictional showcase database and launch the Tauri app against it:
 
 ```sh
 pnpm seed
@@ -56,7 +63,7 @@ Before a local installation can create its first administrator or sign in, the c
 
 4. Return the approval file to the company computer and import it. The signature is valid for that installation and administrator name, and expires after 72 hours.
 
-The app package contains the matching public key at `electron/bootstrap-owner-public.pem`. Do not commit, package, or share the private key. Losing that private key means existing builds cannot accept grants signed by a replacement key.
+The app package contains the matching public key at `electron/bootstrap-owner-public.pem`. Do not commit, package, or share the private key. Losing that private key means existing builds cannot accept grants signed by a replacement key. On first Tauri launch, the app can import the existing Electron SQLite database and compatible configuration files when the Tauri database does not yet exist; it leaves the source files untouched.
 
 ## Shared office
 
@@ -66,7 +73,7 @@ The host must remain powered on, signed in, running the app, and connected to th
 
 ## Build packages
 
-Build Windows packages on a supported Windows computer:
+Build Tauri packages on the target operating system:
 
 ```sh
 pnpm package:win
@@ -78,14 +85,20 @@ Build an AppImage on Linux:
 pnpm package:linux
 ```
 
-Packages are written to `build-electron/`, which is intentionally excluded from Git. Test the installer and data persistence on the target operating system before using it with office records.
+Tauri packages are written under `src-tauri/target/release/bundle/`. Electron compatibility packages can still be built with `pnpm package:electron:win` or `pnpm package:electron:linux`; those are written to `build-electron/`. Verify data persistence on the target operating system before using the app with office records.
 
 ## Project status and limits
 
-This is a pilot application, not an accounting-validated replacement for an existing system. Report calculations and business rules need office review before official use. Invoice-level payment allocation, due-date aging, verified legacy data migration, and offline change merging are not implemented. Keep the current office system authoritative until the workflows and results have been checked against approved records.
+### Version 0.3.1: Simplified Mode — Office Operations + Simple Udhaar
+
+The office workflow is **Challan → Simple Payment / Receipt → Cheque Record**. Saving a challan records its stock movement and party details only; no voucher is created automatically. Payment and Receipt are simple voucher entries, with no bill selection or per-bill partial/paid status. Cheque status changes update the cheque record only and do not reverse payment records or modify challans.
+
+The Aging Report summarizes each party as **Party, Total, Paid, Remaining**. The Due Date field may be recorded on a challan for reference, but it is not used in calculations. There are no Days Overdue values, Overdue Only toggle, or aging buckets. TradeLedger Office is not a full accounting suite; review report meaning and totals against authorized office records before official use.
+
+Only three reports are reachable: Party Ledger, Stock Ledger, and Aging Report. Other reports are intentionally disabled per client request; this is not a bug. Shared-office clients depend on the host remaining on, and offline changes do not merge. The live database file is not encrypted by the app. There is no forgot-password flow. Verified legacy data migration and other accounting workflows may still need office review; keep approved records and regular backups authoritative.
 
 Database Tools can restore a separate SQLite file after checking its schema version, SQLite integrity, and foreign-key references. Restore first creates a timestamped safety backup in the configured backup folder. In shared-office mode, restore is available only on the host; remote clients cannot invoke it. The portable JSON export is a data export, not a full backup. The opening-balance check is informational and does not prevent use when the totals differ.
 
 The existing audit log display is unchanged. Edits and deletes of accounts, items, vouchers, challans, cheques, voucher/challan lines, and stock movement/transfer records also create before/after JSON snapshots in a separate SQLite table. Possible manual-voucher duplicates and challan amount differences are logged as warnings; they do not block saves or alter saved amounts.
 
-The Java Swing application is retained for reference. Its source, tests, and scripts are under `java-app/`; it is not used by the Electron package. Run its tests with `./java-app/scripts/test.sh` or launch it with `./java-app/scripts/run.sh`.
+The Java Swing application is retained for reference. Its source, tests, and scripts are under `java-app/`; it is not used by the desktop package. Run its tests with `./java-app/scripts/test.sh` or launch it with `./java-app/scripts/run.sh`.

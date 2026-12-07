@@ -1,13 +1,6 @@
+import { officeBridge } from "@/api/officeBridge";
 import { useEffect, useState } from "react";
-import {
-  Download,
-  Pencil,
-  Plus,
-  RefreshCw,
-  ShieldCheck,
-  ShieldOff,
-  Trash2,
-} from "lucide-react";
+import { Mdl2Icon } from "@/components/ui/mdl2-icon";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -51,6 +44,7 @@ import { pageNames, permissionPageNames, permissionPages } from "@/app/navigatio
 import { Field } from "@/components/forms/Fields";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { focusNextFormControlAfterSelection } from "@/lib/form-navigation";
+import { formatDate, formatDateTime } from "@/lib/formatters";
 import { BulkDeleteDialog, TableSelectionToolbar, useRowSelection, useTableActionShortcuts } from "@/components/tables/RowSelection";
 
 export function UserRightsPage({
@@ -98,7 +92,7 @@ export function UserRightsPage({
   const [presetToDelete, setPresetToDelete] = useState("");
   useEffect(() => {
     if (isAdministrator)
-      void window.office.devices
+      void officeBridge.devices
         .list()
         .then(setDevices)
         .catch((error) =>
@@ -111,7 +105,7 @@ export function UserRightsPage({
   }, [isAdministrator]);
   useEffect(() => {
     if (isAdministrator)
-      void window.office.presets
+      void officeBridge.presets
         .list()
         .then(setPresets)
         .catch((error) =>
@@ -124,12 +118,12 @@ export function UserRightsPage({
   }, [isAdministrator]);
   useEffect(() => {
     if (!isAdministrator) return;
-    return window.office.sync.onDataChanged(() => {
-      void window.office.devices
+    return officeBridge.sync.onDataChanged(() => {
+      void officeBridge.devices
         .list()
         .then(setDevices)
         .catch(() => {});
-      void window.office.presets
+      void officeBridge.presets
         .list()
         .then(setPresets)
         .catch(() => {});
@@ -192,11 +186,11 @@ export function UserRightsPage({
     if (!isAdministrator || !deviceUser || !deviceName.trim()) return;
     setIssuingDevice(true);
     try {
-      const issued = await window.office.devices.create({
+      const issued = await officeBridge.devices.create({
         username: deviceUser,
         name: deviceName.trim(),
       });
-      setDevices(await window.office.devices.list());
+      setDevices(await officeBridge.devices.list());
       const file = new Blob([JSON.stringify(issued.bundle, null, 2)], {
         type: "application/json",
       });
@@ -223,8 +217,8 @@ export function UserRightsPage({
   }
   async function revokeDevice(deviceId: string) {
     try {
-      await window.office.devices.revoke(deviceId);
-      setDevices(await window.office.devices.list());
+      await officeBridge.devices.revoke(deviceId);
+      setDevices(await officeBridge.devices.list());
       toast.success("Device access revoked");
     } catch (error) {
       toast.error(
@@ -243,7 +237,7 @@ export function UserRightsPage({
     event.preventDefault();
     try {
       setPresets(
-        await window.office.presets.save({
+        await officeBridge.presets.save({
           name: presetName,
           originalName: presetEditingName || undefined,
           description: presetDescription,
@@ -262,7 +256,7 @@ export function UserRightsPage({
   }
   async function deletePreset() {
     try {
-      setPresets(await window.office.presets.remove(presetToDelete));
+      setPresets(await officeBridge.presets.remove(presetToDelete));
       setPresetToDelete("");
       toast.success("Permission preset removed");
     } catch (error) {
@@ -275,7 +269,7 @@ export function UserRightsPage({
   }
   if (!isAdministrator)
     return (
-      <section className="rounded-lg border bg-card p-6">
+      <section className="rounded-[2px] border bg-card p-6">
         <h1 className="text-xl font-semibold">Administrator access required</h1>
         <p className="mt-1 text-sm text-muted-foreground">
           Only an administrator can manage office users.
@@ -284,41 +278,47 @@ export function UserRightsPage({
     );
   return (
     <section className="flex min-w-0 flex-col gap-4 sm:gap-4">
-      <PageHeader title="User Rights" description="Manage office accounts and the pages each account may open." actions={<div className="grid grid-cols-2 gap-2 sm:flex">
-          <Button
-            className="w-full sm:w-auto"
-            variant="outline"
-            size="sm"
-            onClick={onRefresh}
-          >
-            <RefreshCw data-icon="inline-start" />
-            Refresh
-          </Button>
-          <Button data-operator-new={activeTab === "users" ? "" : undefined} title="New user (Ctrl+N)" className="w-full sm:w-auto" size="sm" onClick={newUser}>
-            <Plus data-icon="inline-start" />
-            New user
-          </Button>
-        </div>} />
+      <PageHeader
+        title="User Rights"
+        description="Manage office accounts and the pages each account may open."
+        commandBar={{
+          showLabels: true,
+          primary: [
+            {
+              id: "refresh",
+              label: "Refresh",
+              icon: "refresh",
+              onSelect: onRefresh,
+            },
+          ],
+        }}
+      />
       <Tabs value={activeTab} onValueChange={setActiveTab} className="min-w-0">
-        <TabsList className="grid w-full grid-cols-3 sm:w-fit">
+        <TabsList className="grid w-full grid-cols-3 sm:inline-flex sm:w-fit">
           <TabsTrigger value="users">Users</TabsTrigger>
           <TabsTrigger value="presets">Permission presets</TabsTrigger>
           <TabsTrigger value="devices">Devices</TabsTrigger>
         </TabsList>
         <TabsContent value="users" className="mt-2 min-w-0">
           <Card className="min-w-0">
-            <CardHeader className="p-4 pb-3 sm:p-6 sm:pb-3">
-              <CardTitle className="text-base">Office users</CardTitle>
-              <CardDescription>
-                Select a user to edit their account and page access.
-              </CardDescription>
+            <CardHeader className="flex flex-col gap-3 p-4 pb-3 sm:flex-row sm:items-center sm:justify-between sm:p-6 sm:pb-3">
+              <div>
+                <CardTitle className="text-base">Office users</CardTitle>
+                <CardDescription>
+                  Select a user to edit their account and page access.
+                </CardDescription>
+              </div>
+              <Button data-operator-new title="New user (Ctrl+N)" size="sm" onClick={newUser}>
+                <Mdl2Icon name="add" data-icon="inline-start" />
+                New user
+              </Button>
             </CardHeader>
             <CardContent className="p-4 pt-0 sm:p-6 sm:pt-0">
               <div className="grid gap-2 md:hidden">
                 {users.map((user) => (
                   <div
                     key={user.username}
-                    className="flex min-w-0 items-center justify-between gap-3 rounded-lg border p-3"
+                    className="flex min-w-0 items-center justify-between gap-3 rounded-[2px] border p-3"
                   >
                     <div className="min-w-0">
                       <p className="truncate font-medium">
@@ -354,7 +354,7 @@ export function UserRightsPage({
                   </div>
                 ))}
                 {!users.length && (
-                  <p className="rounded-md border p-4 text-center text-sm text-muted-foreground">
+                  <p className="rounded-[2px] border p-4 text-center text-sm text-muted-foreground">
                     No users.
                   </p>
                 )}
@@ -396,7 +396,7 @@ export function UserRightsPage({
                             aria-label={`Edit rights for ${user.username}`}
                             onClick={() => selectUser(user)}
                           >
-                            <Pencil />
+                            <Mdl2Icon name="edit" />
                           </Button>
                         </TableCell>
                       </TableRow>
@@ -427,7 +427,7 @@ export function UserRightsPage({
                 </CardDescription>
               </div>
               <Button data-operator-new={activeTab === "presets" ? "" : undefined} title="Add preset (Ctrl+N)" size="sm" variant="outline" onClick={() => editPreset()}>
-                <Plus data-icon="inline-start" />
+                <Mdl2Icon name="add" data-icon="inline-start" />
                 Add preset
               </Button>
             </CardHeader>
@@ -435,7 +435,7 @@ export function UserRightsPage({
               {presets.map((preset) => (
                 <div
                   key={preset.name}
-                  className="flex min-w-0 items-center justify-between gap-3 rounded-md border p-3"
+                  className="flex min-w-0 items-center justify-between gap-3 rounded-[2px] border p-3"
                 >
                   <div className="min-w-0">
                     <p className="font-medium">{preset.name}</p>
@@ -458,7 +458,7 @@ export function UserRightsPage({
                       aria-label={`Remove ${preset.name}`}
                       onClick={() => setPresetToDelete(preset.name)}
                     >
-                      <Trash2 className="size-4" />
+                      <Mdl2Icon name="delete" className="size-4" />
                     </Button>
                   </div>
                 </div>
@@ -473,7 +473,7 @@ export function UserRightsPage({
           <Card className="min-w-0">
             <CardHeader className="p-4 pb-3 sm:p-6 sm:pb-3">
               <CardTitle className="flex items-center gap-2 text-base">
-                <ShieldCheck className="size-4 text-primary" />
+                <Mdl2Icon name="shield" className="size-4 text-primary" />
                 Authorized devices
               </CardTitle>
               <CardDescription>
@@ -484,12 +484,12 @@ export function UserRightsPage({
             <CardContent className="grid min-w-0 gap-4 p-4 pt-0 sm:p-6 sm:pt-0">
               <form
                 onSubmit={(event) => void issueDevice(event)}
-                className="grid min-w-0 gap-3 rounded-lg border p-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-end"
+                className="grid min-w-0 gap-3 rounded-[2px] border p-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-end"
               >
                 <Field label="User account" id="device-user">
                   <select
                     id="device-user"
-                    className="h-9 w-full min-w-0 rounded-md border bg-background px-4 text-sm"
+                    className="h-10 w-full min-w-0 rounded-[2px] border bg-background px-4 text-base"
                     required
                     value={deviceUser}
                     onChange={(event) => {
@@ -520,12 +520,12 @@ export function UserRightsPage({
                   type="submit"
                   disabled={issuingDevice || !users.length}
                 >
-                  <Download data-icon="inline-start" />
+                  <Mdl2Icon name="download" data-icon="inline-start" />
                   {issuingDevice ? "Issuing…" : "Issue credential"}
                 </Button>
               </form>
               {issuedPassphrase && (
-                <div className="rounded-lg border border-primary/30 bg-primary/5 p-3 text-sm">
+                <div className="rounded-[2px] border border-primary/30 bg-primary/5 p-3 text-sm">
                   <p className="font-medium">
                     One-time passphrase for the downloaded file
                   </p>
@@ -550,7 +550,7 @@ export function UserRightsPage({
                 {devices.map((device) => (
                   <article
                     key={device.deviceId}
-                    className="grid min-w-0 gap-3 rounded-lg border p-3"
+                    className="grid min-w-0 gap-3 rounded-[2px] border p-3"
                   >
                     <div className="flex min-w-0 items-start justify-between gap-3">
                       <div className="min-w-0">
@@ -559,7 +559,7 @@ export function UserRightsPage({
                         </p>
                         <p className="mt-1 text-sm text-muted-foreground">
                           For {device.username} · issued{" "}
-                          {new Date(device.createdAt).toLocaleDateString()}
+                          {formatDate(device.createdAt)}
                         </p>
                       </div>
                       <Badge
@@ -585,7 +585,7 @@ export function UserRightsPage({
                   </article>
                 ))}
                 {!devices.length && (
-                  <p className="rounded-md border p-4 text-center text-sm text-muted-foreground">
+                  <p className="rounded-[2px] border p-4 text-center text-sm text-muted-foreground">
                     No device credentials have been issued.
                   </p>
                 )}
@@ -612,7 +612,7 @@ export function UserRightsPage({
                         </TableCell>
                         <TableCell>{device.username}</TableCell>
                         <TableCell className="whitespace-nowrap">
-                          {new Date(device.createdAt).toLocaleDateString()}
+                          {formatDate(device.createdAt)}
                         </TableCell>
                         <TableCell>
                           <Badge
@@ -632,7 +632,7 @@ export function UserRightsPage({
                               aria-label={`Revoke device ${device.name}`}
                               onClick={() => void revokeDevice(device.deviceId)}
                             >
-                              <ShieldOff />
+                              <Mdl2Icon name="shieldAlert" />
                             </Button>
                           )}
                         </TableCell>
@@ -791,7 +791,7 @@ export function UserRightsPage({
                   {permissionPages.map((key) => (
                     <label
                       key={key}
-                      className="flex min-h-9 items-center gap-2 rounded-md border px-3 text-sm"
+                      className="flex min-h-9 items-center gap-2 rounded-[2px] border px-3 text-sm"
                     >
                       <input
                         className="size-4 accent-primary"
@@ -924,7 +924,7 @@ export function UserRightsPage({
                   .map((key) => (
                     <label
                       key={key}
-                      className="flex min-h-9 items-center gap-2 rounded-md border px-3 text-sm"
+                      className="flex min-h-9 items-center gap-2 rounded-[2px] border px-3 text-sm"
                     >
                       <input
                         className="size-4 accent-primary"
@@ -1002,7 +1002,7 @@ export function AuditLogPage({
 }) {
   const [filter, setFilter] = useState("");
   const [dependencies, setDependencies] = useState<DataDependency[]>([]);
-  const refreshDependencies = () => void window.office.audit.dependencies().then(setDependencies).catch((error) => toast.error(error instanceof Error ? error.message : "Could not load data dependencies"));
+  const refreshDependencies = () => void officeBridge.audit.dependencies().then(setDependencies).catch((error) => toast.error(error instanceof Error ? error.message : "Could not load data dependencies"));
   useEffect(() => {
     refreshDependencies();
   }, []);
@@ -1013,20 +1013,34 @@ export function AuditLogPage({
   );
   return (
     <section className="space-y-5">
-      <PageHeader title="Audit Log" description="Recent sign-ins and data changes recorded in this office database." actions={<div className="flex w-full gap-2 sm:w-auto">
+      <PageHeader
+        title="Audit Log"
+        description="Recent sign-ins and data changes recorded in this office database."
+        actions={
           <Input
             className="w-56"
             placeholder="Filter audit entries"
             value={filter}
             onChange={(event) => setFilter(event.target.value)}
           />
-          <Button variant="outline" onClick={() => { onRefresh(); refreshDependencies(); }}>
-            <RefreshCw data-icon="inline-start" />
-            Refresh
-          </Button>
-        </div>} />
+        }
+        commandBar={{
+          showLabels: true,
+          primary: [
+            {
+              id: "refresh",
+              label: "Refresh",
+              icon: "refresh",
+              onSelect: () => {
+                onRefresh();
+                refreshDependencies();
+              },
+            },
+          ],
+        }}
+      />
       <Tabs defaultValue="changes" className="gap-4">
-      <TabsList className="grid w-full grid-cols-2 sm:w-fit">
+      <TabsList className="grid w-full grid-cols-2 sm:inline-flex sm:w-fit">
         <TabsTrigger value="changes">Change log</TabsTrigger>
         <TabsTrigger value="dependencies">Data dependencies</TabsTrigger>
       </TabsList>
@@ -1047,7 +1061,7 @@ export function AuditLogPage({
                 {visible.map((event, index) => (
                   <TableRow key={`${event.eventTime}-${event.action}-${index}`}>
                     <TableCell className="whitespace-nowrap tabular-nums">
-                      {new Date(event.eventTime).toLocaleString()}
+                      {formatDateTime(event.eventTime)}
                     </TableCell>
                     <TableCell>{event.username}</TableCell>
                     <TableCell>
@@ -1080,7 +1094,7 @@ export function AuditLogPage({
             <CardTitle>Data dependency audit</CardTitle>
             <CardDescription>Current links across database tables, including enforced foreign keys and important app-level references. Rows counts stored references; resolved shows how many currently match a saved target. Live references can reflect edits to their target; saved snapshots and assignments remain as entered.</CardDescription>
           </CardHeader>
-          <CardContent className="p-4 pt-0 sm:p-5 sm:pt-0">
+          <CardContent className="p-4 sm:p-5">
             <div className="overflow-x-auto">
               <Table>
                 <TableHeader><TableRow><TableHead>Dependent data</TableHead><TableHead>References</TableHead><TableHead>Relationship</TableHead><TableHead>Current behavior</TableHead><TableHead className="text-right">Rows</TableHead><TableHead className="text-right">Resolved</TableHead></TableRow></TableHeader>

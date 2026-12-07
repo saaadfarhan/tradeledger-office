@@ -1,13 +1,54 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
-@import "@fontsource-variable/geist";
+
+/*
+ * Selawik is Microsoft's open, metric-compatible Segoe UI substitute
+ * (SIL Open Font License). Windows still uses the locally installed Segoe UI
+ * family; every other platform falls back to these bundled webfonts, which
+ * keeps the Windows 10 type ramp without redistributing Segoe UI itself.
+ */
+@font-face {
+  font-family: "Selawik";
+  font-style: normal;
+  font-weight: 300;
+  font-display: swap;
+  src: url("./assets/fonts/selawik-light.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Selawik";
+  font-style: normal;
+  font-weight: 350;
+  font-display: swap;
+  src: url("./assets/fonts/selawik-semilight.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Selawik";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("./assets/fonts/selawik-regular.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Selawik";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("./assets/fonts/selawik-semibold.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Selawik";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("./assets/fonts/selawik-bold.woff2") format("woff2");
+}
 
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
-  --font-heading: var(--font-sans);
-  --font-sans: "Geist Variable", sans-serif;
+  --font-heading: "Segoe UI", "Segoe UI Variable Display", Selawik, system-ui, sans-serif;
+  --font-sans: "Segoe UI", Selawik, "Segoe UI Variable Text", system-ui, sans-serif;
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -25,6 +66,7 @@
   --color-input: var(--input);
   --color-border: var(--border);
   --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
   --color-accent-foreground: var(--accent-foreground);
   --color-accent: var(--accent);
   --color-muted-foreground: var(--muted-foreground);
@@ -37,6 +79,8 @@
   --color-popover: var(--popover);
   --color-card-foreground: var(--card-foreground);
   --color-card: var(--card);
+  --color-canvas-foreground: var(--canvas-foreground);
+  --color-canvas: var(--canvas);
   --color-foreground: var(--foreground);
   --color-background: var(--background);
   --radius-sm: calc(var(--radius) * 0.6);
@@ -48,89 +92,206 @@
   --radius-4xl: calc(var(--radius) * 2.6);
 }
 
+/* Windows 10 type ramp, scaled up for comfortable reading. */
 @theme {
-  --text-xs: 0.825rem;
-  --text-sm: 0.9625rem;
-  --text-base: 1.1rem;
-  --text-lg: 1.2375rem;
-  --text-xl: 1.375rem;
-  --text-2xl: 1.65rem;
-  --text-3xl: 2.0625rem;
-  --text-4xl: 2.475rem;
-  --text-5xl: 3.3rem;
-  --text-6xl: 4.125rem;
-  --text-7xl: 4.95rem;
-  --text-8xl: 6.6rem;
-  --text-9xl: 8.8rem;
+  --text-xs: 0.8125rem;
+  --text-sm: 0.9375rem;
+  --text-base: 1rem;
+  --text-lg: 1.125rem;
+  --text-xl: 1.25rem;
+  --text-2xl: 1.75rem;
+  --text-3xl: 2rem;
+  --text-4xl: 2.25rem;
+  --text-5xl: 3rem;
+  --text-6xl: 3.75rem;
+  --text-7xl: 4.5rem;
+  --text-8xl: 5.25rem;
+  --text-9xl: 6rem;
 }
 
 :root {
-  --background: oklch(0.978 0.013 88);
-  --foreground: oklch(0.255 0.025 245);
-  --card: oklch(0.996 0.006 90);
-  --card-foreground: oklch(0.255 0.025 245);
-  --popover: oklch(0.996 0.006 90);
-  --popover-foreground: oklch(0.255 0.025 245);
-  --primary: oklch(0.49 0.12 195);
-  --primary-foreground: oklch(0.99 0.008 90);
-  --secondary: oklch(0.925 0.04 181);
-  --secondary-foreground: oklch(0.29 0.06 190);
-  --muted: oklch(0.95 0.014 88);
-  --muted-foreground: oklch(0.48 0.025 245);
-  --accent: oklch(0.935 0.055 86);
-  --accent-foreground: oklch(0.32 0.075 66);
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.89 0.017 84);
-  --input: oklch(0.86 0.02 190);
-  --ring: oklch(0.54 0.11 195);
-  --chart-1: oklch(0.52 0.12 195);
-  --chart-2: oklch(0.58 0.12 245);
-  --chart-3: oklch(0.74 0.14 82);
-  --chart-4: oklch(0.62 0.14 35);
-  --chart-5: oklch(0.62 0.12 150);
-  --radius: 0.65rem;
-  --sidebar: oklch(0.96 0.012 88);
-  --sidebar-foreground: oklch(0.255 0.025 245);
-  --sidebar-primary: oklch(0.49 0.12 195);
-  --sidebar-primary-foreground: oklch(0.99 0.008 90);
-  --sidebar-accent: oklch(0.925 0.04 181);
-  --sidebar-accent-foreground: oklch(0.29 0.06 190);
-  --sidebar-border: oklch(0.89 0.017 84);
-  --sidebar-ring: oklch(0.54 0.11 195);
+  color-scheme: light;
+  /* Windows 10 light theme with the default system accent. */
+  --background: #ffffff;
+  --foreground: #1a1a1a;
+  --card: #ffffff;
+  --card-foreground: #1a1a1a;
+  --popover: #ffffff;
+  --popover-foreground: #1a1a1a;
+  --primary: #0078d7;
+  --primary-foreground: #ffffff;
+  --secondary: #e6e6e6;
+  --secondary-foreground: #1a1a1a;
+  --muted: #f2f2f2;
+  --muted-foreground: #5d5d5d;
+  --accent: #e5f1fb;
+  --accent-foreground: #005a9e;
+  --destructive: #c42b1c;
+  --destructive-foreground: #ffffff;
+  --border: #d9d9d9;
+  --input: #8a8a8a;
+  --ring: #0078d7;
+  --canvas: #f2f2f2;
+  --canvas-foreground: #1a1a1a;
+  --table-surface: #ffffff;
+  --table-hover: #f3f7fb;
+  --table-selected: #cce4f7;
+  --table-head: #fafafa;
+  --table-border: #ebebeb;
+  --chart-1: #0078d7;
+  --chart-2: #00b7c3;
+  --chart-3: #107c10;
+  --chart-4: #ffb900;
+  --chart-5: #b4009e;
+  --radius: 0.125rem;
+  --sidebar: #f2f2f2;
+  --sidebar-foreground: #1a1a1a;
+  --sidebar-primary: #0078d7;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #cce4f7;
+  --sidebar-accent-foreground: #005a9e;
+  --sidebar-border: #e0e0e0;
+  --sidebar-ring: #0078d7;
+  --sidebar-hover: #e6e6e6;
+  --sidebar-muted-foreground: #5d5d5d;
 }
 
+/* Windows 10 light high contrast: pure black text and strong borders. */
+.hc {
+  color-scheme: light;
+  --background: #ffffff;
+  --foreground: #000000;
+  --card: #ffffff;
+  --card-foreground: #000000;
+  --popover: #ffffff;
+  --popover-foreground: #000000;
+  --primary: #005a9e;
+  --primary-foreground: #ffffff;
+  --secondary: #ffffff;
+  --secondary-foreground: #000000;
+  --muted: #f2f2f2;
+  --muted-foreground: #000000;
+  --accent: #cce4f7;
+  --accent-foreground: #000000;
+  --destructive: #a4262c;
+  --destructive-foreground: #ffffff;
+  --border: #000000;
+  --input: #000000;
+  --ring: #005a9e;
+  --canvas: #ffffff;
+  --canvas-foreground: #000000;
+  --table-surface: #ffffff;
+  --table-hover: #e6f2fb;
+  --table-selected: #b8dcff;
+  --table-head: #ffffff;
+  --table-border: #000000;
+  --chart-1: #005a9e;
+  --chart-2: #007a85;
+  --chart-3: #0b5a0b;
+  --chart-4: #7a5300;
+  --chart-5: #7a006b;
+  --sidebar: #ffffff;
+  --sidebar-foreground: #000000;
+  --sidebar-primary: #005a9e;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #cce4f7;
+  --sidebar-accent-foreground: #000000;
+  --sidebar-border: #000000;
+  --sidebar-ring: #005a9e;
+  --sidebar-hover: #e6f2fb;
+  --sidebar-muted-foreground: #000000;
+}
+
+/* Windows 10 dark theme. */
 .dark {
-  --background: oklch(0.205 0.018 225);
-  --foreground: oklch(0.93 0.012 92);
-  --card: oklch(0.25 0.02 225);
-  --card-foreground: oklch(0.93 0.012 92);
-  --popover: oklch(0.26 0.02 225);
-  --popover-foreground: oklch(0.93 0.012 92);
-  --primary: oklch(0.76 0.105 185);
-  --primary-foreground: oklch(0.2 0.045 200);
-  --secondary: oklch(0.33 0.045 185);
-  --secondary-foreground: oklch(0.92 0.025 175);
-  --muted: oklch(0.29 0.02 225);
-  --muted-foreground: oklch(0.74 0.018 92);
-  --accent: oklch(0.36 0.065 78);
-  --accent-foreground: oklch(0.94 0.04 83);
-  --destructive: oklch(0.704 0.191 22.216);
-  --border: oklch(0.42 0.022 225);
-  --input: oklch(0.44 0.025 195);
-  --ring: oklch(0.76 0.105 185);
-  --chart-1: oklch(0.76 0.105 185);
-  --chart-2: oklch(0.77 0.105 245);
-  --chart-3: oklch(0.82 0.12 82);
-  --chart-4: oklch(0.77 0.12 35);
-  --chart-5: oklch(0.77 0.1 150);
-  --sidebar: oklch(0.205 0.018 225);
-  --sidebar-foreground: oklch(0.93 0.012 92);
-  --sidebar-primary: oklch(0.76 0.105 185);
-  --sidebar-primary-foreground: oklch(0.2 0.045 200);
-  --sidebar-accent: oklch(0.33 0.045 185);
-  --sidebar-accent-foreground: oklch(0.92 0.025 175);
-  --sidebar-border: oklch(1 0.01 90 / 10%);
-  --sidebar-ring: oklch(0.76 0.105 185);
+  color-scheme: dark;
+  --background: #1f1f1f;
+  --foreground: #ffffff;
+  --card: #2b2b2b;
+  --card-foreground: #ffffff;
+  --popover: #2b2b2b;
+  --popover-foreground: #ffffff;
+  --primary: #0078d7;
+  --primary-foreground: #ffffff;
+  --secondary: #383838;
+  --secondary-foreground: #ffffff;
+  --muted: #262626;
+  --muted-foreground: #c8c8c8;
+  --accent: #0d3a5c;
+  --accent-foreground: #9fd6ff;
+  --destructive: #e81123;
+  --destructive-foreground: #ffffff;
+  --border: #3d3d3d;
+  --input: #8f8f8f;
+  --ring: #4cc2ff;
+  --canvas: #171717;
+  --canvas-foreground: #ffffff;
+  --table-surface: #2b2b2b;
+  --table-hover: #34383d;
+  --table-selected: #0d3a5c;
+  --table-head: #222222;
+  --table-border: #363636;
+  --chart-1: #4cc2ff;
+  --chart-2: #3ddbd9;
+  --chart-3: #6ccb5f;
+  --chart-4: #fce100;
+  --chart-5: #ef6950;
+  --sidebar: #202020;
+  --sidebar-foreground: #ffffff;
+  --sidebar-primary: #0078d7;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #0d3a5c;
+  --sidebar-accent-foreground: #9fd6ff;
+  --sidebar-border: #3d3d3d;
+  --sidebar-ring: #4cc2ff;
+  --sidebar-hover: #2d2d2d;
+  --sidebar-muted-foreground: #c8c8c8;
+}
+
+/* Windows 10 dark high contrast: black canvas with white borders and bright accent. */
+.dark.hc {
+  color-scheme: dark;
+  --background: #000000;
+  --foreground: #ffffff;
+  --card: #000000;
+  --card-foreground: #ffffff;
+  --popover: #000000;
+  --popover-foreground: #ffffff;
+  --primary: #00c8ff;
+  --primary-foreground: #000000;
+  --secondary: #000000;
+  --secondary-foreground: #ffffff;
+  --muted: #1a1a1a;
+  --muted-foreground: #ffffff;
+  --accent: #005a9e;
+  --accent-foreground: #ffffff;
+  --destructive: #ff6b6b;
+  --destructive-foreground: #000000;
+  --border: #ffffff;
+  --input: #ffffff;
+  --ring: #ffffff;
+  --canvas: #000000;
+  --canvas-foreground: #ffffff;
+  --table-surface: #000000;
+  --table-hover: #1f1f1f;
+  --table-selected: #005a9e;
+  --table-head: #000000;
+  --table-border: #ffffff;
+  --chart-1: #00c8ff;
+  --chart-2: #3ddbd9;
+  --chart-3: #6ccb5f;
+  --chart-4: #fce100;
+  --chart-5: #ff99a4;
+  --sidebar: #000000;
+  --sidebar-foreground: #ffffff;
+  --sidebar-primary: #00c8ff;
+  --sidebar-primary-foreground: #000000;
+  --sidebar-accent: #005a9e;
+  --sidebar-accent-foreground: #ffffff;
+  --sidebar-border: #ffffff;
+  --sidebar-ring: #ffffff;
+  --sidebar-hover: #1a1a1a;
+  --sidebar-muted-foreground: #ffffff;
 }
 
 @layer base {
@@ -139,12 +300,12 @@
   }
   body {
     @apply bg-background text-foreground antialiased;
-    min-width: 320px;
-    font-size: 1.1rem;
-    font-feature-settings: "ss01" on, "cv11" on;
+    min-width: 360px;
+    font-size: 1rem;
+    line-height: 1.55;
   }
   p {
-    line-height: 1.55;
+    line-height: 1.6;
   }
   button:not(:disabled),
   [role="button"]:not(:disabled) {
@@ -152,13 +313,16 @@
   }
   html {
     @apply font-sans;
+    /* 106.25% = 17px at the browser default, but still respects the user's
+       configured base text size (unlike a fixed 17px). */
+    font-size: 106.25%;
     text-rendering: optimizeLegibility;
   }
   ::selection {
-    background: color-mix(in oklch, var(--primary) 18%, transparent);
+    background: color-mix(in oklch, var(--primary) 22%, transparent);
   }
   :where(input, textarea, select, button):focus-visible {
-    scroll-margin-block: 5rem;
+    scroll-margin-block: 6rem;
   }
   input[type="number"] {
     -moz-appearance: textfield;
@@ -176,15 +340,34 @@
 }
 
 [data-slot="table-header"] {
-  background: color-mix(in oklch, var(--muted) 72%, var(--card));
+  background-color: var(--table-head);
+  color: var(--foreground);
+  border-color: var(--border);
 }
 
 [data-slot="table-head"] {
   color: var(--muted-foreground);
-  font-size: 0.77rem;
+  font-size: 0.75rem;
   font-weight: 600;
-  letter-spacing: 0.035em;
+  letter-spacing: 0.04em;
   text-transform: uppercase;
+}
+
+[data-slot="table-head"][aria-sort="ascending"],
+[data-slot="table-head"][aria-sort="descending"] {
+  color: var(--foreground);
+}
+
+[data-slot="table-body"] {
+  background-color: var(--table-surface);
+}
+
+[data-slot="table"] {
+  --border: var(--table-border);
+}
+
+[data-slot="table-footer"] {
+  background-color: var(--muted);
 }
 
 [data-slot="table-row"] {
@@ -192,11 +375,71 @@
 }
 
 .app-workspace {
-  background-color: color-mix(in oklch, var(--muted) 34%, var(--background));
+  background-color: var(--canvas);
+  color: var(--canvas-foreground);
+}
+
+/* Win10 dialogs share the active surface tokens so dark and high contrast adapt. */
+[data-slot="dialog-content"],
+[data-slot="alert-dialog-content"] {
+  background-color: var(--popover);
+  color: var(--popover-foreground);
+}
+
+[data-slot="dialog-header"] {
+  background-color: transparent;
+  color: var(--foreground);
+  border-bottom: 1px solid var(--border);
+}
+
+[data-slot="alert-dialog-header"] {
+  background-color: transparent;
+  color: var(--foreground);
+}
+
+[data-slot="dialog-content"][data-dialog-inset="default"] [data-slot="dialog-header"] {
+  margin: -1rem -1rem 0;
+  padding: 1rem;
+}
+
+[data-slot="dialog-content"] [data-slot="dialog-footer"],
+[data-slot="alert-dialog-content"] [data-slot="alert-dialog-footer"] {
+  background-color: var(--muted);
+  color: var(--foreground);
+  border-color: var(--border);
+}
+
+.app-sidebar {
+  --background: var(--sidebar);
+  --foreground: var(--sidebar-foreground);
+  --muted: var(--sidebar-hover);
+  --muted-foreground: var(--sidebar-muted-foreground);
+  --accent: var(--sidebar-accent);
+  --accent-foreground: var(--sidebar-accent-foreground);
+}
+
+.app-sidebar [data-slot="accordion-trigger"][aria-expanded="true"],
+.app-sidebar [data-slot="accordion-trigger"][aria-expanded="true"]:hover {
+  background-color: transparent;
+  color: var(--sidebar-foreground);
+  font-weight: 600;
+}
+
+/* Win10 nav pane: the current page gets a tinted row and an accent rail. */
+.app-sidebar [data-slot="button"][aria-current="page"],
+.app-sidebar [data-slot="button"][aria-current="page"]:hover {
+  background-color: var(--sidebar-accent);
+  color: var(--sidebar-accent-foreground);
+  box-shadow: inset 3px 0 0 var(--primary);
+  font-weight: 600;
+}
+
+.search-result-surface {
+  color: var(--card-foreground);
 }
 
 .app-workspace [data-slot="card"] {
-  box-shadow: 0 1px 2px color-mix(in oklch, var(--foreground) 4%, transparent);
+  box-shadow: none;
 }
 
 .app-workspace :where(input, textarea, [role="combobox"], select) {
@@ -219,8 +462,16 @@
   }
 }
 
-[data-slot="table-row"]:hover {
-  background-color: color-mix(in oklch, var(--accent) 34%, var(--card));
+[data-slot="table-body"] [data-slot="table-row"]:hover {
+  background-color: var(--table-hover);
+}
+
+[data-slot="table-header"] [data-slot="table-row"]:hover {
+  background-color: transparent;
+}
+
+[data-slot="table-row"][data-state="selected"] {
+  background-color: var(--table-selected);
 }
 
 .print-root {
@@ -240,10 +491,26 @@
   margin-inline: auto;
   padding: 9mm;
   box-shadow: 0 1px 8px rgb(0 0 0 / 12%);
+  zoom: 1.5;
+}
+.print-preview-report-viewport .print-preview-sheet {
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent 0,
+    transparent calc(297mm - 1px),
+    #aeb7c2 calc(297mm - 1px),
+    #aeb7c2 297mm
+  );
+  background-size: 100% 297mm;
 }
 .print-preview-sheet.print-landscape {
   width: min(297mm, 100%);
   min-height: 210mm;
+}
+@media (min-width: 1600px) {
+  .print-preview-sheet {
+    zoom: 1.7;
+  }
 }
 .print-company {
   display: grid;
@@ -329,9 +596,30 @@
 }
 .print-report .print-table thead th {
   border-top: 0 !important;
+  text-align: center;
+}
+.print-report .print-table tbody tr:first-child td {
+  border-top: 0 !important;
 }
 .print-report .print-table {
   border-top: 0 !important;
+}
+.print-report-compact .print-table {
+  table-layout: auto;
+}
+.print-preview-sheet.print-report-compact .print-table th,
+.print-preview-sheet.print-report-compact .print-table td {
+  padding: 1.2mm 1.3mm;
+  font-size: 8pt;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+.print-preview-sheet.print-report-compact .print-table .print-item-total td {
+  padding-bottom: 4mm;
+}
+.print-report .print-table .print-attribute-empty {
+  border: 0 !important;
+  background: #fff !important;
 }
 .print-table thead {
   display: table-header-group;
@@ -353,10 +641,44 @@
 .print-table tr {
   break-inside: avoid;
 }
+.print-table .print-ledger-total td {
+  border: 0;
+  background: transparent;
+  font-weight: 400;
+}
+.print-table .print-ledger-total td.print-number {
+  font-weight: 700;
+}
+.print-table .print-item-total td {
+  border: 0;
+  background: transparent;
+  padding-bottom: 5mm;
+}
+.print-table .print-item-total .print-item-total-label {
+  text-align: right;
+}
+.print-table .print-item-total td.print-number {
+  font-weight: 700;
+}
 .print-total {
   margin-top: 12px;
   text-align: right;
   font-size: 12pt;
+}
+.print-total-details {
+  display: grid;
+  justify-items: end;
+  gap: 2px;
+  margin: 10px 0 0;
+  font-size: 9pt;
+}
+.print-total-details > div {
+  display: flex;
+  gap: 16px;
+}
+.print-total-details dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
 }
 .print-footer {
   margin-top: 10px;
@@ -428,6 +750,9 @@
   color: #444;
   font-size: 7pt;
 }
+.print-report-title p.print-report-date {
+  margin: 0 0 1px;
+}
 .print-report-filter-section {
   min-width: 0;
   margin: 0;
@@ -455,7 +780,7 @@
   text-align: right;
 }
 .print-report-filters dt {
-  color: #555;
+  color: #005a9e;
   font-size: 6pt;
   font-weight: 700;
   line-height: 1.2;
@@ -474,8 +799,10 @@
 }
 .print-report-summary {
   margin-top: 5mm;
-  border-top: 1px solid #777;
-  padding-top: 3mm;
+  border-top: 3px double #333;
+  border-bottom: 3px double #333;
+  background: #f5f5f5;
+  padding: 3mm 2mm;
 }
 .print-report-summary h3 {
   margin: 0 0 2mm;
@@ -500,6 +827,72 @@
   font-size: 9pt;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
+}
+.print-preview-sheet {
+  font: 11pt/1.4 Arial, sans-serif;
+}
+.print-preview-sheet .print-company h1 {
+  font-size: 10pt;
+}
+.print-preview-sheet .print-company-details {
+  font-size: 7.5pt;
+}
+.print-preview-sheet .print-report-title h2 {
+  font-size: 12pt;
+}
+.print-preview-sheet .print-report-title p {
+  font-size: 8pt;
+}
+.print-preview-sheet .print-report-filter-section {
+  width: fit-content;
+  max-width: 100%;
+  justify-self: end;
+  text-align: right;
+}
+.print-preview-sheet .print-report-filter-section h3 {
+  margin-bottom: 1.5mm;
+  color: #005a9e;
+  font-size: 9pt;
+  text-align: right;
+}
+.print-preview-sheet .print-report-filters div {
+  justify-content: flex-end;
+  gap: 2mm;
+  padding: 1mm 0;
+  text-align: right;
+}
+.print-preview-sheet .print-report-filters dt {
+  color: #005a9e;
+  font-size: 8.5pt;
+  text-align: right;
+}
+.print-preview-sheet .print-report-filters dd {
+  color: #111;
+  font-size: 9pt;
+  font-weight: 600;
+  line-height: 1.35;
+  text-align: right;
+}
+.print-preview-sheet .print-report-no-filters {
+  margin: 0;
+  color: #444;
+  font-size: 9pt;
+  text-align: right;
+}
+.print-preview-sheet .print-table th,
+.print-preview-sheet .print-table td {
+  padding: 2mm 2.2mm;
+  font-size: 10pt;
+  line-height: 1.4;
+}
+.print-preview-sheet .print-report-summary h3 {
+  font-size: 10pt;
+}
+.print-preview-sheet .print-report-summary dt {
+  font-size: 9pt;
+}
+.print-preview-sheet .print-report-summary dd {
+  font-size: 11pt;
 }
 .print-challan {
   font-size: 10pt;
@@ -527,6 +920,29 @@
   flex-direction: column;
   gap: 1px;
   font-size: 8.5pt;
+}
+.print-challan.print-report .print-company {
+  grid-template-columns: minmax(0, 1fr) minmax(35mm, auto) minmax(0, 1fr);
+  align-items: start;
+  gap: 3mm;
+  border-bottom: 1px solid #222;
+  padding-bottom: 2mm;
+}
+.print-challan.print-report .print-brand {
+  align-items: flex-start;
+  gap: 2mm;
+}
+.print-challan.print-report .print-logo {
+  max-width: 16mm;
+  max-height: 15mm;
+}
+.print-challan.print-report .print-company h1 {
+  margin: 0 0 1mm;
+  font-size: 9pt;
+}
+.print-challan.print-report .print-company-details {
+  display: grid;
+  font-size: 7pt;
 }
 .print-challan-title {
   min-width: 0;
@@ -704,5 +1120,130 @@
   }
   body.printing-document .print-footer {
     break-inside: avoid;
+  }
+}
+
+/* Windows 10 UWP content transition animation (exponential ease-out). */
+@keyframes uwp-content-enter {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.uwp-content-enter {
+  animation: uwp-content-enter 200ms cubic-bezier(0.1, 0.9, 0.2, 1) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .uwp-content-enter {
+    animation: none;
+  }
+}
+
+/* Win10 keyboard focus is a strong 2px rectangle, not a 1px hairline. */
+:where(
+  a,
+  button,
+  [role="button"],
+  [role="tab"],
+  [role="menuitem"],
+  [role="option"],
+  input,
+  select,
+  textarea,
+  summary
+):focus-visible {
+  outline: 2px solid var(--ring) !important;
+  outline-offset: 1px;
+}
+
+/* Composite inputs (e.g. CommandInput / InputGroup with an inner left icon)
+   show the focus border on the outer group container, not the inner input. */
+[data-slot="input-group"] :where(input, textarea):focus-visible {
+  outline: none !important;
+}
+
+[data-slot="input-group"]:has(:where([data-slot="input-group-control"], [data-slot="command-input"]):focus-visible) {
+  border-color: var(--ring);
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+/* RTL readiness: mirror directional glyphs, nav rail, and pane borders. */
+[dir="rtl"] .rtl-mirror {
+  transform: scaleX(-1);
+}
+[dir="rtl"] .app-sidebar [data-slot="button"][aria-current="page"],
+[dir="rtl"] .app-sidebar [data-slot="button"][aria-current="page"]:hover {
+  box-shadow: inset -3px 0 0 var(--primary);
+}
+[dir="rtl"] .app-sidebar.border-r {
+  border-right-width: 0;
+  border-left-width: 1px;
+  border-left-color: var(--sidebar-border);
+}
+
+/* Windows 10 ProgressRing. */
+@keyframes uwp-progress-ring-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.uwp-progress-ring {
+  display: inline-block;
+  box-sizing: border-box;
+  width: 1.5rem;
+  height: 1.5rem;
+  border: 2.5px solid color-mix(in srgb, var(--primary) 22%, transparent);
+  border-top-color: var(--primary);
+  border-radius: 50%;
+  animation: uwp-progress-ring-spin 1.6s linear infinite;
+}
+.uwp-progress-ring[data-size="lg"] {
+  width: 3rem;
+  height: 3rem;
+  border-width: 3.5px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .uwp-progress-ring {
+    animation-duration: 4s;
+  }
+}
+
+@keyframes uwp-progress-bar-slide {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(360%);
+  }
+}
+.uwp-progress-bar-indeterminate > span {
+  animation: uwp-progress-bar-slide 1.8s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .uwp-progress-bar-indeterminate > span {
+    animation-duration: 4s;
+  }
+}
+
+/* Windows high contrast / forced colors: defer to the system palette. */
+@media (forced-colors: active) {
+  :root {
+    --border: CanvasText;
+    --input: CanvasText;
+    --ring: Highlight;
+  }
+  .app-sidebar [data-slot="button"][aria-current="page"] {
+    box-shadow: none;
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  .uwp-progress-ring {
+    border-color: CanvasText;
+    border-top-color: Highlight;
   }
 }

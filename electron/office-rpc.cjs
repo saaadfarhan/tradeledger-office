@@ -7,9 +7,9 @@ const SESSION_LIFETIME_MS = 8 * 60 * 60 * 1000
 const CHANGE_CHANNELS = new Set([
   'company:save', 'accounts:save', 'accounts:remove', 'items:save', 'items:remove',
   'items:attribute:add', 'items:brand:usage', 'items:brand:delete', 'items:category:save', 'items:category:rename', 'items:category:delete',
-  'banks:save', 'banks:remove', 'challans:post', 'challans:update', 'challans:remove',
+  'challans:post', 'challans:update', 'challans:remove',
   'cheques:save', 'cheques:remove', 'vouchers:save', 'vouchers:remove',
-  'stock:opening:add', 'stock:transfer',
+  'stock:opening:add', 'stock:transfer', 'stock:transfer:update', 'stock:transfer:remove',
   'locations:save', 'locations:remove', 'users:save', 'users:remove', 'devices:create', 'devices:revoke', 'security:configure-admin-tools-password',
 ])
 

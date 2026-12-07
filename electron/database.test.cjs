@@ -23,12 +23,12 @@ test('legacy four-digit account codes keep their parent hierarchy', (t) => {
   const store = openOfficeDatabase(path.join(directory, 'office.sqlite'))
   t.after(() => { store.close(); fs.rmSync(directory, { recursive: true, force: true }) })
 
-  store.saveAccount({ code: '1000', description: 'Assets', accountType: 'ASSET' })
-  store.saveAccount({ code: '1100', description: 'Cash', parentCode: '1000', accountType: 'ASSET' })
-  store.saveAccount({ code: '1200', description: 'Bank', parentCode: '1000', accountType: 'ASSET' })
+  store.saveAccount({ code: '1000', description: 'Assets' })
+  store.saveAccount({ code: '1100', description: 'Cash', parentCode: '1000' })
+  store.saveAccount({ code: '1200', description: 'Bank', parentCode: '1000' })
 
-  assert.equal(store.saveAccount({ description: 'Receivable', parentCode: '1000', accountType: 'ASSET' }).code, '1300')
-  assert.equal(store.saveAccount({ description: 'Petty Cash', parentCode: '1100', accountType: 'ASSET' }).code, '1101')
+  assert.equal(store.saveAccount({ description: 'Receivable', parentCode: '1000' }).code, '1300')
+  assert.equal(store.saveAccount({ description: 'Petty Cash', parentCode: '1100' }).code, '1101')
 })
 
 test('stale account edits merge separate fields and reject overlapping changes', (t) => {
@@ -42,8 +42,8 @@ test('stale account edits merge separate fields and reject overlapping changes',
   store.saveAccount({ ...original, openingBalance: 100, __baseline: original })
   assert.deepEqual(store.listAccounts().find((account) => account.code === 'CASH'), {
     ...original, description: 'Cash account', openingBalance: 100,
-    openingBalanceSide: 'DEBIT', accountType: 'UNCLASSIFIED', phoneNo: '',
-    ntnNumber: '', mobileNo: '', gstNo: '', address: '', partyType: '', cashBank: '',
+    openingBalanceSide: 'DEBIT', phoneNo: '', ntnNumber: '', mobileNo: '',
+    gstNo: '', address: '',
   })
   assert.throws(
     () => store.saveAccount({ ...original, description: 'Petty cash', __baseline: original }),

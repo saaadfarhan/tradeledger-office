@@ -15,8 +15,8 @@ const challan = (overrides: Partial<Challan> = {}): Challan => ({
   party: "PARTY", location: "Main", total: 125, lines: [], ...overrides,
 });
 const cheque = (overrides: Partial<Cheque> = {}): Cheque => ({
-  number: "CHQ-1", bankCode: "BANK", date: "2026-11-19", party: "PARTY",
-  amount: 125, status: "CLEARED", checkNumber: "CHECK-1", direction: "PAYMENT", bankAccountCode: "BANK-LEDGER",
+  number: "CHQ-1", bankAccountCode: "BANK-LEDGER", date: "2026-11-19", party: "PARTY",
+  amount: 125, status: "CLEARED", checkNumber: "CHECK-1", direction: "PAYMENT",
   clearedDate: "2026-11-20", ...overrides,
 });
 

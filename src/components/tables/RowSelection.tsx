@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Trash2 } from "lucide-react";
+import { Mdl2Icon } from "@/components/ui/mdl2-icon";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { ConfirmActionDialog } from "@/components/feedback/ConfirmActionDialog";
@@ -56,14 +56,14 @@ export function TableSelectionToolbar({
 }) {
   if (!count) return null;
   return (
-    <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/40 px-3 py-2">
+    <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-[2px] border bg-muted/40 px-3 py-2">
       <p className="text-sm font-medium" aria-live="polite">
         {count} selected <span className="font-normal text-muted-foreground">{count === 1 && "· E to edit "}· D to delete</span>
       </p>
       <div className="flex items-center gap-2">
         <Button type="button" variant="ghost" size="sm" onClick={onClear}>Clear selection</Button>
         <Button type="button" variant="destructive" size="sm" onClick={onDelete}>
-          <Trash2 data-icon="inline-start" /> Delete selected
+          <Mdl2Icon name="delete" data-icon="inline-start" /> Delete selected
         </Button>
       </div>
     </div>

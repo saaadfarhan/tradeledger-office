@@ -3,15 +3,12 @@ export type Page =
   | "company"
   | "accounts"
   | "items"
-  | "categories"
-  | "banks"
   | "locations"
   | "opening"
   | "transfer"
   | "purchase"
   | "sale"
   | "cheques"
-  | "journal"
   | "payment"
   | "paymentView"
   | "reports"
@@ -28,15 +25,12 @@ export const pageNames: Record<Page, string> = {
   company: "Company Profile",
   accounts: "Chart of Accounts",
   items: "Items",
-  categories: "Categories",
-  banks: "Banks",
   locations: "Locations",
   opening: "Item Opening Balances",
   transfer: "Transfer",
   purchase: "Purchase Challans",
   sale: "Sale Challans",
   cheques: "Cheque Detail",
-  journal: "Journal Voucher",
   payment: "Payment / Receipt",
   paymentView: "Payment / Receipt (view only)",
   reports: "Reports",
@@ -60,15 +54,12 @@ export const permissionPages: Page[] = [
   "home",
   "accounts",
   "items",
-  "categories",
-  "banks",
   "locations",
   "opening",
   "transfer",
   "cheques",
   "purchase",
   "sale",
-  "journal",
   "payment",
   "paymentView",
   "reports",

@@ -1,3 +1,4 @@
+import { officeBridge } from "@/api/officeBridge";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -62,7 +63,7 @@ export function SignInPage({
 
   useEffect(() => {
     let active = true;
-    void window.office.auth
+    void officeBridge.auth
       .status()
       .then((status) => {
         if (!active) return;
@@ -99,17 +100,28 @@ export function SignInPage({
         : username.trim();
       onSuccess(
         setup
-          ? await window.office.auth.setup({
+          ? await officeBridge.auth.setup({
               username: accountUsername,
               password,
             })
-          : await window.office.auth.login({
+          : await officeBridge.auth.login({
               username: accountUsername,
               password,
             }),
       );
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not sign in");
+      const message =
+        cause instanceof Error
+          ? cause.message
+          : typeof cause === "string"
+            ? cause
+            : cause &&
+                typeof cause === "object" &&
+                "message" in cause &&
+                typeof cause.message === "string"
+              ? cause.message
+              : "Could not sign in";
+      setError(message || "Could not sign in");
     } finally {
       setSubmitting(false);
     }
@@ -127,7 +139,7 @@ export function SignInPage({
     setError("");
     setApprovalRequestPath("");
     try {
-      const result = await window.office.auth.downloadBootstrapRequest({
+      const result = await officeBridge.auth.downloadBootstrapRequest({
         firstAdminUsername: setup ? username.trim() : null,
       });
       if (!result.canceled && result.path) setApprovalRequestPath(result.path);
@@ -169,11 +181,11 @@ export function SignInPage({
           "Enter the administrator name or choose the approval file from your company owner",
         );
       const request = { ...installation.request, firstAdminUsername };
-      await window.office.auth.authorizeBootstrap({
+      await officeBridge.auth.authorizeBootstrap({
         request,
         grant: grantText,
       });
-      const status = await window.office.auth.status();
+      const status = await officeBridge.auth.status();
       setInstallation(status.localInstallation || null);
       if (status.hasCompanyProfile) setCompany(status.companyProfile || null);
       if (setup && status.localInstallation?.authorizedFirstAdminUsername)
@@ -193,7 +205,7 @@ export function SignInPage({
   const needsLocalApproval =
     connection.mode === "local" && !installation?.authorized;
   const ownerApprovalPanel = (
-    <div className="grid min-w-0 gap-3 rounded-md border p-3 sm:p-4">
+    <div className="grid min-w-0 gap-3 rounded-[2px] border p-3 sm:p-4">
       <p className="text-sm font-medium">Company owner approval</p>
       <p className="text-sm text-muted-foreground">
         This computer needs one-time approval before anyone can sign in or
@@ -270,7 +282,7 @@ export function SignInPage({
       <div className="grid w-full max-w-5xl min-w-0 gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(20rem,0.9fr)]">
         <Card className="order-1 min-w-0 lg:col-start-2 lg:row-start-1">
           <CardHeader className="p-4 sm:p-6">
-            <div className="mb-2 grid size-11 place-items-center overflow-hidden rounded-xl border bg-white p-0.5 shadow-sm">
+            <div className="mb-2 grid size-11 place-items-center overflow-hidden rounded-[2px] border bg-white p-0.5">
               <img
                 src={appLogo}
                 alt="TradeLedger Office logo"
@@ -405,7 +417,7 @@ export function SignInPage({
                     by your administrator. Confirm both with them before
                     connecting.
                   </p>
-                  <div className="grid min-w-0 gap-2 rounded-md border p-3">
+                  <div className="grid min-w-0 gap-2 rounded-[2px] border p-3">
                     <p className="text-sm font-medium">Device access</p>
                     <p className="text-xs text-muted-foreground">
                       Your administrator provides a device file and a one-time
@@ -438,7 +450,7 @@ export function SignInPage({
                         if (!file) return;
                         setDeviceImporting(true);
                         try {
-                          await window.office.device.importCredential({
+                          await officeBridge.device.importCredential({
                             bundle: await file.text(),
                             passphrase: devicePassphrase,
                           });
@@ -490,7 +502,7 @@ export function SignInPage({
                     variant="outline"
                     onClick={async () => {
                       try {
-                        await window.office.connection.configureRemote({
+                        await officeBridge.connection.configureRemote({
                           url: serverUrl,
                           fingerprint,
                         });
@@ -512,7 +524,7 @@ export function SignInPage({
                       type="button"
                       variant="ghost"
                       onClick={async () => {
-                        await window.office.connection.useLocal();
+                        await officeBridge.connection.useLocal();
                         window.location.reload();
                       }}
                     >

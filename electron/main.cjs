@@ -450,10 +450,10 @@ function invokeOfficeOperation(channel, args, session, deviceId = 'local') {
     const unlockKey = adminToolsKey(session?.username, deviceId)
     if (channel === 'security:unlock' && (adminToolsFailures.get(unlockKey)?.blockedUntil || 0) > Date.now()) throw new Error('Too many incorrect admin-tools passwords. Wait 5 minutes and try again.')
 
-    if (['accounts:save', 'items:save', 'banks:save'].includes(channel)) {
+    if (['accounts:save', 'items:save'].includes(channel)) {
       const input = args[0] || {}
       const records = channel === 'accounts:save' ? officeStore.listAccounts()
-        : channel === 'items:save' ? officeStore.listItems() : officeStore.listBanks()
+        : officeStore.listItems()
       const key = records.some((record) => record.code === String(input.code || '').trim())
       if (key && (!input.__baseline || typeof input.__baseline !== 'object')) {
         throw new Error('This record needs a current copy before it can be updated. Refresh the list and reopen it.')
@@ -583,7 +583,7 @@ function registerIpc() {
       default: throw new Error('Unsupported application menu action')
     }
   })
-  registerHandler('ids:next', (entity) => officeStore.nextId(String(entity)), (entity) => ({ account: 'Chart of Accounts', item: 'Items', bank: 'Banks', purchaseChallan: 'Purchase Challans', saleChallan: 'Sale Challans', cheque: ['Cheque Detail', 'Journal Voucher'], transfer: 'Transfer', voucher: ['Journal Voucher', 'Payment / Receipt'] })[entity] || null)
+  registerHandler('ids:next', (entity) => officeStore.nextId(String(entity)), (entity) => ({ account: 'Chart of Accounts', item: 'Items', purchaseChallan: 'Purchase Challans', saleChallan: 'Sale Challans', cheque: ['Cheque Detail', 'Journal Voucher'], transfer: 'Transfer', voucher: ['Journal Voucher', 'Payment / Receipt'] })[entity] || null)
   registerHandler('dashboard:get', (_payload, session) => officeStore.getDashboard(session.permissions), 'Overview')
   registerHandler('company:get', () => officeStore.getCompanyProfile(), ['Company Profile', 'Purchase Challans', 'Sale Challans', 'Journal Voucher', 'Payment / Receipt', 'Payment / Receipt (view only)', 'Reports'])
   registerHandler('company:save', (value) => officeStore.saveCompanyProfile(value), 'User Rights')
@@ -597,7 +597,7 @@ function registerIpc() {
       return `data:${mime};base64,${image.toString('base64')}`
     } catch { return null }
   }, ['Company Profile', 'Purchase Challans', 'Sale Challans', 'Journal Voucher', 'Payment / Receipt', 'Payment / Receipt (view only)', 'Reports'])
-  registerHandler('accounts:list', () => officeStore.listAccounts(), ['Chart of Accounts', 'Purchase Challans', 'Sale Challans', 'Banks', 'Cheque Detail', 'Journal Voucher', 'Payment / Receipt', 'Payment / Receipt (view only)', 'Reports'])
+  registerHandler('accounts:list', () => officeStore.listAccounts(), ['Chart of Accounts', 'Purchase Challans', 'Sale Challans', 'Cheque Detail', 'Journal Voucher', 'Payment / Receipt', 'Payment / Receipt (view only)', 'Reports'])
   registerHandler('accounts:save', (value) => officeStore.saveAccount(value), 'Chart of Accounts')
   registerHandler('accounts:remove', (code) => officeStore.deleteAccount(String(code)), 'Chart of Accounts')
   registerHandler('items:list', () => officeStore.listItems(), ['Items', 'Purchase Challans', 'Sale Challans', 'Reports'])
@@ -606,14 +606,12 @@ function registerIpc() {
   registerHandler('items:category:save', (value) => officeStore.saveItemCategory(value), 'Categories')
   registerHandler('items:attribute:add', (value) => officeStore.saveItemAttribute(value), ['Items', 'Purchase Challans', 'Sale Challans'])
   registerHandler('items:brand:usage', (name) => officeStore.itemBrandUsage(String(name)), ['Items', 'Purchase Challans', 'Sale Challans'])
+  registerHandler('items:brand:rename', (oldName, newName) => officeStore.renameItemBrand(oldName, newName), ['Items', 'Purchase Challans', 'Sale Challans'])
   registerHandler('items:brand:delete', (name) => officeStore.deleteItemBrand(String(name)), ['Items', 'Purchase Challans', 'Sale Challans'])
-  registerHandler('items:category:rename', (oldName, newName) => officeStore.renameItemCategory(oldName, newName), 'Categories')
+  registerHandler('items:category:rename', (oldName, newName) => officeStore.renameItemCategory(oldName, newName), ['Categories', 'Items'])
   registerHandler('items:category:delete', (name) => officeStore.deleteItemCategory(name), 'Categories')
   registerHandler('items:save', (value) => officeStore.saveItem(value), 'Items')
   registerHandler('items:remove', (code) => officeStore.deleteItem(String(code)), 'Items')
-  registerHandler('banks:list', () => officeStore.listBanks(), ['Banks', 'Cheque Detail', 'Journal Voucher'])
-  registerHandler('banks:save', (value) => officeStore.saveBank(value), 'Banks')
-  registerHandler('banks:remove', (code) => officeStore.deleteBank(String(code)), 'Banks')
   registerHandler('challans:list', (type) => officeStore.listChallans(type ? String(type) : null), (type) => type === 'SALE' ? ['Sale Challans', 'Reports'] : type === 'PURCHASE' ? ['Purchase Challans', 'Reports'] : ['Purchase Challans', 'Sale Challans', 'Reports'])
   registerHandler('challans:post', (value) => officeStore.postChallan(value), (value) => value?.type === 'SALE' ? 'Sale Challans' : 'Purchase Challans')
   registerHandler('challans:update', (value) => officeStore.updateChallan(value), (value) => value?.type === 'SALE' ? 'Sale Challans' : 'Purchase Challans')
@@ -640,6 +638,8 @@ function registerIpc() {
   registerHandler('stock:opening:update', (value) => officeStore.updateOpeningBalance(value), ['Item Opening Balances', 'Items'])
   registerHandler('stock:opening:remove', (id) => officeStore.deleteOpeningBalance(id), 'Item Opening Balances')
   registerHandler('stock:transfer', (value) => officeStore.transferStock(value), 'Transfer')
+  registerHandler('stock:transfer:update', (value) => officeStore.updateTransfer(value), 'Transfer')
+  registerHandler('stock:transfer:remove', (transferId) => officeStore.deleteTransfer(String(transferId)), 'Transfer')
   registerHandler('users:list', () => officeStore.listUsers(), 'User Rights')
   registerHandler('users:save', (value) => officeStore.saveUser(value), 'User Rights')
   registerHandler('users:remove', (username) => officeStore.deleteUser(String(username)), 'User Rights')
