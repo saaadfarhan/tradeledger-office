@@ -30,7 +30,7 @@ export const APP_KEYBINDINGS: Array<{
   description: string;
 }> = [
   {
-    keys: "Ctrl+K",
+    keys: "Win+K / Ctrl+K",
     action: "search",
     description: "Open navigation commands",
   },

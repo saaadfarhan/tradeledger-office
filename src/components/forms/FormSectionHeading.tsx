@@ -9,7 +9,7 @@ export function FormSectionHeading({
 }) {
   return (
     <div className={`border-b pb-2 ${className}`}>
-      <h3 className="text-sm font-semibold text-foreground">{title}</h3>
+      <h3 className="text-base font-semibold uppercase tracking-wide text-foreground">{title}</h3>
       {description && (
         <p className="mt-1 text-xs text-muted-foreground">{description}</p>
       )}

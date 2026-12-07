@@ -1,8 +1,8 @@
-import { Fragment, useEffect, useState } from "react";
+import { officeBridge } from "@/api/officeBridge";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ChevronDown,
-  ChevronRight,
   CornerDownRight,
+  Minus,
   Pencil,
   Plus,
   Search,
@@ -24,6 +24,7 @@ import {
   FieldLabel,
 } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Table,
   TableBody,
@@ -40,12 +41,16 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import type { Account, Bank, Item } from "@/types";
+import type { Account, Item } from "@/types";
 import { ConfirmActionDialog } from "@/components/feedback/ConfirmActionDialog";
+import { TableSelectionToolbar } from "@/components/tables/RowSelection";
 import { FormSectionHeading } from "@/components/forms/FormSectionHeading";
-import { formatMoney as money } from "@/lib/formatters";
-import { PersistentSelectField } from "@/components/forms/Fields";
-import { FormSelect } from "@/components/forms/Fields";
+import { formatMoney as money, formatQuantity } from "@/lib/formatters";
+import {
+  FormSelect,
+  PakistaniNumberInput,
+  PersistentSelectField,
+} from "@/components/forms/Fields";
 import { PageHeader } from "@/components/layout/PageHeader";
 
 export function MasterPage({
@@ -86,6 +91,58 @@ export function MasterPage({
 }
 
 type AccountTreeRow = { account: Account; depth: number; hasChildren: boolean };
+type ItemHierarchyCategory = { key: string; name: string; items: Item[] };
+type ItemHierarchyBrand = {
+  key: string;
+  name: string;
+  categories: ItemHierarchyCategory[];
+};
+
+function buildItemHierarchy(items: Item[]): ItemHierarchyBrand[] {
+  const brands = new Map<string, { name: string; categories: Map<string, ItemHierarchyCategory> }>();
+  for (const item of items) {
+    const itemBrands = [...new Set((item.brands ?? []).map((name) => name.trim()).filter(Boolean))];
+    const itemCategories = [...new Set((item.categories ?? []).map((name) => name.trim()).filter(Boolean))];
+    const brandNames = itemBrands.length ? itemBrands : [""];
+    const categoryNames = itemCategories.length ? itemCategories : [""];
+    for (const brandName of brandNames) {
+      const brandKey = brandName.toLocaleLowerCase();
+      let brand = brands.get(brandKey);
+      if (!brand) {
+        brand = { name: brandName || "No brand", categories: new Map() };
+        brands.set(brandKey, brand);
+      }
+      for (const categoryName of categoryNames) {
+        const categoryKey = categoryName.toLocaleLowerCase();
+        let category = brand.categories.get(categoryKey);
+        if (!category) {
+          category = {
+            key: `category:${encodeURIComponent(brandKey || "∅")}:${encodeURIComponent(categoryKey || "∅")}`,
+            name: categoryName || "No category",
+            items: [],
+          };
+          brand.categories.set(categoryKey, category);
+        }
+        if (!category.items.some((candidate) => candidate.code === item.code))
+          category.items.push(item);
+      }
+    }
+  }
+  return [...brands.entries()]
+    .map(([brandKey, brand]) => ({
+      key: `brand:${encodeURIComponent(brandKey || "∅")}`,
+      name: brand.name,
+      categories: [...brand.categories.values()]
+        .map((category) => ({
+          ...category,
+          items: [...category.items].sort((a, b) =>
+            a.description.localeCompare(b.description) || a.code.localeCompare(b.code),
+          ),
+        }))
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
 
 function buildAccountTree(
   accounts: Account[],
@@ -102,18 +159,11 @@ function buildAccountTree(
   );
   const included = new Set(matches);
   const orderedAccounts = [...accounts];
-  const rootAccounts = orderedAccounts
-    .filter(
-      (account) =>
-        !account.parentCode ||
-        !accounts.some((candidate) => candidate.code === account.parentCode),
-    )
-    .sort((a, b) =>
-      a.code.localeCompare(b.code, undefined, {
-        numeric: true,
-        sensitivity: "base",
-      }),
-    );
+  const rootAccounts = orderedAccounts.filter(
+    (account) =>
+      !account.parentCode ||
+      !accounts.some((candidate) => candidate.code === account.parentCode),
+  );
   for (const account of orderedAccounts) {
     if (!matches.has(account.code)) continue;
     let parentCode = account.parentCode;
@@ -165,11 +215,32 @@ export function AccountsTable({
   onSave: (value: Account & { __baseline?: Partial<Account> }) => Promise<void>;
   onDelete: (code: string) => Promise<void>;
 }) {
-  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+  const chartAccounts = useMemo(() => accounts.filter((account) => !account.systemManaged), [accounts]);
+  const getCollapsedAccountCodes = () =>
+    new Set(
+      chartAccounts
+        .filter((account) =>
+          chartAccounts.some((candidate) => candidate.parentCode === account.code),
+        )
+        .map((account) => account.code),
+    );
+  const [collapsed, setCollapsed] = useState<Set<string>>(
+    getCollapsedAccountCodes,
+  );
+  const previousQuery = useRef(query);
+  const hasInitializedAccounts = useRef(chartAccounts.length > 0);
   useEffect(() => {
-    setCollapsed(new Set());
-  }, [query]);
-  const treeRows = buildAccountTree(accounts, query);
+    if (previousQuery.current !== query) {
+      previousQuery.current = query;
+      setCollapsed(new Set());
+      return;
+    }
+    if (!hasInitializedAccounts.current && chartAccounts.length > 0) {
+      hasInitializedAccounts.current = true;
+      setCollapsed(getCollapsedAccountCodes());
+    }
+  }, [chartAccounts, query]);
+  const treeRows = buildAccountTree(chartAccounts, query);
   const shownRows: AccountTreeRow[] = [];
   const hiddenByCollapsedParent = new Set<string>();
   for (const row of treeRows) {
@@ -185,10 +256,11 @@ export function AccountsTable({
   const rows = shownRows.map(({ account }) => [
     account.code,
     account.description,
-    accounts.find((parent) => parent.code === account.parentCode)
+    chartAccounts.find((parent) => parent.code === account.parentCode)
       ?.description ?? "—",
-    account.accountType,
-    `${money(account.openingBalance)} ${account.openingBalanceSide === "CREDIT" ? "Cr" : "Dr"}`,
+    account.closingBalance == null || Math.abs(account.closingBalance) < 0.005
+      ? "—"
+      : `${money(Math.abs(account.closingBalance))} ${account.closingBalance < 0 ? "Cr" : "Dr"}`,
   ]);
   const records = shownRows.map(({ account }) => ({
     code: account.code,
@@ -196,28 +268,52 @@ export function AccountsTable({
     parentCode: account.parentCode ?? "",
     openingBalance: String(account.openingBalance),
     openingBalanceSide: account.openingBalanceSide,
-    accountType: account.accountType,
     phoneNo: account.phoneNo ?? "",
     ntnNumber: account.ntnNumber ?? "",
     mobileNo: account.mobileNo ?? "",
     gstNo: account.gstNo ?? "",
     address: account.address ?? "",
-    partyType: account.partyType ?? "",
-    cashBank: account.cashBank ?? "",
   }));
   return (
     <MasterTable
       idKind="account"
       title="Accounts"
       createLabel="Add account"
-      columns={[
-        "Code",
-        "Description",
-        "Parent account",
-        "Statement type",
-        "Opening balance",
-        "",
-      ]}
+      treeActions={
+        <>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setCollapsed(new Set())}
+          >
+            <Plus data-icon="inline-start" />
+            Expand all
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() =>
+              setCollapsed(
+                new Set(
+                  chartAccounts
+                    .filter((account) =>
+                      chartAccounts.some(
+                        (candidate) => candidate.parentCode === account.code,
+                      ),
+                    )
+                    .map((account) => account.code),
+                ),
+              )
+            }
+          >
+            <Minus data-icon="inline-start" />
+            Collapse all
+          </Button>
+        </>
+      }
+      columns={["Code", "Description", "Parent account", "Closing balance", ""]}
       rows={rows}
       records={records}
       accountCodeRecords={accounts.map((account) => ({
@@ -245,34 +341,12 @@ export function AccountsTable({
           section: "Account details",
           auto: true,
         },
-        { key: "description", label: "Description", required: true },
+        { key: "description", label: "Name", required: true },
         { key: "phoneNo", label: "Phone no" },
         { key: "ntnNumber", label: "NTN Number" },
         { key: "mobileNo", label: "Mobile No" },
         { key: "gstNo", label: "G.S.T. no" },
         { key: "address", label: "Address" },
-        {
-          key: "partyType",
-          label: "Account Type",
-          type: "select",
-          defaultValue: "",
-          options: [
-            { value: "", label: "Select account type" },
-            { value: "SUPPLIER", label: "Supplier" },
-            { value: "BANK ACCOUNT", label: "Bank Account" },
-          ],
-        },
-        {
-          key: "cashBank",
-          label: "Cash / Bank",
-          type: "select",
-          defaultValue: "",
-          options: [
-            { value: "", label: "Select" },
-            { value: "CASH", label: "Cash" },
-            { value: "BANK", label: "Bank" },
-          ],
-        },
         {
           key: "parentCode",
           label: "Parent account",
@@ -281,25 +355,10 @@ export function AccountsTable({
             "No parent accounts yet. Leave this blank to create a top-level account.",
           options: [
             { value: "", label: "Top-level account" },
-            ...accounts.map((account) => ({
+            ...chartAccounts.map((account) => ({
               value: account.code,
               label: `${account.description} — ${account.code}`,
             })),
-          ],
-        },
-        {
-          key: "accountType",
-          label: "Statement type",
-          section: "Statement classification",
-          type: "select",
-          defaultValue: "UNCLASSIFIED",
-          options: [
-            { value: "UNCLASSIFIED", label: "Unclassified" },
-            { value: "ASSET", label: "Asset" },
-            { value: "LIABILITY", label: "Liability" },
-            { value: "EQUITY", label: "Equity" },
-            { value: "INCOME", label: "Income" },
-            { value: "EXPENSE", label: "Expense" },
           ],
         },
         {
@@ -307,11 +366,13 @@ export function AccountsTable({
           label: "Opening balance",
           section: "Opening balance",
           type: "number",
+          numberFormat: "pakistani",
         },
         {
           key: "openingBalanceSide",
           label: "Balance side",
           type: "select",
+          saveOnLast: true,
           defaultValue: "DEBIT",
           options: [
             { value: "DEBIT", label: "Debit" },
@@ -327,30 +388,43 @@ export function AccountsTable({
           openingBalance: Number(value.openingBalance),
           openingBalanceSide:
             value.openingBalanceSide as Account["openingBalanceSide"],
-          accountType: value.accountType as Account["accountType"],
           phoneNo: value.phoneNo || "",
           ntnNumber: value.ntnNumber || "",
           mobileNo: value.mobileNo || "",
           gstNo: value.gstNo || "",
           address: value.address || "",
-          partyType: (value.partyType || "") as Account["partyType"],
-          cashBank: (value.cashBank || "") as Account["cashBank"],
           ...(baseline ? { __baseline: baseline as Partial<Account> } : {}),
         })
       }
-      onDelete={(index) => onDelete(shownRows[index].account.code)}
+      onDelete={onDelete}
     />
   );
 }
 
 export function ItemsTable({
   rows,
+  catalogItems,
+  query,
+  itemNames,
   locations,
+  onCreateLocation,
+  onDeleteLocation,
+  onRenameLocation,
+  focusCode,
+  onFocusHandled,
   onSave,
   onDelete,
 }: {
   rows: Item[];
+  catalogItems: Item[];
+  query: string;
+  itemNames?: string[];
   locations: string[];
+  onCreateLocation?: (name: string) => Promise<void>;
+  onDeleteLocation?: (name: string) => Promise<void>;
+  onRenameLocation?: (oldName: string, newName: string) => Promise<void>;
+  focusCode?: string;
+  onFocusHandled?: () => void;
   onSave: (
     value: Item & {
       quantityToAdd?: number;
@@ -360,77 +434,263 @@ export function ItemsTable({
   ) => Promise<void>;
   onDelete: (code: string) => Promise<void>;
 }) {
+  const [itemAttributes, setItemAttributes] = useState({
+    brands: [] as string[],
+    categories: [] as string[],
+  });
+  useEffect(() => {
+    void officeBridge.items
+      .attributes()
+      .then(setItemAttributes)
+      .catch(() => {});
+  }, []);
+  const hierarchy = useMemo(
+    () => buildItemHierarchy(catalogItems),
+    [catalogItems],
+  );
+  const hierarchyGroupKeys = hierarchy.flatMap((brand) => [
+    brand.key,
+    ...brand.categories.map((category) => category.key),
+  ]);
+  const hierarchySignature = hierarchyGroupKeys.join("\u001f");
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const hierarchyStateRef = useRef({ query, signature: "" });
+  useEffect(() => {
+    if (
+      hierarchyStateRef.current.query === query &&
+      hierarchyStateRef.current.signature === hierarchySignature
+    ) return;
+    hierarchyStateRef.current = { query, signature: hierarchySignature };
+    setCollapsedGroups(
+      query.trim() ? new Set() : new Set(hierarchyGroupKeys),
+    );
+  }, [query, hierarchySignature]);
+  const itemRows: string[][] = [];
+  const itemRecords: Array<Record<string, string>> = [];
+  const itemBaselines: Array<Record<string, unknown>> = [];
+  const itemTreeControls: TreeRowControl[] = [];
+  const visibleItemCodes = new Set<string>();
+  const normalizedQuery = query.trim().toLocaleLowerCase();
+  const pushGroup = (
+    key: string,
+    name: string,
+    depth: number,
+    hasChildren: boolean,
+  ) => {
+    itemRows.push([key, name, "", "", "", "", ""]);
+    itemRecords.push({ code: key, description: name });
+    itemBaselines.push({});
+    itemTreeControls.push({
+      code: key,
+      depth,
+      hasChildren,
+      collapsed: collapsedGroups.has(key),
+      kind: "group",
+      hideLeafToggle: true,
+      onToggle: () => setCollapsedGroups((current) => {
+        const next = new Set(current);
+        if (next.has(key)) next.delete(key);
+        else next.add(key);
+        return next;
+      }),
+    });
+  };
+  for (const brand of hierarchy) {
+    const brandMatches = Boolean(
+      normalizedQuery && brand.name.toLocaleLowerCase().includes(normalizedQuery),
+    );
+    const visibleCategories = brand.categories.flatMap((category) => {
+      const categoryMatches = Boolean(
+        normalizedQuery && category.name.toLocaleLowerCase().includes(normalizedQuery),
+      );
+      const matchingItems = category.items.filter((item) =>
+        `${item.code} ${item.description}`.toLocaleLowerCase().includes(normalizedQuery),
+      );
+      if (
+        normalizedQuery &&
+        !brandMatches &&
+        !categoryMatches &&
+        matchingItems.length === 0
+      ) return [];
+      const visibleItems = normalizedQuery && !brandMatches && !categoryMatches
+        ? matchingItems
+        : category.items;
+      for (const item of visibleItems) visibleItemCodes.add(item.code);
+      return [{
+        category,
+        items: visibleItems,
+      }];
+    });
+    if (normalizedQuery && !brandMatches && visibleCategories.length === 0) continue;
+    pushGroup(brand.key, `Brand: ${brand.name}`, 0, visibleCategories.length > 0);
+    if (collapsedGroups.has(brand.key)) continue;
+    for (const { category, items: visibleItems } of visibleCategories) {
+      pushGroup(category.key, `Category: ${category.name}`, 1, visibleItems.length > 0);
+      if (collapsedGroups.has(category.key)) continue;
+      for (const item of visibleItems) {
+        const selectedBrand = brand.name === "No brand" ? "" : brand.name;
+        const selectedCategory = category.name === "No category" ? "" : category.name;
+        const combinationStock = (item.stockBreakdown ?? []).filter((stock) =>
+          stock.brand === selectedBrand && stock.category === selectedCategory
+        );
+        const quantity = combinationStock.reduce((total, stock) => total + stock.quantity, 0);
+        const stockLocations = [...new Set(combinationStock.map((stock) => stock.location))].join(", ");
+        itemRows.push([
+          item.code,
+          item.description,
+          formatQuantity(quantity),
+          stockLocations || "—",
+          item.purchaseRate ? money(item.purchaseRate) : "—",
+          item.itemRate ? money(item.itemRate) : "—",
+          item.saleRate ? money(item.saleRate) : "—",
+        ]);
+        itemRecords.push({
+          code: item.code,
+          description: item.description,
+          unit: item.unit ?? "Unit",
+          brands: item.brands?.join("\u001f") ?? "",
+          categories: item.categories?.join("\u001f") ?? "",
+          stockQuantity: String(quantity),
+          saleRate: String(Number(item.saleRate ?? 0)),
+          itemRate: String(Number(item.itemRate ?? item.saleRate ?? 0)),
+          purchaseRate: String(Number(item.purchaseRate ?? 0)),
+          quantityToAdd: "",
+          location: "",
+        });
+        itemBaselines.push(item);
+        itemTreeControls.push({
+          code: item.code,
+          depth: 2,
+          hasChildren: false,
+          collapsed: false,
+          hideLeafToggle: true,
+          onToggle: () => {},
+        });
+      }
+    }
+  }
   return (
     <MasterTable
       idKind="item"
+      focusCode={focusCode}
+      onFocusHandled={onFocusHandled}
       title="Items"
       createLabel="Add item"
+      treeActions={
+        <>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setCollapsedGroups(new Set())}
+          >
+            <Plus data-icon="inline-start" />
+            Expand all
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setCollapsedGroups(new Set(hierarchyGroupKeys))}
+          >
+            <Minus data-icon="inline-start" />
+            Collapse all
+          </Button>
+        </>
+      }
       columns={[
         "Code",
         "Name",
         "Quantity",
-        "Item rate",
+        "Location",
+        "Rate list",
         "Purchase rate",
         "Sale rate",
-        "",
+        "Actions",
       ]}
-      rows={rows.map((row) => [
-        row.code,
-        row.description,
-        String(row.stockQuantity ?? 0),
-        row.itemRate ? money(row.itemRate) : "—",
-        row.purchaseRate ? money(row.purchaseRate) : "—",
-        row.saleRate ? money(row.saleRate) : "—",
-      ])}
-      records={rows.map((row) => ({
-        ...row,
-        stockQuantity: String(row.stockQuantity ?? 0),
-        saleRate: String(row.saleRate) || "—",
-        itemRate: String(row.itemRate) || "—",
-        purchaseRate: String(row.purchaseRate) || "—",
-      }))}
-      baselineRecords={rows}
+      rows={itemRows}
+      records={itemRecords}
+      baselineRecords={itemBaselines}
+      treeRows={itemTreeControls}
+      recordCount={visibleItemCodes.size}
+      treeDescription="Brand → Category → Item. The columns show details for item rows."
+      onCreateLocation={onCreateLocation}
+      onDeleteLocation={onDeleteLocation}
+      onRenameLocation={onRenameLocation}
       fields={[
         {
           key: "code",
-          label: "Item code",
+          label: "Item Code",
           section: "Item details",
           auto: true,
         },
-        { key: "description", label: "Name", required: true },
+        {
+          key: "brands",
+          label: "Brand",
+          type: "persisted-multi-select",
+          optionKind: "brand",
+          options: itemAttributes.brands,
+          searchable: true,
+        },
+        {
+          key: "categories",
+          label: "Category",
+          type: "persisted-multi-select",
+          optionKind: "category",
+          options: itemAttributes.categories,
+          searchable: true,
+        },
+        {
+          key: "description",
+          label: "Item name",
+          type: "persisted-select",
+          options: Array.from(new Set(
+            (itemNames ?? rows.map((item) => item.description))
+              .map((name) => name.trim())
+              .filter(Boolean),
+          )),
+          searchable: true,
+          required: true,
+          emptyHint: "Add the first item name to create a catalog item.",
+          addDescription: "The name is saved when you save this item.",
+        },
         {
           key: "purchaseRate",
-          label: "Purchase rate",
-          section: "Pricing",
+          label: "Rate list",
+          section: "COMPANY RATE LIST",
           type: "number",
           required: true,
+          numberFormat: "pakistani",
         },
         {
           key: "itemRate",
-          label: "Item rate",
-          section: "Rate list",
+          label: "Purchase rate",
+          section: "Purchase and sale rates",
           type: "number",
           required: false,
+          numberFormat: "pakistani",
         },
         {
           key: "saleRate",
           label: "Sale rate",
           type: "number",
           required: false,
+          numberFormat: "pakistani",
         },
         {
           key: "quantityToAdd",
-          label: "Quantity to add",
+          label: "Opening Quantity",
           section: "Inventory",
           type: "number",
-          placeholder: "0",
-          helpText:
-            "Enter starting stock or another quantity to add. Leave at 0 to keep stock unchanged.",
+          placeholder: "",
         },
         {
           key: "location",
           label: "Warehouse",
           type: "select",
+          saveOnLast: true,
           options: locations.map((place) => ({ value: place, label: place })),
           emptyHint: "Add a warehouse on the Locations page, then return here.",
         },
@@ -439,6 +699,8 @@ export function ItemsTable({
         await onSave({
           code: value.code,
           description: value.description,
+          brands: value.brands ? value.brands.split("\u001f") : [],
+          categories: value.categories ? value.categories.split("\u001f") : [],
           unit: value.unit || "Unit",
           purchaseRate: Number(value.purchaseRate),
           itemRate: Number(value.itemRate),
@@ -449,94 +711,66 @@ export function ItemsTable({
           ...(baseline ? { __baseline: baseline as Partial<Item> } : {}),
         });
       }}
-      onDelete={(index) => onDelete(rows[index].code)}
-    />
-  );
-}
-
-export function BanksTable({
-  rows,
-  accounts,
-  onSave,
-  onDelete,
-}: {
-  rows: Bank[];
-  accounts: Account[];
-  onSave: (value: Bank & { __baseline?: Partial<Bank> }) => Promise<void>;
-  onDelete: (code: string) => Promise<void>;
-}) {
-  return (
-    <MasterTable
-      idKind="bank"
-      title="Banks"
-      createLabel="Add bank"
-      columns={[
-        "Code",
-        "Bank name",
-        "Account number",
-        "Opening balance",
-        "Ledger account",
-        "",
-      ]}
-      rows={rows.map((row) => [
-        row.code,
-        row.name,
-        row.accountNumber || "—",
-        money(row.openingBalance),
-        accounts.find((account) => account.code === row.ledgerAccountCode)
-          ?.description ?? "Not linked",
-      ])}
-      records={rows.map((row) => ({
-        ...row,
-        openingBalance: String(row.openingBalance),
-      }))}
-      baselineRecords={rows}
-      fields={[
-        {
-          key: "code",
-          label: "Bank code",
-          section: "Bank details",
-          auto: true,
-        },
-        { key: "name", label: "Bank name", required: true },
-        { key: "accountNumber", label: "Account number" },
-        {
-          key: "ledgerAccountCode",
-          label: "Chart of Accounts ledger account",
-          section: "Accounting link",
-          type: "select",
-          emptyHint:
-            "Create the bank ledger account in Chart of Accounts, then return here.",
-          options: [
-            { value: "", label: "Not linked" },
-            ...accounts.map((account) => ({
-              value: account.code,
-              label: `${account.description} — ${account.code}`,
-            })),
-          ],
-        },
-        {
-          key: "openingBalance",
-          label: "Opening balance",
-          section: "Opening balance",
-          type: "number",
-        },
-        { key: "address", label: "Address", section: "Contact details" },
-        { key: "phone", label: "Phone" },
-      ]}
-      onSave={async (value, baseline) =>
-        onSave({
-          code: value.code,
-          name: value.name,
-          accountNumber: value.accountNumber,
-          openingBalance: Number(value.openingBalance),
-          address: value.address,
-          phone: value.phone,
-          ledgerAccountCode: value.ledgerAccountCode || "",
-          ...(baseline ? { __baseline: baseline as Partial<Bank> } : {}),
-        })
-      }
-      onDelete={(index) => onDelete(rows[index].code)}
+      onCreateOption={async (kind, value) => {
+        setItemAttributes(
+          await officeBridge.items.addAttribute({ kind, value }),
+        );
+      }}
+      onDeleteOption={async (brand) => {
+        const usage = await officeBridge.items.brandUsage(brand);
+        const approved = window.confirm(
+          `Remove “${brand}” from the saved brand list? It appears on ${usage.items} item${usage.items === 1 ? "" : "s"} and ${usage.challanLines} challan line${usage.challanLines === 1 ? "" : "s"}. Those saved values will remain unchanged.`,
+        );
+        if (!approved) return;
+        const result = await officeBridge.items.deleteBrand(brand);
+        setItemAttributes(result.attributes);
+        toast.success(
+          `Brand removed from the list. Existing records remain unchanged (${result.usage.items} items, ${result.usage.challanLines} challan lines).`,
+        );
+      }}
+      onRenameBrand={async (oldName, newName) => {
+        const attributes = await officeBridge.items.renameBrand(oldName, newName);
+        setItemAttributes(attributes);
+      }}
+      onDeleteCategory={async (category) => {
+        if (!window.confirm(`Delete “${category}” from the saved category list? Categories assigned to items cannot be deleted.`)) return;
+        const attributes = await officeBridge.items.deleteCategory(category);
+        setItemAttributes(attributes);
+        toast.success(`Category “${category}” deleted`);
+      }}
+      onRenameCategory={async (oldName, newName) => {
+        const attributes = await officeBridge.items.renameCategory(oldName, newName);
+        setItemAttributes(attributes);
+      }}
+      onRenameItemName={async (oldName, newName) => {
+        const matchingItems = catalogItems.filter(
+          (item) => item.description.trim().toLocaleLowerCase() === oldName.trim().toLocaleLowerCase(),
+        );
+        if (!matchingItems.length) throw new Error("Item name does not exist");
+        if (!window.confirm(`Rename “${oldName}” to “${newName}” on ${matchingItems.length} catalog item${matchingItems.length === 1 ? "" : "s"}?`)) return false;
+        for (const item of matchingItems) {
+          await onSave({
+            ...item,
+            description: newName,
+            itemRate: item.itemRate ?? item.saleRate ?? 0,
+            saleRate: item.saleRate ?? 0,
+            __baseline: item,
+          });
+        }
+      }}
+      onDeleteItemName={async (name) => {
+        const matchingItems = catalogItems.filter(
+          (item) => item.description.trim().toLocaleLowerCase() === name.trim().toLocaleLowerCase(),
+        );
+        if (!matchingItems.length) throw new Error("Item name does not exist");
+        const confirmed = window.confirm(
+          `Delete “${name}” from saved item names? This deletes ${matchingItems.length} catalog item${matchingItems.length === 1 ? "" : "s"}. Items with stock or transaction history cannot be deleted.`,
+        );
+        if (!confirmed) return;
+        for (const item of matchingItems) await onDelete(item.code);
+        toast.success(`Item name “${name}” deleted`);
+      }}
+      onDelete={onDelete}
     />
   );
 }
@@ -545,12 +779,21 @@ type EditorField = {
   key: string;
   label: string;
   section?: string;
-  type?: "text" | "number" | "select" | "location" | "persisted-select";
+  type?:
+    | "text"
+    | "number"
+    | "select"
+    | "location"
+    | "persisted-select"
+    | "persisted-multi-select";
+  numberFormat?: "pakistani";
   optionKind?: "brand" | "category";
   searchable?: boolean;
+  saveOnLast?: boolean;
   auto?: boolean;
   required?: boolean;
   emptyHint?: string;
+  addDescription?: string;
   helpText?: string;
   placeholder?: string;
   defaultValue?: string;
@@ -564,6 +807,8 @@ type TreeRowControl = {
   hasChildren: boolean;
   collapsed: boolean;
   onToggle: () => void;
+  kind?: "group";
+  hideLeafToggle?: boolean;
 };
 
 function nextAccountCode(
@@ -638,10 +883,24 @@ export function MasterTable({
   onSave,
   onDelete,
   onCreateOption,
+  onCreateLocation,
+  onDeleteLocation,
+  onRenameLocation,
+  onDeleteOption,
+  onRenameBrand,
+  onDeleteCategory,
+  onRenameCategory,
+  onDeleteItemName,
+  onRenameItemName,
   treeRows,
+  recordCount,
+  treeDescription,
+  treeActions,
   rowAction,
+  focusCode,
+  onFocusHandled,
 }: {
-  idKind: "account" | "item" | "bank";
+  idKind: "account" | "item";
   title: string;
   createLabel: string;
   columns: string[];
@@ -654,10 +913,24 @@ export function MasterTable({
     value: Record<string, string>,
     baseline?: Record<string, unknown>,
   ) => Promise<void>;
-  onDelete: (index: number) => Promise<void>;
+  onDelete: (code: string) => Promise<void>;
   onCreateOption?: (kind: "brand" | "category", value: string) => Promise<void>;
+  onCreateLocation?: (name: string) => Promise<void>;
+  onDeleteLocation?: (name: string) => Promise<void>;
+  onRenameLocation?: (oldName: string, newName: string) => Promise<void>;
+  onDeleteOption?: (value: string) => Promise<void>;
+  onRenameBrand?: (oldName: string, newName: string) => Promise<void | boolean>;
+  onDeleteCategory?: (category: string) => Promise<void>;
+  onRenameCategory?: (oldName: string, newName: string) => Promise<void | boolean>;
+  onDeleteItemName?: (name: string) => Promise<void>;
+  onRenameItemName?: (oldName: string, newName: string) => Promise<void | boolean>;
   treeRows?: TreeRowControl[];
+  recordCount?: number;
+  treeDescription?: string;
+  treeActions?: React.ReactNode;
   rowAction?: { label: string; onSelect: (index: number) => void };
+  focusCode?: string;
+  onFocusHandled?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const [editIndex, setEditIndex] = useState<number | null>(null);
@@ -669,7 +942,34 @@ export function MasterTable({
   const [lastSelections, setLastSelections] = useState<Record<string, string>>(
     {},
   );
-  const [deleteCode, setDeleteCode] = useState<string | null>(null);
+  const [selectedCodes, setSelectedCodes] = useState<string[]>([]);
+  const [deleteCodes, setDeleteCodes] = useState<string[]>([]);
+  const [deleting, setDeleting] = useState(false);
+  const onFocusHandledRef = useRef(onFocusHandled);
+  useEffect(() => {
+    onFocusHandledRef.current = onFocusHandled;
+  }, [onFocusHandled]);
+  const focusRecordExists = Boolean(
+    focusCode && records.some((record) => record.code === focusCode),
+  );
+  useEffect(() => {
+    if (idKind !== "item" || !focusCode || !focusRecordExists) return;
+    const code = focusCode;
+    setSelectedCodes((current) =>
+      current.length === 1 && current[0] === code ? current : [code],
+    );
+    const frame = window.requestAnimationFrame(() => {
+      document
+        .querySelector<HTMLElement>(`[data-record-code="${CSS.escape(code)}"]`)
+        ?.scrollIntoView({
+          behavior: "smooth",
+          block: "center",
+          inline: "nearest",
+        });
+      onFocusHandledRef.current?.();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [idKind, focusCode, focusRecordExists]);
   const startCreate = async () => {
     try {
       setEditIndex(null);
@@ -685,7 +985,7 @@ export function MasterTable({
         initial[idField.key] =
           idKind === "account"
             ? nextAccountCode("", accountCodeRecords)
-            : await window.office.ids.next(idKind);
+            : await officeBridge.ids.next(idKind);
       }
       setValues(initial);
       setOpen(true);
@@ -711,7 +1011,7 @@ export function MasterTable({
     setOpen(true);
   };
   const recordName = title.toLowerCase().replace(/s$/, "");
-  const submit = async () => {
+  const submit = async (addAnother = false) => {
     setSaving(true);
     try {
       await onSave(values, baseline);
@@ -721,6 +1021,10 @@ export function MasterTable({
             .filter((field) =>
               ["select", "persisted-select", "location"].includes(
                 field.type ?? "",
+              ) &&
+              !(
+                idKind === "item" &&
+                ["description", "brands", "categories"].includes(field.key)
               ),
             )
             .map((field) => [field.key, values[field.key] ?? ""]),
@@ -730,15 +1034,81 @@ export function MasterTable({
       toast.success(
         `${recordName[0].toUpperCase()}${recordName.slice(1)} ${editIndex === null ? "added" : "updated"}`,
       );
-      setOpen(false);
+      if (addAnother && editIndex === null) {
+        const repeated = Object.fromEntries(
+          fields.map((field) => [field.key, field.defaultValue ?? ""]),
+        );
+        const idField = fields.find((field) => field.auto);
+        if (idField) {
+          repeated[idField.key] =
+            idKind === "account"
+              ? nextAccountCode(repeated.parentCode ?? "", [
+                  ...accountCodeRecords,
+                  {
+                    code: values[idField.key],
+                    parentCode: values.parentCode ?? "",
+                  },
+                ])
+              : await officeBridge.ids.next(idKind);
+        }
+        setValues(repeated);
+        const firstField = fields.find((field) => !field.auto);
+        window.requestAnimationFrame(
+          () =>
+            firstField &&
+            document.getElementById(`editor-${firstField.key}`)?.focus(),
+        );
+      } else {
+        setOpen(false);
+      }
     } catch (error) {
       toast.error(
-        error instanceof Error ? error.message : `Could not save ${recordName}`,
+        error instanceof Error
+          ? error.message
+          : typeof error === "string" && error.trim()
+            ? error
+            : `Could not save ${recordName}`,
       );
     } finally {
       setSaving(false);
     }
   };
+  useEffect(() => {
+    const handleRowShortcut = (event: KeyboardEvent) => {
+      if (
+        !selectedCodes.length ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.altKey ||
+        event.repeat
+      )
+        return;
+      const target = event.target;
+      if (
+        target instanceof HTMLElement &&
+        target.closest(
+          "input:not([type='checkbox']), textarea, select, [contenteditable='true'], [role='dialog']",
+        )
+      )
+        return;
+      const key = event.key.toLowerCase();
+      if (key === "e" && selectedCodes.length === 1) {
+        event.preventDefault();
+        startEdit(selectedCodes[0]);
+      } else if (key === "d") {
+        event.preventDefault();
+        setDeleteCodes(selectedCodes);
+      }
+    };
+    window.addEventListener("keydown", handleRowShortcut);
+    return () => window.removeEventListener("keydown", handleRowShortcut);
+  }, [selectedCodes, records, fields, idKind, accountCodeRecords]);
+  const selectableRowCodes = rows
+    .filter((row) => treeRows?.find((control) => control.code === row[0])?.kind !== "group")
+    .map((row) => row[0]);
+  const displayedRecordCount = recordCount ?? (treeRows
+    ? treeRows.filter((control) => control.kind !== "group").length
+    : rows.length);
   return (
     <>
       <Card>
@@ -746,32 +1116,64 @@ export function MasterTable({
           <div>
             <CardTitle className="text-base">{title}</CardTitle>
             <CardDescription>
-              {rows.length} record{rows.length === 1 ? "" : "s"}
+              {displayedRecordCount} record{displayedRecordCount === 1 ? "" : "s"}
+              {treeDescription && <> · {treeDescription}</>}
             </CardDescription>
           </div>
-          <Button
-            data-operator-new
-            title={`${createLabel} (Ctrl+N)`}
-            onClick={() => void startCreate()}
-          >
-            <Plus data-icon="inline-start" />
-            {createLabel}
-          </Button>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {treeActions}
+            <Button
+              data-operator-new
+              title={`${createLabel} (Ctrl+N)`}
+              onClick={() => void startCreate()}
+            >
+              <Plus data-icon="inline-start" />
+              {createLabel}
+            </Button>
+          </div>
         </CardHeader>
         <CardContent>
+          {selectedCodes.length > 0 ? (
+            <TableSelectionToolbar
+              count={selectedCodes.length}
+              onClear={() => setSelectedCodes([])}
+              onDelete={() => setDeleteCodes(selectedCodes)}
+            />
+          ) : null}
           <div className="overflow-x-auto">
             <Table
               className={treeRows ? "min-w-[56rem] table-fixed" : undefined}
               filterable={!treeRows}
               sorting={!treeRows}
+              preserveOrder={Boolean(treeRows)}
             >
               <TableHeader>
                 <TableRow>
+                  <TableHead className="w-10">
+                    <Checkbox
+                      aria-label="Select all visible rows"
+                      checked={
+                        selectableRowCodes.length > 0 &&
+                        selectableRowCodes.every((code) => selectedCodes.includes(code))
+                      }
+                      indeterminate={
+                        selectableRowCodes.some((code) => selectedCodes.includes(code)) &&
+                        !selectableRowCodes.every((code) => selectedCodes.includes(code))
+                      }
+                      onCheckedChange={(checked) =>
+                        setSelectedCodes(
+                          checked ? selectableRowCodes : [],
+                        )
+                      }
+                    />
+                  </TableHead>
                   {columns.map((column, index) => (
                     <TableHead
                       key={`${column}-${index}`}
                       className={
-                        treeRows
+                        column === "Actions"
+                          ? "w-28 text-right"
+                          : treeRows
                           ? [
                               "w-[12%]",
                               "w-[28%]",
@@ -792,12 +1194,56 @@ export function MasterTable({
                 {rows.map((row, index) => (
                   <TableRow
                     key={treeRows?.[index]?.code ?? row[0]}
-                    className={
-                      treeRows
-                        ? "transition-none has-aria-expanded:bg-transparent"
-                        : undefined
+                    data-record-code={idKind === "item" ? row[0] : undefined}
+                    data-state={
+                      selectedCodes.includes(row[0]) ? "selected" : undefined
                     }
+                    aria-selected={selectedCodes.includes(row[0])}
+                    data-tree-group={treeRows?.find((control) => control.code === row[0])?.kind === "group" || undefined}
+                    onClick={(event) => {
+                      if (treeRows?.find((control) => control.code === row[0])?.kind === "group") return;
+                      if (
+                        (event.target as HTMLElement).closest(
+                          "button, [data-slot='checkbox'], input, a, select, textarea",
+                        )
+                      )
+                        return;
+                      setSelectedCodes((current) =>
+                        current.includes(row[0])
+                          ? current.filter((code) => code !== row[0])
+                          : [...current, row[0]],
+                      );
+                    }}
+                    className={[
+                      "cursor-pointer",
+                      treeRows && idKind === "account"
+                        ? "text-base font-semibold text-foreground"
+                        : "",
+                      treeRows ? "transition-none has-aria-expanded:bg-transparent" : "",
+                      treeRows?.find((control) => control.code === row[0])?.kind === "group"
+                        ? treeRows.find((control) => control.code === row[0])?.depth === 0
+                          ? "bg-muted/50 font-semibold hover:bg-muted/50"
+                          : "bg-muted/20 font-semibold hover:bg-muted/20"
+                        : treeRows
+                          ? "font-semibold"
+                        : "",
+                    ].filter(Boolean).join(" ")}
                   >
+                    <TableCell className="w-10">
+                      {treeRows?.find((control) => control.code === row[0])?.kind === "group"
+                        ? null
+                        : <Checkbox
+                            aria-label={`Select ${row[0]}`}
+                            checked={selectedCodes.includes(row[0])}
+                            onCheckedChange={() =>
+                              setSelectedCodes((current) =>
+                                current.includes(row[0])
+                                  ? current.filter((code) => code !== row[0])
+                                  : [...current, row[0]],
+                              )
+                            }
+                          />}
+                    </TableCell>
                     {row.map((cell, cellIndex) => (
                       <TableCell
                         key={cellIndex}
@@ -805,15 +1251,15 @@ export function MasterTable({
                           cellIndex > 2 && cellIndex < row.length - 1
                             ? "tabular-nums"
                             : "",
-                          treeRows && cellIndex !== 1
-                            ? "max-w-0 truncate"
-                            : "",
+                          treeRows && cellIndex !== 1 ? "max-w-0 truncate" : "",
                         ]
                           .filter(Boolean)
                           .join(" ")}
                         title={treeRows && cellIndex !== 1 ? cell : undefined}
                       >
-                        {cellIndex === 1 && treeRows ? (
+                        {treeRows?.find((control) => control.code === row[0])?.kind === "group" && cellIndex === 0
+                          ? null
+                          : cellIndex === 1 && treeRows ? (
                           <div
                             className="flex items-center gap-1"
                             style={{
@@ -821,64 +1267,77 @@ export function MasterTable({
                             }}
                           >
                             {(() => {
-                              const control = treeRows.find((candidate) => candidate.code === row[0]);
+                              const control = treeRows.find(
+                                (candidate) => candidate.code === row[0],
+                              );
                               return control && control.depth > 0 ? (
-                              <CornerDownRight
-                                className="size-4 shrink-0 text-muted-foreground"
-                                aria-hidden="true"
-                              />
+                                <CornerDownRight
+                                  className="size-4 shrink-0 text-muted-foreground"
+                                  aria-hidden="true"
+                                />
                               ) : null;
                             })()}
                             {(() => {
-                              const control = treeRows.find((candidate) => candidate.code === row[0]);
-                              return control?.hasChildren ? (
-                              <Button
-                                variant="ghost"
-                                size="icon-sm"
-                                className="size-7 shrink-0"
-                                aria-label={`${control.collapsed ? "Expand" : "Collapse"} ${cell}`}
-                                aria-expanded={!control.collapsed}
-                                onClick={control.onToggle}
-                              >
-                                {control.collapsed ? (
-                                  <ChevronRight />
-                                ) : (
-                                  <ChevronDown />
-                                )}
-                              </Button>
-                              ) : null;
-                            })()}
-                            {(() => {
-                              const control = treeRows.find((candidate) => candidate.code === row[0]);
-                              return control && !control.hasChildren && control.depth === 0 ? (
-                                <span className="w-7 shrink-0" />
+                              const control = treeRows.find(
+                                (candidate) => candidate.code === row[0],
+                              );
+                              return control && (control.hasChildren || !control.hideLeafToggle) ? (
+                                <Button
+                                  variant="ghost"
+                                  size="icon-sm"
+                                  className="size-7 shrink-0"
+                                  aria-label={
+                                    control.hasChildren
+                                      ? `${control.collapsed ? "Expand" : "Collapse"} ${cell}`
+                                      : `No sub-accounts for ${cell}`
+                                  }
+                                  aria-expanded={
+                                    control.hasChildren
+                                      ? !control.collapsed
+                                      : undefined
+                                  }
+                                  disabled={!control.hasChildren}
+                                  onClick={
+                                    control.hasChildren
+                                      ? control.onToggle
+                                      : undefined
+                                  }
+                                >
+                                  {control.hasChildren && !control.collapsed ? (
+                                    <Minus />
+                                  ) : (
+                                    <Plus />
+                                  )}
+                                </Button>
                               ) : null;
                             })()}
                             <span className="min-w-0 truncate" title={cell}>
-                              {cell}
+                              {cell.startsWith("Brand: ") ? cell.slice(7) : cell.startsWith("Category: ") ? cell.slice(10) : cell}
                             </span>
                           </div>
-                        ) : (
+                          ) : (
                           cell
-                        )}
+                          )}
                       </TableCell>
                     ))}
                     <TableCell className="w-28 text-right">
                       <div className="inline-flex items-center justify-end gap-1">
-                        {rowAction && (
+                        {treeRows?.find((control) => control.code === row[0])?.kind !== "group" && rowAction && (
                           <Button
                             variant="outline"
                             size="sm"
                             onClick={() =>
                               rowAction.onSelect(
-                                records.findIndex((record) => record.code === row[0]),
+                                records.findIndex(
+                                  (record) => record.code === row[0],
+                                ),
                               )
                             }
                           >
                             {rowAction.label}
                           </Button>
                         )}
-                        <Button
+                        {treeRows?.find((control) => control.code === row[0])?.kind !== "group" && <Button
                           variant="ghost"
                           size="icon-sm"
                           title={`Edit ${row[0]}`}
@@ -886,16 +1345,16 @@ export function MasterTable({
                           onClick={() => startEdit(String(row[0]))}
                         >
                           <Pencil />
-                        </Button>
-                        <Button
+                        </Button>}
+                        {treeRows?.find((control) => control.code === row[0])?.kind !== "group" && <Button
                           variant="ghost"
                           size="icon-sm"
                           title={`Delete ${row[0]}`}
                           aria-label={`Delete ${row[0]}`}
-                          onClick={() => setDeleteCode(String(row[0]))}
+                          onClick={() => setDeleteCodes([String(row[0])])}
                         >
                           <Trash2 />
-                        </Button>
+                        </Button>}
                       </div>
                     </TableCell>
                   </TableRow>
@@ -903,7 +1362,7 @@ export function MasterTable({
                 {rows.length === 0 && (
                   <TableRow>
                     <TableCell
-                      colSpan={columns.length}
+                      colSpan={columns.length + 2}
                       className="h-24 text-center text-muted-foreground"
                     >
                       No records yet. Use “{createLabel}” to add the first.
@@ -928,150 +1387,287 @@ export function MasterTable({
               database.
             </DialogDescription>
           </DialogHeader>
-          <FieldGroup className="grid min-h-0 flex-1 content-start grid-cols-1 gap-x-5 gap-y-5 overflow-y-auto p-6 sm:grid-cols-2">
-            {fields.map((field) => (
-              <Fragment key={field.key}>
-                {field.section && <FormSectionHeading title={field.section} />}
-                {field.type === "persisted-select" ? (
-                  <PersistentSelectField
-                    label={field.label}
-                    id={`editor-${field.key}`}
-                    required={field.required}
-                    value={values[field.key] ?? ""}
-                    onChange={(value) =>
-                      setValues((current) => ({
-                        ...current,
-                        [field.key]: value,
-                      }))
-                    }
-                    options={(field.options as string[]) ?? []}
-                    searchable={field.searchable}
-                    onAdd={async (value) => {
-                      if (!field.optionKind || !onCreateOption) return;
-                      await onCreateOption(field.optionKind, value);
-                      toast.success(`${field.label} saved`);
-                    }}
-                  />
-                ) : (
-                  <UiField>
-                    <FieldLabel
-                      htmlFor={`editor-${field.key}`}
-                      className={field.required ? "gap-0" : undefined}
-                    >
-                      {field.label}
-                      {field.required && (
-                        <span
-                          aria-hidden="true"
-                          className="ml-px text-destructive"
-                        >
-                          *
-                        </span>
-                      )}
-                    </FieldLabel>
-                    {field.type === "select" ? (
-                      <FormSelect
-                        id={`editor-${field.key}`}
-                        value={values[field.key] ?? ""}
-                        onChange={(value) => {
-                          if (
-                            idKind === "account" &&
-                            field.key === "parentCode" &&
-                            editIndex === null
-                          ) {
-                            try {
+          <div className="min-h-0 flex-1 overflow-y-auto px-6 py-6">
+          <FieldGroup className="grid content-start grid-cols-1 gap-x-5 gap-y-5 sm:grid-cols-2">
+            {fields.map((field) => {
+              if (
+                (idKind === "account" || idKind === "item") &&
+                field.key === "code"
+              ) {
+                return (
+                  <Fragment key={field.key}>
+                    {field.section && (
+                      <FormSectionHeading title={field.section} />
+                    )}
+                    <div className="col-span-full flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
+                      <span>{idKind === "account" ? "Account code:" : "Item code:"}</span>
+                      <span className="font-medium tabular-nums text-foreground">
+                        {values.code}
+                      </span>
+                    </div>
+                  </Fragment>
+                );
+              }
+              return (
+                <Fragment key={field.key}>
+                  {field.section && (
+                    <FormSectionHeading title={field.section} />
+                  )}
+                  {field.type === "persisted-select" ||
+                  field.type === "persisted-multi-select" ? (
+                    <PersistentSelectField
+                      label={field.label}
+                      id={`editor-${field.key}`}
+                      required={
+                        field.required ??
+                        field.type !== "persisted-multi-select"
+                      }
+                      value={
+                        field.type === "persisted-multi-select"
+                          ? ""
+                          : (values[field.key] ?? "")
+                      }
+                      onChange={(value) =>
+                        setValues((current) => ({
+                          ...current,
+                          [field.key]: value,
+                        }))
+                      }
+                      options={(field.options as string[]) ?? []}
+                      searchable={field.searchable}
+                      openOnFocus={
+                        idKind === "item" &&
+                        ["description", "brands", "categories"].includes(field.key)
+                      }
+                      addDescription={field.addDescription}
+                      multiple={field.type === "persisted-multi-select"}
+                      nextFocusId={
+                        idKind === "item" && field.key === "brands"
+                          ? "editor-categories"
+                          : idKind === "item" && field.key === "categories"
+                            ? "editor-description"
+                            : undefined
+                      }
+                      values={
+                        field.type === "persisted-multi-select"
+                          ? values[field.key]
+                            ? values[field.key].split("\u001f")
+                            : []
+                          : undefined
+                      }
+                      onChangeValues={
+                        field.type === "persisted-multi-select"
+                          ? (selected) =>
                               setValues((current) => ({
                                 ...current,
-                                parentCode: value,
-                                code: nextAccountCode(
-                                  value,
-                                  accountCodeRecords,
-                                ),
-                              }));
-                            } catch (error) {
-                              toast.error(
-                                error instanceof Error
-                                  ? error.message
-                                  : "Could not generate account code",
-                              );
-                            }
-                          } else {
+                                [field.key]: selected.join("\u001f"),
+                              }))
+                          : undefined
+                      }
+                      onAdd={async (value) => {
+                        if (field.key === "description" && idKind === "item") {
+                          return;
+                        }
+                        if (!field.optionKind || !onCreateOption) return;
+                        await onCreateOption(field.optionKind, value);
+                        toast.success(`${field.label} saved`);
+                      }}
+                      onDeleteOption={
+                        field.optionKind === "brand"
+                          ? onDeleteOption
+                          : field.optionKind === "category"
+                            ? onDeleteCategory
+                            : field.key === "description"
+                              ? onDeleteItemName
+                              : undefined
+                      }
+                      onRenameOption={
+                        field.optionKind === "brand"
+                          ? onRenameBrand
+                          : field.optionKind === "category"
+                            ? onRenameCategory
+                            : field.key === "description"
+                              ? onRenameItemName
+                              : undefined
+                      }
+                    />
+                  ) : (
+                    <UiField>
+                      <FieldLabel
+                        htmlFor={`editor-${field.key}`}
+                        className={field.required ? "gap-0" : undefined}
+                      >
+                        {field.label}
+                        {field.required && (
+                          <span
+                            aria-hidden="true"
+                            className="ml-px text-destructive"
+                          >
+                            *
+                          </span>
+                        )}
+                      </FieldLabel>
+                      {field.type === "select" &&
+                      field.key === "location" &&
+                      onCreateLocation ? (
+                        <PersistentSelectField
+                          label={field.label}
+                          id={`editor-${field.key}`}
+                          showField={false}
+                          value={values[field.key] ?? ""}
+                          onChange={(value) =>
                             setValues((current) => ({
                               ...current,
                               [field.key]: value,
-                            }));
-                          }
-                        }}
-                        options={
-                          (field.options as Array<{
-                            value: string;
-                            label: string;
-                          }>) ?? []
-                        }
-                        emptyHint={field.emptyHint}
-                        placeholder={
-                          (
-                            field.options as
-                              | Array<{ value: string; label: string }>
-                              | undefined
-                          )?.find((option) => !option.value)?.label ??
-                          `Select ${field.label.toLowerCase()}`
-                        }
-                      />
-                    ) : field.type === "location" ? (
-                      <div className="grid gap-1.5">
-                        <Input
-                          id={`editor-${field.key}`}
-                          list={`editor-${field.key}-options`}
-                          value={values[field.key] ?? ""}
-                          placeholder={field.placeholder}
-                          onChange={(event) =>
-                            setValues((current) => ({
-                              ...current,
-                              [field.key]: event.target.value,
                             }))
                           }
+                          options={(
+                            (field.options as Array<{
+                              value: string;
+                              label: string;
+                            }>) ?? []
+                          )
+                            .map((option) => option.value)
+                            .filter(Boolean)}
+                          searchable
+                          showNoValueOption
+                          openOnFocus
+                          saveOnLast={field.saveOnLast}
+                          required={field.required ?? false}
+                          emptyHint="Add a location to continue."
+                          onAdd={onCreateLocation}
+                          onDeleteOption={onDeleteLocation}
+                          onRenameOption={onRenameLocation}
+                          addDescription="Save this location for future stock records and challans."
                         />
-                        <datalist id={`editor-${field.key}-options`}>
-                          {(field.locationOptions ?? []).map((place) => (
-                            <option key={place} value={place} />
-                          ))}
-                        </datalist>
-                        {field.helpText && (
-                          <FieldDescription>{field.helpText}</FieldDescription>
-                        )}
-                      </div>
-                    ) : (
-                      <div className="grid gap-1.5">
-                        <Input
+                      ) : field.type === "select" ? (
+                        <FormSelect
                           id={`editor-${field.key}`}
-                          type={field.type ?? "text"}
+                          value={values[field.key] ?? ""}
+                          onChange={(value) => {
+                            if (
+                              idKind === "account" &&
+                              field.key === "parentCode" &&
+                              editIndex === null
+                            ) {
+                              try {
+                                setValues((current) => ({
+                                  ...current,
+                                  parentCode: value,
+                                  code: nextAccountCode(
+                                    value,
+                                    accountCodeRecords,
+                                  ),
+                                }));
+                              } catch (error) {
+                                toast.error(
+                                  error instanceof Error
+                                    ? error.message
+                                    : "Could not generate account code",
+                                );
+                              }
+                            } else {
+                              setValues((current) => ({
+                                ...current,
+                                [field.key]: value,
+                              }));
+                            }
+                          }}
+                          options={
+                            (field.options as Array<{
+                              value: string;
+                              label: string;
+                            }>) ?? []
+                          }
+                          emptyHint={field.emptyHint}
+                          saveOnLast={field.saveOnLast}
+                          placeholder={
+                            (
+                              field.options as
+                                | Array<{ value: string; label: string }>
+                                | undefined
+                            )?.find((option) => !option.value)?.label ??
+                            `Select ${field.label.toLowerCase()}`
+                          }
+                        />
+                      ) : field.type === "location" ? (
+                        <div className="grid gap-1.5">
+                          <Input
+                            id={`editor-${field.key}`}
+                            list={`editor-${field.key}-options`}
+                            value={values[field.key] ?? ""}
+                            placeholder={field.placeholder}
+                            onChange={(event) =>
+                              setValues((current) => ({
+                                ...current,
+                                [field.key]: event.target.value,
+                              }))
+                            }
+                          />
+                          <datalist id={`editor-${field.key}-options`}>
+                            {(field.locationOptions ?? []).map((place) => (
+                              <option key={place} value={place} />
+                            ))}
+                          </datalist>
+                          {field.helpText && (
+                            <FieldDescription>
+                              {field.helpText}
+                            </FieldDescription>
+                          )}
+                        </div>
+                      ) : field.numberFormat === "pakistani" ? (
+                        <PakistaniNumberInput
+                          id={`editor-${field.key}`}
                           disabled={field.auto}
-                          step={field.type === "number" ? "any" : undefined}
-                          min={field.key === "quantityToAdd" ? "0" : undefined}
                           placeholder={field.placeholder}
                           value={values[field.key] ?? ""}
-                          onChange={(event) =>
+                          onChange={(value) =>
                             setValues((current) => ({
                               ...current,
-                              [field.key]: event.target.value,
+                              [field.key]: value,
                             }))
                           }
                         />
-                        {field.helpText && (
-                          <FieldDescription>{field.helpText}</FieldDescription>
-                        )}
-                      </div>
-                    )}
-                  </UiField>
-                )}
-              </Fragment>
-            ))}
+                      ) : (
+                        <div className="grid gap-1.5">
+                          <Input
+                            id={`editor-${field.key}`}
+                            type={field.type ?? "text"}
+                            disabled={field.auto}
+                            step={field.type === "number" ? "any" : undefined}
+                            min={
+                              field.key === "quantityToAdd" ? "0" : undefined
+                            }
+                            placeholder={field.placeholder}
+                            value={values[field.key] ?? ""}
+                            onChange={(event) =>
+                              setValues((current) => ({
+                                ...current,
+                                [field.key]: event.target.value,
+                              }))
+                            }
+                          />
+                          {field.helpText && (
+                            <FieldDescription>
+                              {field.helpText}
+                            </FieldDescription>
+                          )}
+                        </div>
+                      )}
+                    </UiField>
+                  )}
+                </Fragment>
+              );
+            })}
           </FieldGroup>
+          </div>
           <DialogFooter className="mt-0 border-t px-6 py-5 pb-6">
             <Button variant="outline" onClick={() => setOpen(false)}>
               Cancel
             </Button>
             <Button
+              className={editIndex === null ? "sr-only" : undefined}
+              tabIndex={editIndex === null ? -1 : undefined}
               data-operator-save
               title="Save changes (Ctrl+S)"
               onClick={() => void submit()}
@@ -1079,28 +1675,63 @@ export function MasterTable({
             >
               {saving ? "Saving…" : "Save changes"}
             </Button>
+            {editIndex === null && (
+              <Button
+                variant="secondary"
+                data-operator-save-and-add
+                onClick={() => void submit(true)}
+                disabled={saving}
+              >
+                {saving ? "Saving…" : "Save and add another"}
+              </Button>
+            )}
           </DialogFooter>
         </DialogContent>
       </Dialog>
       <ConfirmActionDialog
-        open={deleteCode !== null}
+        open={deleteCodes.length > 0}
         onOpenChange={(value) => {
-          if (!value) setDeleteCode(null);
+          if (!value) setDeleteCodes([]);
         }}
-        title={`Delete ${deleteCode ?? "record"}?`}
-        description="This action cannot be undone."
-        onConfirm={() => {
-          const targetCode = deleteCode;
-          setDeleteCode(null);
-          if (targetCode !== null) {
-            const target = records.findIndex((record) => record.code === targetCode);
-            if (target >= 0) void onDelete(target).catch((error) =>
-              toast.error(
-                error instanceof Error
-                  ? error.message
-                  : "Could not delete record",
-              ),
+        title={
+          deleteCodes.length === 1
+            ? `Delete ${deleteCodes[0]}?`
+            : `Delete ${deleteCodes.length} records?`
+        }
+        description={
+          deleteCodes.length === 1
+            ? "This action cannot be undone."
+            : `This permanently deletes the selected records: ${deleteCodes.slice(0, 5).join(", ")}${deleteCodes.length > 5 ? ` and ${deleteCodes.length - 5} more` : ""}.`
+        }
+        confirmLabel={
+          deleting
+            ? "Deleting…"
+            : `Delete ${deleteCodes.length === 1 ? "record" : `${deleteCodes.length} records`}`
+        }
+        onConfirm={async () => {
+          if (deleting) return;
+          setDeleting(true);
+          let deleted = 0;
+          try {
+            for (const code of deleteCodes) {
+              await onDelete(code);
+              deleted++;
+            }
+            setSelectedCodes((current) =>
+              current.filter((code) => !deleteCodes.includes(code)),
             );
+            setDeleteCodes([]);
+            toast.success(
+              `${deleted} ${recordName}${deleted === 1 ? "" : "s"} deleted`,
+            );
+          } catch (error) {
+            toast.error(
+              error instanceof Error
+                ? `${deleted} deleted; ${error.message}`
+                : `${deleted} deleted; could not delete remaining records`,
+            );
+          } finally {
+            setDeleting(false);
           }
         }}
       />

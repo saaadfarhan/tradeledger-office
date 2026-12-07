@@ -74,7 +74,7 @@ contextBridge.exposeInMainWorld('office', Object.freeze({
     create: (value) => invoke('devices:create', value),
     revoke: (deviceId) => invoke('devices:revoke', deviceId),
   },
-  audit: { list: () => invoke('audit:list') },
+  audit: { list: () => invoke('audit:list'), dependencies: () => invoke('audit:dependencies') },
   database: {
     backup: () => invoke('database:backup'),
     backupDirectory: () => invoke('database:backup-directory'),
@@ -82,6 +82,7 @@ contextBridge.exposeInMainWorld('office', Object.freeze({
     exportData: () => invoke('database:export'),
     verify: () => invoke('database:verify'),
     openBackups: () => invoke('database:open-backups'),
+    restore: () => invoke('database:restore'),
   },
   reports: { exportPdf: (fileName, landscape) => invoke('reports:export-pdf', { fileName, landscape }) },
   ids: { next: (entity) => invoke('ids:next', entity) },
@@ -103,15 +104,12 @@ contextBridge.exposeInMainWorld('office', Object.freeze({
     categories: () => invoke('items:categories'),
     saveCategory: (value) => invoke('items:category:save', value),
     addAttribute: (value) => invoke('items:attribute:add', value),
+    brandUsage: (name) => invoke('items:brand:usage', name),
+    deleteBrand: (name) => invoke('items:brand:delete', name),
     renameCategory: (oldName, newName) => invoke('items:category:rename', oldName, newName),
     deleteCategory: (name) => invoke('items:category:delete', name),
     save: (value) => invoke('items:save', value),
     remove: (code) => invoke('items:remove', code),
-  },
-  banks: {
-    list: () => invoke('banks:list'),
-    save: (value) => invoke('banks:save', value),
-    remove: (code) => invoke('banks:remove', code),
   },
   challans: {
     list: (type) => invoke('challans:list', type),
@@ -138,6 +136,8 @@ contextBridge.exposeInMainWorld('office', Object.freeze({
     updateOpening: (value) => invoke('stock:opening:update', value),
     removeOpening: (id) => invoke('stock:opening:remove', id),
     transfer: (value) => invoke('stock:transfer', value),
+    updateTransfer: (value) => invoke('stock:transfer:update', value),
+    removeTransfer: (transferId) => invoke('stock:transfer:remove', transferId),
   },
   locations: {
     save: (name) => invoke('locations:save', name),

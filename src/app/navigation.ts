@@ -3,8 +3,6 @@ export type Page =
   | "company"
   | "accounts"
   | "items"
-  | "categories"
-  | "banks"
   | "locations"
   | "opening"
   | "transfer"
@@ -28,8 +26,6 @@ export const pageNames: Record<Page, string> = {
   company: "Company Profile",
   accounts: "Chart of Accounts",
   items: "Items",
-  categories: "Categories",
-  banks: "Banks",
   locations: "Locations",
   opening: "Item Opening Balances",
   transfer: "Transfer",
@@ -49,12 +45,17 @@ export const pageNames: Record<Page, string> = {
   search: "Global Search",
 };
 
+// Keep the user-facing label "Home" while using the permission token accepted
+// by the dashboard API and existing administrator accounts.
+export const permissionPageNames: Record<Page, string> = {
+  ...pageNames,
+  home: "Overview",
+};
+
 export const permissionPages: Page[] = [
   "home",
   "accounts",
   "items",
-  "categories",
-  "banks",
   "locations",
   "opening",
   "transfer",

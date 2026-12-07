@@ -11,7 +11,12 @@ export default defineConfig({
   base: "./",
   resolve: { alias: { "@": path.resolve(root, "src") } },
   clearScreen: false,
-  server: { host: "127.0.0.1", port: 5173, strictPort: true },
+  server: {
+    host: "127.0.0.1",
+    port: 5173,
+    strictPort: true,
+    watch: { ignored: ["**/src-tauri/**"] },
+  },
   build: {
     rolldownOptions: {
       output: {

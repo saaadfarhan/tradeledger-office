@@ -1,3 +1,4 @@
+import { officeBridge } from "@/api/officeBridge";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -112,7 +113,7 @@ export function CompanyProfilePage({
             isAdministrator &&
               (onboarding
                 ? "lg:grid-cols-[minmax(0,1.15fr)_minmax(18rem,0.85fr)]"
-                : "lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]"),
+                : "lg:grid-cols-[minmax(0,1.2fr)_minmax(18rem,0.8fr)]"),
           )}
         >
           <Card
@@ -204,9 +205,8 @@ export function CompanyProfilePage({
                     onChange={(event) => {
                       const file = event.target.files?.[0];
                       if (!file) return;
-                      try {
-                        const logoPath =
-                          window.office.company.pathForFile(file);
+                      void (async () => { try {
+                        const logoPath = await officeBridge.company.pathForFile(file);
                         if (!logoPath)
                           throw new Error(
                             "Could not read the selected file path",
@@ -218,7 +218,7 @@ export function CompanyProfilePage({
                             ? error.message
                             : "Could not select logo",
                         );
-                      }
+                      } })();
                     }}
                   />
                   <p

@@ -4,14 +4,12 @@ export function DatePicker({
   id,
   value,
   onChange,
-  placeholder = "Choose a date",
   disabled,
   required = false,
 }: {
   id?: string;
   value: string;
   onChange: (value: string) => void;
-  placeholder?: string;
   disabled?: boolean;
   required?: boolean;
 }) {
@@ -19,11 +17,11 @@ export function DatePicker({
     <Input
       id={id}
       type="date"
+      lang="en-GB"
       value={value}
-      onChange={(event) => onChange(event.target.value)}
+      onChange={(event) => onChange(event.currentTarget.value)}
       disabled={disabled}
       required={required}
-      aria-label={placeholder}
     />
   );
 }

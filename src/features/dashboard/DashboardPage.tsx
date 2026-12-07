@@ -24,7 +24,8 @@ import {
 } from "@/components/ui/table";
 import type { Challan, CompanyProfile, Dashboard, Item } from "@/types";
 import type { Page } from "@/app/navigation";
-import { formatMoney as money } from "@/lib/formatters";
+import { formatDate, formatMoney as money } from "@/lib/formatters";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 export function DashboardPage({
   dashboard,
@@ -50,11 +51,10 @@ export function DashboardPage({
     const timer = window.setInterval(() => setNow(new Date()), 30_000);
     return () => window.clearInterval(timer);
   }, []);
-  const localDate = new Intl.DateTimeFormat(undefined, {
-    weekday: "long",
+  const localDate = new Intl.DateTimeFormat("en-GB", {
+    day: "2-digit",
+    month: "2-digit",
     year: "numeric",
-    month: "long",
-    day: "numeric",
   }).format(now);
   const localTime = new Intl.DateTimeFormat(undefined, {
     hour: "2-digit",
@@ -129,8 +129,8 @@ export function DashboardPage({
               {week.map((day) => (
                 <div key={day.iso} className="flex h-full min-w-0 flex-col items-center justify-end gap-2">
                   <div className="flex h-[calc(100%-1.5rem)] w-full items-end justify-center gap-1">
-                    {allowedPages.includes("sale") && <div aria-label={`Sales ${money(day.sales)}`} title={`Sales ${money(day.sales)}`} className="w-2/5 rounded-t-sm bg-primary" style={{ height: day.sales ? `${Math.max(4, day.sales / chartMax * 100)}%` : "0%" }} />}
-                    {allowedPages.includes("purchase") && <div aria-label={`Purchases ${money(day.purchases)}`} title={`Purchases ${money(day.purchases)}`} className="w-2/5 rounded-t-sm bg-muted-foreground/40" style={{ height: day.purchases ? `${Math.max(4, day.purchases / chartMax * 100)}%` : "0%" }} />}
+                    {allowedPages.includes("sale") && <Tooltip><TooltipTrigger render={<div aria-label={`Sales ${money(day.sales)}`} role="img" tabIndex={0} className="w-2/5 rounded-t-sm bg-primary outline-none focus-visible:ring-2 focus-visible:ring-ring" style={{ height: day.sales ? `${Math.max(4, day.sales / chartMax * 100)}%` : "0%" }} />} /><TooltipContent>Sales · {day.label}: {money(day.sales)}</TooltipContent></Tooltip>}
+                    {allowedPages.includes("purchase") && <Tooltip><TooltipTrigger render={<div aria-label={`Purchases ${money(day.purchases)}`} role="img" tabIndex={0} className="w-2/5 rounded-t-sm bg-muted-foreground/40 outline-none focus-visible:ring-2 focus-visible:ring-ring" style={{ height: day.purchases ? `${Math.max(4, day.purchases / chartMax * 100)}%` : "0%" }} />} /><TooltipContent>Purchases · {day.label}: {money(day.purchases)}</TooltipContent></Tooltip>}
                   </div>
                   <span className="text-xs text-muted-foreground">{day.label}</span>
                   <span className="sr-only">{allowedPages.includes("sale") ? `Sales ${money(day.sales)}; ` : ""}{allowedPages.includes("purchase") ? `purchases ${money(day.purchases)}` : ""}</span>
@@ -192,7 +192,7 @@ export function DashboardPage({
                           {row.type}
                         </div>
                       </TableCell>
-                      <TableCell>{row.date}</TableCell>
+                      <TableCell>{formatDate(row.date)}</TableCell>
                       <TableCell>{row.party}</TableCell>
                       <TableCell className="text-right tabular-nums">
                         {money(row.total)}
@@ -276,7 +276,6 @@ export function DashboardPage({
         [
           { page: "accounts" as const, label: "Create your account structure", count: dashboard.counts.accounts },
           { page: "items" as const, label: "Add the items you handle", count: dashboard.counts.items },
-          { page: "banks" as const, label: "Add a bank (if used)", count: dashboard.counts.banks },
         ].some((task) => task.count === 0 && allowedPages.includes(task.page)) && (
           <Card>
             <CardHeader>
@@ -287,7 +286,6 @@ export function DashboardPage({
               {[
                 { page: "accounts" as const, label: "Create your account structure", count: dashboard.counts.accounts },
                 { page: "items" as const, label: "Add the items you handle", count: dashboard.counts.items },
-                { page: "banks" as const, label: "Add a bank (if used)", count: dashboard.counts.banks },
               ].filter((task) => task.count === 0 && allowedPages.includes(task.page)).map((task) => (
                 <Button key={task.page} variant="outline" onClick={() => onNavigate(task.page)}>{task.label}</Button>
               ))}

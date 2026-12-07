@@ -23,12 +23,12 @@ test('legacy four-digit account codes keep their parent hierarchy', (t) => {
   const store = openOfficeDatabase(path.join(directory, 'office.sqlite'))
   t.after(() => { store.close(); fs.rmSync(directory, { recursive: true, force: true }) })
 
-  store.saveAccount({ code: '1000', description: 'Assets', accountType: 'ASSET' })
-  store.saveAccount({ code: '1100', description: 'Cash', parentCode: '1000', accountType: 'ASSET' })
-  store.saveAccount({ code: '1200', description: 'Bank', parentCode: '1000', accountType: 'ASSET' })
+  store.saveAccount({ code: '1000', description: 'Assets' })
+  store.saveAccount({ code: '1100', description: 'Cash', parentCode: '1000' })
+  store.saveAccount({ code: '1200', description: 'Bank', parentCode: '1000' })
 
-  assert.equal(store.saveAccount({ description: 'Receivable', parentCode: '1000', accountType: 'ASSET' }).code, '1300')
-  assert.equal(store.saveAccount({ description: 'Petty Cash', parentCode: '1100', accountType: 'ASSET' }).code, '1101')
+  assert.equal(store.saveAccount({ description: 'Receivable', parentCode: '1000' }).code, '1300')
+  assert.equal(store.saveAccount({ description: 'Petty Cash', parentCode: '1100' }).code, '1101')
 })
 
 test('stale account edits merge separate fields and reject overlapping changes', (t) => {
@@ -42,8 +42,8 @@ test('stale account edits merge separate fields and reject overlapping changes',
   store.saveAccount({ ...original, openingBalance: 100, __baseline: original })
   assert.deepEqual(store.listAccounts().find((account) => account.code === 'CASH'), {
     ...original, description: 'Cash account', openingBalance: 100,
-    openingBalanceSide: 'DEBIT', accountType: 'UNCLASSIFIED', phoneNo: '',
-    ntnNumber: '', mobileNo: '', gstNo: '', address: '', partyType: '', cashBank: '',
+    openingBalanceSide: 'DEBIT', phoneNo: '', ntnNumber: '', mobileNo: '',
+    gstNo: '', address: '',
   })
   assert.throws(
     () => store.saveAccount({ ...original, description: 'Petty cash', __baseline: original }),
@@ -275,6 +275,35 @@ test('database tools create a restorable backup, portable export, and integrity 
   restored.close()
 })
 
+test('integrity verification reports opening debit-credit difference without failing verification', (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'purchase-sale-opening-integrity-'))
+  const store = openOfficeDatabase(path.join(directory, 'office.sqlite'))
+  t.after(() => { store.close(); fs.rmSync(directory, { recursive: true, force: true }) })
+  store.saveAccount({ code: 'DEBIT', description: 'Debit opening', openingBalance: 100, openingBalanceSide: 'DEBIT' })
+  store.saveAccount({ code: 'CREDIT', description: 'Credit opening', openingBalance: 60, openingBalanceSide: 'CREDIT' })
+  const result = store.verifyDatabase()
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.openingBalanceCheck, { debits: 100, credits: 60, difference: 40 })
+})
+
+test('challan line amount mismatches are audit warnings and retain the saved amount', (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'purchase-sale-challan-amount-warning-'))
+  const store = openOfficeDatabase(path.join(directory, 'office.sqlite'))
+  t.after(() => { store.close(); fs.rmSync(directory, { recursive: true, force: true }) })
+  store.saveAccount({ code: 'PARTY', description: 'Party' })
+  store.saveItem({ code: 'ITEM', description: 'Item', unit: 'each', purchaseRate: 10, saleRate: 12 })
+  store.saveLocation('Main')
+  store.postChallan({ number: 'PUR-1', type: 'PURCHASE', date: '2026-11-20', party: 'PARTY', location: 'Main', lines: [{ itemCode: 'ITEM', quantity: 2, rate: 10, discountAmount: 2, amount: 15 }] })
+  assert.equal(store.listChallans()[0].lines[0].amount, 15)
+  const original = store.listChallans()[0]
+  store.updateChallan({ ...original, lines: [{ itemCode: 'ITEM', quantity: 2, rate: 10, discountAmount: 2, amount: 16 }], __baseline: original })
+  assert.equal(store.listChallans()[0].lines[0].amount, 16)
+  const warnings = store.auditEvents().filter((event) => event.action === 'CHALLAN_AMOUNT_WARNING')
+  assert.equal(warnings.length, 2)
+  assert.match(warnings[0].details, /PUR-1.*applied 16.*expected 18/)
+  assert.match(warnings[1].details, /PUR-1.*applied 15.*expected 18/)
+})
+
 test('opening stock and paired location transfers persist with safe validation', (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'purchase-sale-inventory-'))
   const store = openOfficeDatabase(path.join(directory, 'office.sqlite'))
@@ -288,13 +317,9 @@ test('opening stock and paired location transfers persist with safe validation',
     itemCode: 'I',
     location: 'Main',
     quantity: 8,
-    brand: 'Acme',
-    category: 'Hardware',
   }), { itemCode: 'I', location: 'Main', quantity: 8, rate: 12, amount: 96 })
-  assert.equal(store.listItems()[0].brand, 'Acme')
-  assert.equal(store.listItems()[0].category, 'Hardware')
-  assert.ok(store.listItemAttributes().brands.includes('Acme'))
-  assert.ok(store.listItemAttributes().categories.includes('Hardware'))
+  assert.equal(store.listItems()[0].brand, undefined)
+  assert.equal(store.listItems()[0].category, undefined)
   assert.equal(store.listOpeningBalances().length, 1)
   assert.equal(store.getStock('I', 'Main'), 8)
   assert.throws(() => store.addOpeningBalance({ itemCode: 'I', location: 'Main', quantity: 0 }), /greater than zero/)
@@ -325,8 +350,6 @@ test('locations can be renamed and opening balances can be edited or deleted saf
     quantity: 8,
     date: '2026-11-14',
     rate: 13,
-    brand: 'Acme',
-    category: 'Hardware',
   })
   const opening = store.listOpeningBalances()[0]
   store.updateOpeningBalance({
@@ -336,8 +359,6 @@ test('locations can be renamed and opening balances can be edited or deleted saf
     quantity: 8,
     date: '2026-11-13',
     rate: 14,
-    brand: 'Northstar',
-    category: 'Tools',
   })
   assert.deepEqual(store.listOpeningBalances()[0], {
     id: opening.id,
@@ -359,8 +380,6 @@ test('locations can be renamed and opening balances can be edited or deleted saf
     quantity: 8,
     date: '2026-11-13',
     rate: 14,
-    brand: 'Northstar',
-    category: 'Tools',
   }))
   assert.throws(() => store.updateOpeningBalance({
     id: opening.id,
@@ -369,8 +388,6 @@ test('locations can be renamed and opening balances can be edited or deleted saf
     quantity: 5,
     date: '2026-11-13',
     rate: 14,
-    brand: 'Northstar',
-    category: 'Tools',
   }), /downstream stock activity/)
   assert.throws(() => store.deleteOpeningBalance(opening.id), /downstream stock activity/)
 
@@ -384,8 +401,6 @@ test('locations can be renamed and opening balances can be edited or deleted saf
     itemCode: 'I',
     location: 'Shop',
     quantity: 1,
-    brand: 'Northstar',
-    category: 'Tools',
   })
   const removableId = store.listOpeningBalances()[0].id
   assert.deepEqual(removable, { itemCode: 'I', location: 'Shop', quantity: 1, rate: 12, amount: 12 })
@@ -452,6 +467,37 @@ test('database upgrade removes legacy stock types while preserving catalog items
   assert.equal('stockType' in store.listItems()[0], false)
 })
 
+test('opening an old-schema database twice preserves existing item brand and category values', (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'purchase-sale-item-attributes-upgrade-'))
+  const file = path.join(directory, 'office.sqlite')
+  const legacy = new Database(file)
+  legacy.exec(`CREATE TABLE items (
+    code TEXT PRIMARY KEY, description TEXT NOT NULL, unit TEXT NOT NULL,
+    sale_rate NUMERIC NOT NULL, purchase_rate NUMERIC NOT NULL,
+    brand TEXT NOT NULL DEFAULT '', category TEXT NOT NULL DEFAULT ''
+  );
+  INSERT INTO items VALUES ('ITEM-1', 'Saved item', 'box', 20, 10, 'Existing brand', 'Existing category');
+  INSERT INTO items VALUES ('ITEM-2', 'Blank metadata', 'box', 30, 15, '', '');`)
+  legacy.close()
+  const firstOpen = openOfficeDatabase(file)
+  firstOpen.close()
+  const firstCheck = new Database(file, { readonly: true })
+  const afterFirst = firstCheck.prepare('SELECT code, brand, category FROM items ORDER BY code').all()
+  firstCheck.close()
+  const secondOpen = openOfficeDatabase(file)
+  secondOpen.close()
+  const check = new Database(file, { readonly: true })
+  t.after(() => { check.close(); fs.rmSync(directory, { recursive: true, force: true }) })
+  const afterSecond = check.prepare('SELECT code, brand, category FROM items ORDER BY code').all()
+  assert.deepEqual(afterFirst, [
+    { code: 'ITEM-1', brand: 'Existing brand', category: 'Existing category' },
+    { code: 'ITEM-2', brand: '', category: '' },
+  ])
+  assert.deepEqual(afterSecond, afterFirst)
+  assert.equal(check.prepare("SELECT COUNT(*) AS count FROM item_brands WHERE name='Unbranded'").get().count, 0)
+  assert.equal(check.prepare("SELECT COUNT(*) AS count FROM item_categories WHERE name='Uncategorized'").get().count, 0)
+})
+
 test('local user setup, sign-in, page rights and audit actors persist', (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'purchase-sale-users-'))
   const store = openOfficeDatabase(path.join(directory, 'office.sqlite'))
@@ -491,4 +537,48 @@ test('local user setup, sign-in, page rights and audit actors persist', (t) => {
   store.setCurrentUser('manager')
   store.deleteUser('clerk')
   assert.equal(store.listUsers().some((user) => user.username === 'clerk'), false)
+})
+
+test('updates and deletes preserve before/after JSON snapshots for ledgers and stock', (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'purchase-sale-audit-snapshots-'))
+  const file = path.join(directory, 'office.sqlite')
+  const store = openOfficeDatabase(file)
+  const db = new Database(file)
+  t.after(() => { db.close(); store.close(); fs.rmSync(directory, { recursive: true, force: true }) })
+  store.saveAccount({ code: 'PARTY', description: 'Party' })
+  store.saveAccount({ code: 'CASH', description: 'Cash' })
+  store.saveLocation('Main')
+  store.saveBank({ code: 'BANK', name: 'Office Bank' })
+  store.saveItem({ code: 'ITEM', description: 'Item', unit: 'each', purchaseRate: 2, saleRate: 3 })
+  store.setAuditActor('operator')
+
+  store.saveAccount({ code: 'PARTY', description: 'Updated party' })
+  store.saveItem({ code: 'ITEM', description: 'Updated item', unit: 'each', purchaseRate: 2, saleRate: 3 })
+  store.addOpeningBalance({ itemCode: 'ITEM', location: 'Main', quantity: 5, rate: 2 })
+  const opening = store.listOpeningBalances()[0]
+  store.updateOpeningBalance({ id: opening.id, itemCode: 'ITEM', location: 'Main', quantity: 5, rate: 3, date: opening.date })
+  store.deleteOpeningBalance(opening.id)
+  store.saveVoucher({ number: 'VCH-1', date: '2026-11-01', type: 'VOUCHER', lines: [{ accountCode: 'PARTY', debit: 5, credit: 0 }, { accountCode: 'CASH', debit: 0, credit: 5 }] })
+  const voucher = store.listVouchers()[0]
+  store.saveVoucher({ ...voucher, narration: 'Updated', update: true })
+  store.deleteVoucher('VCH-1')
+  store.postChallan({ number: 'PUR-1', type: 'PURCHASE', date: '2026-11-01', party: 'PARTY', location: 'Main', lines: [{ itemCode: 'ITEM', quantity: 2 }] })
+  const challan = store.listChallans()[0]
+  store.updateChallan({ ...challan, description: 'Updated', __baseline: challan })
+  store.deleteChallan('PUR-1')
+  store.saveCheque({ number: 'CHQ-1', bankCode: 'BANK', date: '2026-11-01', party: 'PARTY', amount: 5, status: 'PENDING' })
+  store.saveCheque({ ...store.listCheques()[0], amount: 6 })
+  store.deleteCheque('CHQ-1')
+  store.saveItem({ code: 'UNUSED', description: 'Unused', unit: 'each', purchaseRate: 1, saleRate: 1 })
+  store.deleteItem('UNUSED')
+  store.deleteAccount('CASH')
+
+  const snapshots = store.listAuditSnapshots()
+  const hasSnapshot = (type, action) => snapshots.some((row) => row.entityType === type && row.action === action && row.before && (action === 'DELETE' ? row.after === null : row.after))
+  for (const type of ['accounts', 'items', 'vouchers', 'voucher_lines', 'challans', 'challan_lines', 'cheques', 'stock_movements']) {
+    assert.ok(hasSnapshot(type, 'UPDATE') || hasSnapshot(type, 'DELETE'), `expected a before/after snapshot for ${type}`)
+  }
+  assert.ok(snapshots.some((row) => row.entityType === 'accounts' && row.action === 'UPDATE' && row.before.description === 'Party' && row.after.description === 'Updated party'))
+  assert.ok(snapshots.some((row) => row.entityType === 'items' && row.action === 'DELETE' && row.before.code === 'UNUSED' && row.after === null))
+  assert.ok(snapshots.every((row) => row.username === 'operator'))
 })

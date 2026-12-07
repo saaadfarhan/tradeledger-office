@@ -1,0 +1,1802 @@
+use rusqlite::{Connection, OptionalExtension};
+use rusqlite::functions::FunctionFlags;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::path::Path;
+use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
+use std::net::{TcpListener, TcpStream, ToSocketAddrs};
+use std::io::{Read, Write};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+use openssl::ssl::{SslAcceptor, SslConnector, SslFiletype, SslMethod, SslVerifyMode};
+use tauri::Manager;
+use tauri::Emitter;
+use tauri::Listener;
+use tauri::webview::DownloadEvent;
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
+use rand::RngCore;
+use std::collections::HashMap;
+use std::time::{SystemTime, UNIX_EPOCH};
+use pbkdf2::pbkdf2_hmac;
+use sha2::Sha256;
+use sha2::Digest;
+use ed25519_dalek::{Signature, SigningKey, Verifier, VerifyingKey};
+use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_opener::OpenerExt;
+use tauri_plugin_autostart::ManagerExt as AutostartManagerExt;
+use chacha20poly1305::{aead::{Aead, KeyInit}, XChaCha20Poly1305, XNonce};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use openssl::{asn1::Asn1Time, hash::MessageDigest, pkey::{PKey, Private}, rsa::Rsa, x509::{extension::{BasicConstraints, ExtendedKeyUsage, KeyUsage}, X509, X509NameBuilder}};
+
+struct OfficeDb(Arc<Mutex<Connection>>);
+type ScreenshotDownloads = Arc<Mutex<HashMap<String, (PathBuf, String)>>>;
+#[derive(Default)]
+struct OfficeServerState(Mutex<Option<RunningOfficeServer>>);
+#[derive(Clone, Serialize)]
+struct OfficeServerInfo { urls: Vec<String>, fingerprint: String, port: u16 }
+struct RunningOfficeServer { info: OfficeServerInfo, stop: Arc<AtomicBool>, thread: Option<JoinHandle<()>> }
+#[derive(Deserialize)]
+struct RemoteConnectionInput { url: String, fingerprint: String }
+#[derive(Deserialize)]
+struct RemoteRpcInput { channel: String, args: Vec<serde_json::Value> }
+#[derive(Default)]
+struct RemoteAuthState { token:Mutex<Option<String>>, event_generation:std::sync::atomic::AtomicU64 }
+#[derive(Clone,Default)]
+struct OfficeRpcEventState(Arc<OfficeRpcEventBus>);
+#[derive(Default)]
+struct OfficeRpcEventBus { listeners:Mutex<HashMap<u64,std::sync::mpsc::Sender<()>>>, next_id:std::sync::atomic::AtomicU64 }
+#[derive(Default)]
+struct AuthState(Arc<Mutex<AuthData>>);
+#[derive(Default)]
+struct AuthData { session: Option<OfficeSession>, login_failures: HashMap<String, (u32, u64)>, admin_failures: HashMap<String, (u32, u64)>, admin_unlocks: HashMap<String, u64> }
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OfficeSession { username: String, permissions: Vec<String>, is_administrator: bool }
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UserPermissionPreset {
+  name: String,
+  description: String,
+  permissions: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AuditEvent {
+  event_time: String,
+  username: String,
+  action: String,
+  details: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DataDependency {
+  source_table: String,
+  source_field: String,
+  target_table: String,
+  target_field: String,
+  kind: String,
+  behavior: String,
+  count: i64,
+  resolved_count: i64,
+}
+
+#[derive(Serialize)]
+struct ItemAttributes {
+  brands: Vec<String>,
+  categories: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ItemCategory {
+  id: i64,
+  name: String,
+  description: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StockMovement {
+  id: i64,
+  date: String,
+  document: String,
+  #[serde(rename = "type")]
+  movement_type: String,
+  item_code: String,
+  location: String,
+  quantity: f64,
+  rate: f64,
+  amount: f64,
+  brand: String,
+  category: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OpeningBalance {
+  id: i64,
+  date: String,
+  document: String,
+  item_code: String,
+  item_description: Option<String>,
+  location: String,
+  quantity: f64,
+  rate: f64,
+  amount: f64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ItemBrandUsage {
+  items: i64,
+  challan_lines: i64,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ItemBrandDeletion { attributes: ItemAttributes, usage: ItemBrandUsage }
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Account { code: String, description: String, parent_code: Option<String>, opening_balance: f64, opening_balance_side: String, closing_balance: f64, phone_no: String, ntn_number: String, mobile_no: String, gst_no: String, address: String, bank_name: String, bank_branch: String, system_managed: bool }
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Item { code: String, description: String, unit: String, item_rate: f64, sale_rate: f64, purchase_rate: f64, stock_quantity: f64, brands: Vec<String>, categories: Vec<String>, #[serde(default)] stock_breakdown: Vec<ItemStockBreakdown> }
+#[derive(Serialize, Clone)] #[serde(rename_all="camelCase")] struct ItemStockBreakdown { brand:String, category:String, location:String, quantity:f64 }
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChallanLine { line_number: i64, item_code: String, #[serde(skip_serializing_if = "Option::is_none")] item_label: Option<String>, quantity: f64, rate: f64, purchase_rate: f64, additional_rate_percent: f64, sale_rate: f64, amount: f64, discount_percent: f64, discount_amount: f64, brand: String, category: String }
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Challan { number: String, #[serde(rename = "type")] kind: String, date: String, description: String, party: String, location: String, add_on: f64, reduction: f64, total: f64, lines: Vec<ChallanLine> }
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChallanInputLine { item_code: Option<String>, item_label: Option<String>, quantity: f64, rate: Option<f64>, purchase_rate: Option<f64>, additional_rate_percent: Option<f64>, sale_rate: Option<f64>, amount: Option<f64>, discount_percent: Option<f64>, discount_amount: Option<f64>, brand: Option<String>, category: Option<String> }
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChallanInput { number: String, #[serde(rename = "type")] kind: Option<String>, date: String, description: Option<String>, party: String, location: String, #[serde(default)] add_on: Option<f64>, #[serde(default)] reduction: Option<f64>, lines: Vec<ChallanInputLine>, __baseline: Option<serde_json::Value> }
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Cheque { number: String, date: String, party: String, amount: f64, status: String, check_number: String, direction: String, bank_account_code: String, bank_account_number: String, cleared_date: String }
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VoucherLine { line_number: i64, account_code: String, debit: f64, credit: f64, payment_method: String, cheque_number: String, narration: String, system_generated: bool }
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Voucher { number: String, date: String, narration: Option<String>, reference: Option<String>, #[serde(rename = "type")] kind: String, payment_method: String, cheque_number: String, lines: Vec<VoucherLine> }
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChequeInput { number:String, date:String, party:String, amount:f64, status:String, check_number:Option<String>, bank_name:Option<String>, bank_branch:Option<String>, bank_account_number:Option<String>, direction:Option<String>, bank_account_code:Option<String>, cleared_date:Option<String>, __baseline:Option<serde_json::Value> }
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DatabaseVerification { ok: bool, integrity: Vec<String>, foreign_key_violations: Vec<serde_json::Value>, opening_balance_check: OpeningBalanceCheck, table_counts: std::collections::BTreeMap<String, i64>, checked_at: String }
+#[derive(Serialize)]
+struct OpeningBalanceCheck { debits: f64, credits: f64, difference: f64 }
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OfficeUser { username: String, permissions: Vec<String>, mac_address: String, is_administrator: bool }
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AuthorizedDevice { device_id: String, username: String, name: String, fingerprint: String, created_at: String, revoked_at: String }
+
+#[derive(Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CompanyProfile { name: String, address: String, phone: String, fiscal_year: String, logo_path: String }
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct BootstrapRequest { version: u8, request_id: String, installation_public_key: String, #[serde(default)] first_admin_username: Option<String> }
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InstallationApprovalStatus { authorized: bool, request: Option<BootstrapRequest>, authorized_first_admin_username: Option<String>, error: Option<String> }
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetupInput { username: String, password: String }
+
+fn bootstrap_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+  let dir=app.path().app_data_dir().map_err(|e|e.to_string())?; std::fs::create_dir_all(&dir).map_err(|e|e.to_string())?; Ok(dir)
+}
+
+fn config_directory(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+  let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+  std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+  Ok(dir)
+}
+fn atomic_config_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+  let temp = path.with_extension("json.tmp");
+  std::fs::write(&temp, bytes).map_err(|e| e.to_string())?;
+  #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?; }
+  std::fs::rename(temp, path).map_err(|e| e.to_string())
+}
+#[tauri::command(rename="connection:get")]
+fn connection_get(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+  let path = config_directory(&app)?.join("office-connection.json");
+  if !path.exists() { return Ok(serde_json::json!({"mode":"local"})); }
+  let value: serde_json::Value = serde_json::from_slice(&std::fs::read(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+  let url = value["url"].as_str().ok_or("Saved office connection is invalid")?;
+  let fingerprint = value["fingerprint"].as_str().ok_or("Saved office connection is invalid")?;
+  Ok(serde_json::json!({"mode":"remote","url":url,"fingerprint":fingerprint}))
+}
+#[tauri::command(rename="connection:configure-remote")]
+fn connection_configure_remote(app: tauri::AppHandle, value: RemoteConnectionInput, remote:tauri::State<'_,RemoteAuthState>, auth:tauri::State<'_,AuthState>) -> Result<serde_json::Value, String> {
+  let url = value.url.trim(); let fingerprint = value.fingerprint.chars().filter(|c| *c != ':' && !c.is_whitespace()).collect::<String>().to_ascii_lowercase();
+  let parsed = url::Url::parse(url).map_err(|_| "Office server address must be an HTTPS origin, such as https://192.168.1.20:48391")?;
+  if parsed.scheme() != "https" || parsed.host_str().is_none() || parsed.username() != "" || parsed.password().is_some() || parsed.path() != "/" || parsed.query().is_some() || parsed.fragment().is_some() { return Err("Office server address must be an HTTPS origin, such as https://192.168.1.20:48391".into()); }
+  if fingerprint.len() != 64 || !fingerprint.bytes().all(|b| b.is_ascii_hexdigit()) { return Err("Server certificate fingerprint must be 64 hexadecimal characters".into()); }
+  let path = config_directory(&app)?.join("office-connection.json");
+  let bytes = serde_json::to_vec(&serde_json::json!({"url":url,"fingerprint":value.fingerprint.trim()})).map_err(|e| e.to_string())?;
+  atomic_config_write(&path, &bytes)?;
+  *remote.token.lock().map_err(|e|e.to_string())?=None;remote.event_generation.fetch_add(1,Ordering::SeqCst);
+  auth.0.lock().map_err(|e|e.to_string())?.session=None;
+  Ok(serde_json::json!({"mode":"remote","url":url,"fingerprint":value.fingerprint.trim()}))
+}
+#[tauri::command(rename="connection:use-local")]
+fn connection_use_local(app: tauri::AppHandle, remote:tauri::State<'_,RemoteAuthState>, auth:tauri::State<'_,AuthState>) -> Result<serde_json::Value, String> {
+  let path = config_directory(&app)?.join("office-connection.json");
+  if path.exists() { std::fs::remove_file(path).map_err(|e| e.to_string())?; }
+  *remote.token.lock().map_err(|e|e.to_string())?=None;remote.event_generation.fetch_add(1,Ordering::SeqCst);
+  auth.0.lock().map_err(|e|e.to_string())?.session=None;
+  Ok(serde_json::json!({"mode":"local"}))
+}
+fn remote_rpc_request(app:&tauri::AppHandle,request:RemoteRpcInput,token:Option<String>)->Result<(serde_json::Value,Option<String>),String>{
+  let connection=connection_get(app.clone())?;
+  let endpoint=url::Url::parse(connection["url"].as_str().ok_or("Remote office is not configured")?).map_err(|e|e.to_string())?;
+  let host=endpoint.host_str().ok_or("Remote office address is invalid")?;
+  let port=endpoint.port_or_known_default().ok_or("Remote office port is missing")?;
+  let expected=connection["fingerprint"].as_str().unwrap_or("").chars().filter(|c|*c!=':'&&!c.is_whitespace()).collect::<String>().to_ascii_lowercase();
+  let credential=keyring::Entry::new("TradeLedger","office-device-credential").map_err(|e|format!("Secure device credential is unavailable: {e}"))?.get_password().map_err(|_|"Import an office device credential before connecting to the shared office")?;
+  let credential:serde_json::Value=serde_json::from_str(&credential).map_err(|_|"Saved office device credential is invalid")?;
+  let certificate=X509::from_pem(credential["certificate"].as_str().ok_or("Saved office device certificate is missing")?.as_bytes()).map_err(|e|e.to_string())?;
+  let private_key=PKey::private_key_from_pem(credential["privateKey"].as_str().ok_or("Saved office device private key is missing")?.as_bytes()).map_err(|e|e.to_string())?;
+  let mut connector=SslConnector::builder(SslMethod::tls()).map_err(|e|e.to_string())?;
+  connector.set_verify(SslVerifyMode::NONE);
+  connector.set_certificate(&certificate).map_err(|e|e.to_string())?;
+  connector.set_private_key(&private_key).map_err(|e|e.to_string())?;
+  connector.check_private_key().map_err(|e|e.to_string())?;
+  let addresses=(host,port).to_socket_addrs().map_err(|e|format!("Could not resolve the office server: {e}"))?;
+  let mut tcp=None;
+  for address in addresses { if let Ok(stream)=TcpStream::connect_timeout(&address,Duration::from_secs(10)){tcp=Some(stream);break;} }
+  let tcp=tcp.ok_or("Could not connect to the office server")?;
+  tcp.set_read_timeout(Some(Duration::from_secs(15))).map_err(|e|e.to_string())?;
+  tcp.set_write_timeout(Some(Duration::from_secs(15))).map_err(|e|e.to_string())?;
+  let connector=connector.build();
+  let mut stream=connector.connect(host,tcp).map_err(|e|format!("Could not establish a secure office connection: {e}"))?;
+  let peer=stream.ssl().peer_certificate().ok_or("The office server did not present a certificate")?;
+  let fingerprint=openssl::sha::sha256(&peer.to_der().map_err(|e|e.to_string())?).iter().map(|b|format!("{b:02x}")).collect::<String>();
+  if fingerprint!=expected{return Err("Office server certificate does not match the trusted fingerprint".into())}
+  let body=serde_json::to_vec(&serde_json::json!({"channel":request.channel,"args":request.args})).map_err(|e|e.to_string())?;
+  let host_header=endpoint.host().map(|h|h.to_string()).unwrap_or_else(||host.to_owned());
+  let mut headers=format!("POST /rpc HTTP/1.1\r\nHost: {host_header}:{port}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n",body.len());
+  if let Some(token)=token.as_ref(){headers.push_str(&format!("authorization: Bearer {token}\r\n"));}
+  headers.push_str("\r\n");
+  stream.write_all(headers.as_bytes()).and_then(|_|stream.write_all(&body)).and_then(|_|stream.flush()).map_err(|e|format!("Could not send request to the office server: {e}"))?;
+  let mut response=Vec::new();
+  stream.read_to_end(&mut response).map_err(|e|format!("Could not read the office server response: {e}"))?;
+  if response.len()>2*1024*1024+16_384{return Err("Office server response is too large".into())}
+  let boundary=response.windows(4).position(|w|w==b"\r\n\r\n").ok_or("Office server returned an invalid response")?;
+  let header=String::from_utf8_lossy(&response[..boundary]);
+  let status=header.lines().next().and_then(|line|line.split_whitespace().nth(1)).and_then(|value|value.parse::<u16>().ok()).ok_or("Office server returned an invalid response status")?;
+  let content_length=header.lines().find_map(|line|line.to_ascii_lowercase().strip_prefix("content-length:").and_then(|n|n.trim().parse::<usize>().ok())).ok_or("Office server response length is missing")?;
+  let body_start=boundary+4;
+  if content_length>2*1024*1024||response.len()<body_start+content_length{return Err("Office server response is incomplete or too large".into())}
+  let payload:serde_json::Value=serde_json::from_slice(&response[body_start..body_start+content_length]).map_err(|e|e.to_string())?;
+  if status==401{return Err(format!("OFFICE_AUTH_EXPIRED:{}",payload["error"].as_str().unwrap_or("Sign-in expired. Please sign in again.")))}
+  if !(200..300).contains(&status){return Err(payload["error"].as_str().unwrap_or("Office server request failed").to_owned())}
+  Ok((payload["value"].clone(),payload["token"].as_str().map(str::to_owned)))
+}
+fn remote_event_connection(app:&tauri::AppHandle,token:&str)->Result<bool,String>{
+  let connection=connection_get(app.clone())?;
+  let endpoint=url::Url::parse(connection["url"].as_str().ok_or("Remote office is not configured")?).map_err(|e|e.to_string())?;
+  let host=endpoint.host_str().ok_or("Remote office address is invalid")?;let port=endpoint.port_or_known_default().ok_or("Remote office port is missing")?;
+  let expected=connection["fingerprint"].as_str().unwrap_or("").chars().filter(|c|*c!=':'&&!c.is_whitespace()).collect::<String>().to_ascii_lowercase();
+  let stored=keyring::Entry::new("TradeLedger","office-device-credential").map_err(|e|e.to_string())?.get_password().map_err(|_|"Saved office device credential is unavailable")?;
+  let credential:serde_json::Value=serde_json::from_str(&stored).map_err(|e|e.to_string())?;
+  let certificate=X509::from_pem(credential["certificate"].as_str().ok_or("Saved office device certificate is missing")?.as_bytes()).map_err(|e|e.to_string())?;
+  let key=PKey::private_key_from_pem(credential["privateKey"].as_str().ok_or("Saved office device private key is missing")?.as_bytes()).map_err(|e|e.to_string())?;
+  let mut builder=SslConnector::builder(SslMethod::tls()).map_err(|e|e.to_string())?;builder.set_verify(SslVerifyMode::NONE);builder.set_certificate(&certificate).map_err(|e|e.to_string())?;builder.set_private_key(&key).map_err(|e|e.to_string())?;builder.check_private_key().map_err(|e|e.to_string())?;
+  let address=(host,port).to_socket_addrs().map_err(|e|e.to_string())?.find_map(|address|TcpStream::connect_timeout(&address,Duration::from_secs(10)).ok()).ok_or("Could not connect to the office server")?;
+  address.set_read_timeout(Some(Duration::from_secs(25))).map_err(|e|e.to_string())?;address.set_write_timeout(Some(Duration::from_secs(15))).map_err(|e|e.to_string())?;
+  let mut stream=builder.build().connect(host,address).map_err(|e|e.to_string())?;
+  let peer=stream.ssl().peer_certificate().ok_or("The office server did not present a certificate")?;
+  let actual=openssl::sha::sha256(&peer.to_der().map_err(|e|e.to_string())?).iter().map(|b|format!("{b:02x}")).collect::<String>();if actual!=expected{return Err("Office server certificate does not match the trusted fingerprint".into())}
+  let host_header=endpoint.host().map(|h|h.to_string()).unwrap_or_else(||host.to_owned());
+  let request=format!("GET /events HTTP/1.1\r\nHost: {host_header}:{port}\r\naccept: text/event-stream\r\nauthorization: Bearer {token}\r\nconnection: keep-alive\r\n\r\n");
+  stream.write_all(request.as_bytes()).map_err(|e|e.to_string())?;stream.flush().map_err(|e|e.to_string())?;
+  let mut response=Vec::new();let mut chunk=[0u8;4096];let boundary=loop{let count=stream.read(&mut chunk).map_err(|e|e.to_string())?;if count==0{return Err("Office update stream closed before its response".into())}response.extend_from_slice(&chunk[..count]);if response.len()>16_384{return Err("Office update response headers are too large".into())}if let Some(index)=response.windows(4).position(|window|window==b"\r\n\r\n"){break index}};
+  let header=String::from_utf8_lossy(&response[..boundary]);let status=header.lines().next().and_then(|line|line.split_whitespace().nth(1)).and_then(|value|value.parse::<u16>().ok()).ok_or("Office update response status is invalid")?;
+  if status==401{return Ok(true)}if status!=200{return Err(format!("Office update stream returned HTTP {status}"))}
+  let mut buffer=String::from_utf8_lossy(&response[boundary+4..]).into_owned();
+  loop{
+    while let Some(end)=buffer.find("\n\n") {let event=buffer[..end].to_owned();buffer.drain(..end+2);if event.lines().any(|line|line=="event: ready"||line=="event: changed"){let _=app.emit("sync:data-changed",());}}
+    let count=stream.read(&mut chunk).map_err(|e|e.to_string())?;if count==0{return Ok(false)}buffer.push_str(&String::from_utf8_lossy(&chunk[..count]));if buffer.len()>16_384{return Err("Office update message is too large".into())}
+  }
+}
+fn remote_event_loop(app:tauri::AppHandle,token:String,generation:u64){
+  let mut delay=Duration::from_secs(1);
+  loop{
+    let state=app.state::<RemoteAuthState>();
+    if state.event_generation.load(Ordering::SeqCst)!=generation||state.token.lock().ok().and_then(|value|value.clone()).as_deref()!=Some(&token){return}
+    drop(state);
+    match remote_event_connection(&app,&token){
+      Ok(true)=>{let state=app.state::<RemoteAuthState>();if state.event_generation.load(Ordering::SeqCst)==generation{if let Ok(mut current)=state.token.lock(){if current.as_deref()==Some(&token){*current=None;state.event_generation.fetch_add(1,Ordering::SeqCst);let _=app.emit("auth:session-expired",());}}}return},
+      Ok(false)=>delay=Duration::from_secs(1),
+      Err(_)=>delay=std::cmp::min(delay.saturating_mul(2),Duration::from_secs(30)),
+    }
+    let sleep_until=std::time::Instant::now()+delay;
+    while std::time::Instant::now()<sleep_until{let state=app.state::<RemoteAuthState>();if state.event_generation.load(Ordering::SeqCst)!=generation||state.token.lock().ok().and_then(|value|value.clone()).as_deref()!=Some(&token){return}drop(state);thread::sleep(Duration::from_millis(200));}
+  }
+}
+#[tauri::command(rename="connection:invoke-remote")]
+async fn connection_invoke_remote(app:tauri::AppHandle,request:RemoteRpcInput,remote:tauri::State<'_,RemoteAuthState>)->Result<serde_json::Value,String>{
+  let token=remote.token.lock().map_err(|e|e.to_string())?.clone();
+  let request_channel=request.channel.clone();
+  let app_for_request=app.clone();
+  let result=tauri::async_runtime::spawn_blocking(move||remote_rpc_request(&app_for_request,request,token)).await.map_err(|e|e.to_string())?;
+  match result {
+    Ok((value,issued_token))=>{
+      let mut stored=remote.token.lock().map_err(|e|e.to_string())?;
+      if request_channel=="auth:login"||request_channel=="auth:setup"{*stored=issued_token.clone();let generation=remote.event_generation.fetch_add(1,Ordering::SeqCst)+1;if let Some(token)=issued_token{let app=app.clone();let _=thread::Builder::new().name("tradeledger-office-events".into()).spawn(move||remote_event_loop(app,token,generation));}}else if request_channel=="auth:logout"||request_channel=="auth:status"&&value["session"].is_null(){*stored=None;remote.event_generation.fetch_add(1,Ordering::SeqCst);}
+      Ok(value)
+    },
+    Err(error) if error.starts_with("OFFICE_AUTH_EXPIRED:")=>{*remote.token.lock().map_err(|e|e.to_string())?=None;remote.event_generation.fetch_add(1,Ordering::SeqCst);let _=app.emit("auth:session-expired",());Err(error.trim_start_matches("OFFICE_AUTH_EXPIRED:").to_owned())},
+    Err(error)=>Err(error),
+  }
+}
+fn require_server_admin(state: &AuthState, unlocked: bool) -> Result<(), String> {
+  let data = state.0.lock().map_err(|e| e.to_string())?;
+  let session = data.session.as_ref().ok_or("Please sign in to continue")?;
+  if !session.is_administrator { return Err("Only an administrator can manage the office server".into()); }
+  if unlocked && data.admin_unlocks.get(&session.username).copied().unwrap_or(0) <= now_ms() { return Err("Unlock Database Tools with the separate admin-tools password first".into()); }
+  Ok(())
+}
+fn rpc_certificate_paths(app: &tauri::AppHandle) -> Result<(PathBuf, PathBuf), String> {
+  let directory = app.path().app_data_dir().map_err(|e| e.to_string())?.join("office-server");
+  std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+  Ok((directory.join("server-key.pem"), directory.join("server-cert.pem")))
+}
+fn start_rpc_server(app: &tauri::AppHandle, _db: Arc<Mutex<Connection>>) -> Result<OfficeServerInfo, String> {
+  let (key_path, cert_path) = rpc_certificate_paths(app)?;
+  if !key_path.exists() || !cert_path.exists() {
+    let key = PKey::from_rsa(Rsa::generate(2048).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let mut name = X509NameBuilder::new().map_err(|e| e.to_string())?; name.append_entry_by_text("CN", "TradeLedger Office").map_err(|e| e.to_string())?;
+    let name = name.build(); let mut builder = X509::builder().map_err(|e| e.to_string())?;
+    builder.set_version(2).map_err(|e| e.to_string())?; builder.set_subject_name(&name).map_err(|e| e.to_string())?; builder.set_issuer_name(&name).map_err(|e| e.to_string())?; builder.set_pubkey(&key).map_err(|e| e.to_string())?;
+    let before = Asn1Time::days_from_now(0).map_err(|e| e.to_string())?; let after = Asn1Time::days_from_now(1825).map_err(|e| e.to_string())?;
+    builder.set_not_before(&before).map_err(|e| e.to_string())?; builder.set_not_after(&after).map_err(|e| e.to_string())?;
+    let mut constraints = BasicConstraints::new(); constraints.critical(); builder.append_extension(constraints.build().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    builder.sign(&key, MessageDigest::sha256()).map_err(|e| e.to_string())?;
+    std::fs::write(&key_path, key.private_key_to_pem_pkcs8().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    std::fs::write(&cert_path, builder.build().to_pem().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+  }
+  let cert = X509::from_pem(&std::fs::read(&cert_path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+  let digest = openssl::sha::sha256(&cert.to_der().map_err(|e| e.to_string())?);
+  let fingerprint = digest.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":");
+  let mut hosts = std::process::Command::new("hostname").arg("-I").output().ok().and_then(|output| String::from_utf8(output.stdout).ok()).map(|value| value.split_whitespace().filter(|ip| ip.parse::<std::net::Ipv4Addr>().is_ok()).map(str::to_owned).collect::<Vec<_>>()).unwrap_or_default();
+  if hosts.is_empty() { hosts.push("127.0.0.1".into()); }
+  Ok(OfficeServerInfo { urls: hosts.into_iter().map(|host| format!("https://{host}:48391")).collect(), fingerprint, port: 48391 })
+}
+fn rpc_tls_acceptor(app: &tauri::AppHandle, ca: &X509) -> Result<SslAcceptor, String> {
+  let (key, cert) = rpc_certificate_paths(app)?; let mut builder = SslAcceptor::mozilla_intermediate(SslMethod::tls()).map_err(|e| e.to_string())?;
+  builder.set_private_key_file(key, SslFiletype::PEM).map_err(|e| e.to_string())?; builder.set_certificate_file(cert, SslFiletype::PEM).map_err(|e| e.to_string())?;
+  builder.cert_store_mut().add_cert(ca.clone()).map_err(|e| e.to_string())?;
+  builder.set_verify(SslVerifyMode::PEER | SslVerifyMode::FAIL_IF_NO_PEER_CERT);
+  Ok(builder.build())
+}
+fn rpc_broadcast(events:&OfficeRpcEventState){if let Ok(mut listeners)=events.0.listeners.lock(){listeners.retain(|_,listener|listener.send(()).is_ok());}}
+fn rpc_accept_loop(listener: TcpListener, tls: SslAcceptor, db: Arc<Mutex<Connection>>, stop: Arc<AtomicBool>, app: tauri::AppHandle, events:OfficeRpcEventState) {
+  let sessions = Arc::new(Mutex::new(HashMap::<String, (OfficeSession, String, u64)>::new()));
+  let tls = Arc::new(tls);
+  while !stop.load(Ordering::SeqCst) { match listener.accept() { Ok((stream, _)) => { let sessions = sessions.clone(); let db = db.clone(); let tls = tls.clone(); let app = app.clone(); let events=events.clone(); let _ = thread::Builder::new().name("tradeledger-rpc-client".into()).spawn(move || { if let Ok(mut ssl) = tls.accept(stream) { serve_rpc_request(&mut ssl, &db, &sessions, &app, &events); } }); }, Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(50)), Err(_) => break } }
+  sessions.lock().ok().map(|mut s| s.clear());
+}
+fn serve_rpc_request(stream: &mut openssl::ssl::SslStream<TcpStream>, db: &Arc<Mutex<Connection>>, sessions: &Arc<Mutex<HashMap<String, (OfficeSession, String, u64)>>>, app: &tauri::AppHandle, events:&OfficeRpcEventState) {
+  let _ = stream.get_ref().set_read_timeout(Some(Duration::from_secs(15)));
+  let mut bytes = Vec::new(); let mut chunk = [0u8; 4096]; let mut end = None; let mut length = 0usize;
+  loop { let Ok(n) = stream.read(&mut chunk) else { return }; if n == 0 { return }; bytes.extend_from_slice(&chunk[..n]);
+    if end.is_none() { end = bytes.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4); if let Some(pos) = end { let header = String::from_utf8_lossy(&bytes[..pos]).to_ascii_lowercase(); length = header.lines().find_map(|line| line.strip_prefix("content-length:").and_then(|v| v.trim().parse().ok())).unwrap_or(0); if length > 2 * 1024 * 1024 { return rpc_send(stream, 413, serde_json::json!({"error":"Request is too large"})); } } }
+    if let Some(pos) = end { if bytes.len() >= pos + length { break; } }
+  }
+  let pos = end.unwrap_or(0); let header = String::from_utf8_lossy(&bytes[..pos]); let request = header.lines().next().unwrap_or("");
+  let event_request=request.starts_with("GET /events ");
+  if !event_request&&!request.starts_with("POST /rpc ") { return rpc_send(stream, 404, serde_json::json!({"error":"Not found"})); }
+  let (channel,args)=if event_request {(String::new(),Vec::new())}else{
+    let parsed = serde_json::from_slice::<serde_json::Value>(&bytes[pos..pos + length]); let Ok(input) = parsed else { return rpc_send(stream, 400, serde_json::json!({"error":"Invalid RPC request"})); };
+    let channel=input["channel"].as_str().unwrap_or("").to_owned();let args=input["args"].as_array().cloned().unwrap_or_default();
+    if channel.len()>100||input["args"].as_array().is_none(){return rpc_send(stream,400,serde_json::json!({"error":"Invalid RPC request"}));}(channel,args)
+  };
+  let peer = stream.ssl().peer_certificate().and_then(|c| c.to_der().ok()); let Some(peer) = peer else { return rpc_send(stream, 401, serde_json::json!({"error":"An authorized device certificate is required"})); };
+  let fp = openssl::sha::sha256(&peer).iter().map(|b| format!("{b:02x}")).collect::<String>();
+  let device: Option<(String,String,String)> = db.lock().ok().and_then(|conn| conn.query_row("SELECT device_id,username,name FROM authorized_devices WHERE lower(replace(certificate_fingerprint,':',''))=?1 AND revoked_at=''", [&fp], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().ok().flatten());
+  let Some((device_id, device_username, _)) = device else { return rpc_send(stream, 401, serde_json::json!({"error":"This device certificate is revoked or is not registered with the office."})); };
+  let bearer = header.lines().find_map(|line| { let lower=line.to_ascii_lowercase(); lower.strip_prefix("authorization: bearer ").map(|_| line.split_once(' ').map(|(_,v)|v.trim().to_owned()).unwrap_or_default()) });
+  if event_request{return serve_rpc_events(stream,bearer,db,sessions,events,&device_id,&device_username,&fp)}
+  if channel == "auth:login" { let value=args.first().cloned().unwrap_or_default(); let username=value["username"].as_str().unwrap_or(""); let password=value["password"].as_str().unwrap_or(""); if username != device_username { return rpc_send(stream,401,serde_json::json!({"error":"This device is authorized for a different user account"})); }
+    let result = (|| -> Result<OfficeSession,String> { let conn=db.lock().map_err(|e|e.to_string())?; let (user,hash,permissions,admin):(String,String,String,i64)=conn.query_row("SELECT username,password_hash,permissions,is_admin FROM users WHERE username=?1",[username],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(|_|"User name or password is incorrect")?; if !verify_password(password,&hash) { return Err("User name or password is incorrect".into()); } conn.execute("INSERT INTO audit_events(event_time,username,action,details) VALUES(strftime('%Y-%m-%dT%H:%M:%fZ','now'),?1,'LOGIN',?1)",[&user]).map_err(|e|e.to_string())?; Ok(OfficeSession{username:user,permissions:normalize_permissions(permissions),is_administrator:admin!=0}) })();
+    return match result { Ok(session)=>{ let token=hex::encode(rand::random::<[u8;32]>()); if let Ok(mut map)=sessions.lock(){map.insert(token.clone(),(session.clone(),device_id,now_ms()+28_800_000));} rpc_send(stream,200,serde_json::json!({"value":session,"token":token})) },Err(e)=>rpc_send(stream,400,serde_json::json!({"error":e})) };
+  }
+  let session = bearer.as_ref().and_then(|token|sessions.lock().ok().and_then(|map| map.get(token).cloned().filter(|(s,d,expires)| *expires > now_ms() && d == &device_id && s.username == device_username)));
+  if channel == "auth:status" {
+    let active_session=session.as_ref().and_then(|(current,_,_)|rpc_refresh_session(db,current.clone()));
+    if let (Some(token),Some(active),Some((_,saved_device,_)))=(bearer.as_ref(),active_session.as_ref(),session.as_ref()){if let Ok(mut map)=sessions.lock(){map.insert(token.clone(),(active.clone(),saved_device.clone(),now_ms()+28_800_000));}}else if let Some(token)=bearer.as_ref(){if session.is_some(){if let Ok(mut map)=sessions.lock(){map.remove(token);}}}
+    let data = db.lock().ok();
+    let has_users = data.as_ref().and_then(|conn| conn.query_row("SELECT EXISTS(SELECT 1 FROM users)",[],|r|r.get::<_,bool>(0)).ok()).unwrap_or(false);
+    let has_company = data.as_ref().and_then(|conn| conn.query_row("SELECT EXISTS(SELECT 1 FROM company_profile WHERE id=1 AND name!='')",[],|r|r.get::<_,bool>(0)).ok()).unwrap_or(false);
+    let has_admin_tools_password = data.as_ref().and_then(|conn| conn.query_row("SELECT admin_tools_password_hash!='' FROM app_security WHERE id=1",[],|r|r.get::<_,bool>(0)).ok()).unwrap_or(false);
+    return rpc_send(stream,200,serde_json::json!({"value":{"hasUsers":has_users,"hasCompanyProfile":has_company,"hasAdminToolsPassword":has_admin_tools_password,"adminToolsUnlockedUntil":null,"companyProfile":null,"session":active_session}}));
+  }
+  let Some(token)=bearer else { return rpc_send(stream,401,serde_json::json!({"error":"Sign-in expired. Please sign in again."})); };
+  let Some((current,session_device,_))=session else { return rpc_send(stream,401,serde_json::json!({"error":"Sign-in expired. Please sign in again."})); };
+  let Some(session)=rpc_refresh_session(db,current) else { if let Ok(mut map)=sessions.lock(){map.remove(&token);} return rpc_send(stream,401,serde_json::json!({"error":"Sign-in expired. Please sign in again."})); };
+  let permission = rpc_permission(&channel, &args, db); if permission.is_none() { return rpc_send(stream,404,serde_json::json!({"error":"Unsupported operation"})); }
+  if rpc_admin_only(&channel) && !session.is_administrator { return rpc_send(stream,403,serde_json::json!({"error":"Only an administrator can perform this action"})); }
+  if let Some(required)=permission { if !required.is_empty() && !session.permissions.iter().any(|p| required.contains(&p.as_str())) { return rpc_send(stream,403,serde_json::json!({"error":"Your account does not have permission for this operation"})); } }
+  if let Ok(mut map)=sessions.lock(){map.insert(token.clone(),(session.clone(),session_device,now_ms()+28_800_000));}
+  let result = rpc_dispatch(&channel, &args, &session, db);
+  match result { Ok(value)=>{if matches!(channel.as_str(),"company:save"|"accounts:save"|"accounts:remove"|"items:save"|"items:remove"|"items:attribute:add"|"items:brand:usage"|"items:brand:rename"|"items:brand:delete"|"items:category:save"|"items:category:rename"|"items:category:delete"|"challans:post"|"challans:update"|"challans:remove"|"cheques:save"|"cheques:remove"|"vouchers:save"|"vouchers:remove"|"stock:opening:add"|"stock:opening:update"|"stock:opening:remove"|"stock:transfer"|"stock:transfer:update"|"stock:transfer:remove"|"locations:save"|"locations:remove"){let _=app.emit("sync:data-changed",());}if channel=="auth:logout"{if let Ok(mut map)=sessions.lock(){map.remove(&token);}}rpc_send(stream,200,serde_json::json!({"value":value}));}, Err(error)=>rpc_send(stream,400,serde_json::json!({"error":error})) }
+}
+fn rpc_refresh_session(db:&Arc<Mutex<Connection>>,mut session:OfficeSession)->Option<OfficeSession>{let refreshed=db.lock().ok()?.query_row("SELECT permissions,is_admin FROM users WHERE username=?1",[&session.username],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?))).optional().ok().flatten()?;session.permissions=normalize_permissions(refreshed.0);session.is_administrator=refreshed.1!=0;Some(session)}
+fn serve_rpc_events(stream:&mut openssl::ssl::SslStream<TcpStream>,bearer:Option<String>,db:&Arc<Mutex<Connection>>,sessions:&Arc<Mutex<HashMap<String,(OfficeSession,String,u64)>>>,events:&OfficeRpcEventState,device_id:&str,device_username:&str,fingerprint:&str){
+  let Some(token)=bearer else{return rpc_send(stream,401,serde_json::json!({"error":"Sign-in expired. Please sign in again."}))};
+  let current=sessions.lock().ok().and_then(|map|map.get(&token).cloned().filter(|(session,id,expires)|*expires>now_ms()&&id==device_id&&session.username==device_username));
+  let Some((session,_,_))=current else{return rpc_send(stream,401,serde_json::json!({"error":"Sign-in expired. Please sign in again."}))};
+  let Some(session)=rpc_refresh_session(db,session) else{return rpc_send(stream,401,serde_json::json!({"error":"Sign-in expired. Please sign in again."}))};
+  let registered=db.lock().ok().and_then(|conn|conn.query_row("SELECT EXISTS(SELECT 1 FROM authorized_devices WHERE device_id=?1 AND lower(replace(certificate_fingerprint,':',''))=?2 AND revoked_at=''",[device_id,fingerprint],|r|r.get::<_,bool>(0)).ok()).unwrap_or(false);
+  if !registered{return rpc_send(stream,401,serde_json::json!({"error":"This device certificate is revoked or is not registered with the office."}))}
+  let (sender,receiver)=std::sync::mpsc::channel();
+  let listener_id=events.0.next_id.fetch_add(1,Ordering::SeqCst);
+  if let Ok(mut listeners)=events.0.listeners.lock(){if listeners.len()>=256{return rpc_send(stream,503,serde_json::json!({"error":"Too many office update connections"}))}listeners.insert(listener_id,sender);}else{return rpc_send(stream,503,serde_json::json!({"error":"Office update service is unavailable"}))}
+  if let Ok(mut map)=sessions.lock(){map.insert(token.clone(),(session,device_id.to_owned(),now_ms()+28_800_000));}
+  let headers="HTTP/1.1 200 OK\r\ncontent-type: text/event-stream; charset=utf-8\r\ncache-control: no-cache, no-transform\r\nconnection: keep-alive\r\nx-accel-buffering: no\r\nx-content-type-options: nosniff\r\n\r\nretry: 3000\nevent: ready\ndata: {\"sequence\":0}\n\n";
+  if stream.write_all(headers.as_bytes()).and_then(|_|stream.flush()).is_err(){if let Ok(mut listeners)=events.0.listeners.lock(){listeners.remove(&listener_id);}return}
+  let _=stream.get_ref().set_write_timeout(Some(Duration::from_secs(15)));
+  loop{
+    match receiver.recv_timeout(Duration::from_secs(20)){
+      Ok(())=>{if stream.write_all(b"event: changed\ndata: {}\n\n").and_then(|_|stream.flush()).is_err(){break}},
+      Err(std::sync::mpsc::RecvTimeoutError::Disconnected)=>break,
+      Err(std::sync::mpsc::RecvTimeoutError::Timeout)=>{
+        let live=sessions.lock().ok().and_then(|map|map.get(&token).cloned().filter(|(s,id,expires)|*expires>now_ms()&&id==device_id&&s.username==device_username));
+        let Some((current,_,_))=live else{break};
+        let still_registered=db.lock().ok().and_then(|conn|conn.query_row("SELECT EXISTS(SELECT 1 FROM authorized_devices WHERE device_id=?1 AND lower(replace(certificate_fingerprint,':',''))=?2 AND revoked_at=''",[device_id,fingerprint],|r|r.get::<_,bool>(0)).ok()).unwrap_or(false);
+        if !still_registered{if let Ok(mut map)=sessions.lock(){map.remove(&token);}break}
+        let Some(refreshed)=rpc_refresh_session(db,current) else{if let Ok(mut map)=sessions.lock(){map.remove(&token);}break};
+        if let Ok(mut map)=sessions.lock(){map.insert(token.clone(),(refreshed,device_id.to_owned(),now_ms()+28_800_000));}
+        if stream.write_all(b": keep-alive\n\n").and_then(|_|stream.flush()).is_err(){break}
+      }
+    }
+  }
+  if let Ok(mut listeners)=events.0.listeners.lock(){listeners.remove(&listener_id);}
+}
+fn rpc_admin_only(channel:&str)->bool{channel=="company:save"||channel.starts_with("security:")||channel.starts_with("users:")||channel.starts_with("devices:")||channel.starts_with("database:")||channel.starts_with("presets:")}
+fn rpc_permission(channel: &str, args: &[serde_json::Value], db: &Arc<Mutex<Connection>>) -> Option<Vec<&'static str>> { Some(match channel {
+  "accounts:list"=>vec!["Chart of Accounts","Purchase Challans","Sale Challans","Cheque Detail","Journal Voucher","Payment / Receipt","Payment / Receipt (view only)","Reports"],
+  "audit:dependencies"=>vec!["Audit Log"],
+  "auth:logout"=>vec![],
+  "dashboard:get"=>vec!["Overview"],
+  "company:get"|"company:logo"=>vec!["Company Profile","Purchase Challans","Sale Challans","Journal Voucher","Payment / Receipt","Payment / Receipt (view only)","Reports"],
+  "ids:next"=>match args.first().and_then(|v|v.as_str()).unwrap_or("") { "account"=>vec!["Chart of Accounts"],"item"=>vec!["Items"],"purchaseChallan"=>vec!["Purchase Challans"],"saleChallan"=>vec!["Sale Challans"],"cheque"=>vec!["Cheque Detail","Journal Voucher"],"transfer"=>vec!["Transfer"],"voucher"=>vec!["Journal Voucher","Payment / Receipt"],_=>return None },
+  "items:list"=>vec!["Items","Purchase Challans","Sale Challans","Reports"],
+  "challans:list"=>match args.first().and_then(|v|v.as_str()){Some("SALE")=>vec!["Sale Challans","Reports"],Some("PURCHASE")=>vec!["Purchase Challans","Reports"],_=>vec!["Purchase Challans","Sale Challans","Reports"]},
+  "stock:locations"=>vec!["Items","Purchase Challans","Sale Challans","Item Opening Balances","Transfer","Reports","Locations"],
+  "audit:list"=>vec!["Audit Log"], "items:attributes"|"items:brand:usage"=>vec!["Items","Purchase Challans","Sale Challans"],
+  "items:categories"=>vec!["Categories"], "stock:quantity"=>vec!["Items","Transfer"],
+  "stock:movements"=>vec!["Reports","Transfer","Item Opening Balances","Locations","Items","Purchase Challans","Sale Challans"],
+  "stock:openings"=>vec!["Item Opening Balances"], "cheques:list"=>vec!["Cheque Detail","Journal Voucher","Payment / Receipt","Payment / Receipt (view only)","Reports"],
+  "vouchers:list"=>vec!["Journal Voucher","Payment / Receipt","Payment / Receipt (view only)","Reports"],
+  "accounts:save"|"accounts:remove"=>vec!["Chart of Accounts"],
+  "items:save"|"items:remove"=>vec!["Items"],
+  "items:category:save"|"items:category:delete"=>vec!["Categories"],
+  "items:category:rename"=>vec!["Categories","Items"],
+  "items:attribute:add"|"items:brand:rename"|"items:brand:delete"=>vec!["Items","Purchase Challans","Sale Challans"],
+  "cheques:save"=>vec!["Cheque Detail","Journal Voucher"], "cheques:remove"=>vec!["Cheque Detail"],
+  "vouchers:save"=>vec![match args.first().and_then(|v|v.get("type")).and_then(|v|v.as_str()).unwrap_or("JOURNAL VOUCHER").to_uppercase().as_str(){"VOUCHER"|"JOURNAL VOUCHER"=>"Journal Voucher","PAYMENT"|"RECEIPT"=>"Payment / Receipt",_=>"Journal Voucher"}],
+  "vouchers:remove"=>{let number=args.first().and_then(|v|v.as_str()).unwrap_or("");let kind=db.lock().ok()?.query_row("SELECT voucher_type FROM vouchers WHERE number=?1",[number],|r|r.get::<_,String>(0)).optional().ok().flatten();match kind.as_deref(){Some("VOUCHER"|"JOURNAL VOUCHER")=>vec!["Journal Voucher"],Some("PAYMENT"|"RECEIPT")=>vec!["Payment / Receipt"],_=>vec![]}},
+  "locations:save"|"locations:remove"=>vec!["Locations"],
+  "stock:opening:update"=>vec!["Item Opening Balances","Items"], "stock:opening:remove"=>vec!["Item Opening Balances"],
+  "company:save"=>vec!["User Rights"],
+  "stock:opening:add"=>vec!["Item Opening Balances","Items"], "stock:transfer"|"stock:transfer:update"|"stock:transfer:remove"=>vec!["Transfer"],
+  "challans:post"|"challans:update"=>vec![if args.first().and_then(|v|v.get("type")).and_then(|v|v.as_str())==Some("SALE"){"Sale Challans"}else{"Purchase Challans"}],
+  "challans:remove"=>{let number=args.first().and_then(|v|v.as_str()).unwrap_or("");let kind=db.lock().ok()?.query_row("SELECT type FROM challans WHERE number=?1",[number],|r|r.get::<_,String>(0)).optional().ok().flatten();vec![if kind.as_deref()==Some("SALE"){"Sale Challans"}else{"Purchase Challans"}]},
+  _=>return None
+ }) }
+fn rpc_dispatch(channel:&str,args:&[serde_json::Value],session:&OfficeSession,db:&Arc<Mutex<Connection>>)->Result<serde_json::Value,String>{
+  if channel=="auth:logout"{let conn=db.lock().map_err(|e|e.to_string())?;conn.execute("INSERT INTO audit_events(event_time,username,action,details) VALUES(strftime('%Y-%m-%dT%H:%M:%fZ','now'),?1,'LOGOUT',?1)",[&session.username]).map_err(|e|e.to_string())?;return Ok(serde_json::Value::Null)}
+  if channel == "audit:dependencies" { return serde_json::to_value(audit_dependencies_impl(&OfficeDb(db.clone()))?).map_err(|e|e.to_string()); }
+  if channel == "dashboard:get" { return serde_json::to_value(dashboard_get_impl(&OfficeDb(db.clone()), &session.permissions)?).map_err(|e|e.to_string()); }
+  if channel == "company:get" { return serde_json::to_value(company_get_impl(&OfficeDb(db.clone()))?).map_err(|e|e.to_string()); }
+  if channel == "company:logo" { return serde_json::to_value(company_logo_impl(&OfficeDb(db.clone()))?).map_err(|e|e.to_string()); }
+  if channel == "ids:next" { return ids_next_impl(args.first().and_then(|v|v.as_str()).ok_or("ID type is required")?.to_owned(), &OfficeDb(db.clone())).map(serde_json::Value::String); }
+  if channel == "company:save" {
+    let value: CompanyProfile = serde_json::from_value(args.first().cloned().ok_or("Company profile is required")?).map_err(|e|e.to_string())?;
+    return serde_json::to_value(company_save_impl(value, &OfficeDb(db.clone()))?).map_err(|e|e.to_string());
+  }
+  if channel == "stock:opening:add" {
+    let value: OpeningInput = serde_json::from_value(args.first().cloned().ok_or("Opening balance is required")?).map_err(|e|e.to_string())?;
+    return serde_json::to_value(stock_add_opening_impl(value, &OfficeDb(db.clone()))?).map_err(|e|e.to_string());
+  }
+  if channel == "stock:transfer" {
+    let value: TransferInput = serde_json::from_value(args.first().cloned().ok_or("Transfer is required")?).map_err(|e|e.to_string())?;
+    return serde_json::to_value(stock_transfer_impl(value, &OfficeDb(db.clone()))?).map_err(|e|e.to_string());
+  }
+  if channel == "stock:transfer:update" {
+    let value: TransferUpdateInput = serde_json::from_value(args.first().cloned().ok_or("Transfer is required")?).map_err(|e|e.to_string())?;
+    stock_transfer_update_impl(value, &OfficeDb(db.clone()))?;
+    return Ok(serde_json::Value::Null);
+  }
+  if channel == "stock:transfer:remove" { stock_transfer_remove_impl(rpc_decode_arg(args,0,"Transfer ID is required")?, &OfficeDb(db.clone()))?; return Ok(serde_json::Value::Null); }
+  if channel == "challans:post" || channel == "challans:update" {
+    let value: ChallanInput = serde_json::from_value(args.first().cloned().ok_or("Challan value is required")?).map_err(|e|e.to_string())?;
+    let result = if channel == "challans:post" { challans_post_impl(value, &OfficeDb(db.clone()))? } else { challans_update_impl(value, &OfficeDb(db.clone()))? };
+    return serde_json::to_value(result).map_err(|e|e.to_string());
+  }
+  if channel == "challans:remove" { return challans_remove_impl(args.first().and_then(|v|v.as_str()).ok_or("Challan number is required")?.to_owned(), &OfficeDb(db.clone())).map(|_|serde_json::Value::Null); }
+  let office_db = OfficeDb(db.clone());
+  match channel {
+    "accounts:save"=>return serde_json::to_value(accounts_save_impl(rpc_decode_arg(args,0,"Account value is required")?,&office_db)?).map_err(|e|e.to_string()),
+    "accounts:remove"=>{accounts_remove_impl(rpc_decode_arg(args,0,"Account code is required")?,&office_db)?;return Ok(serde_json::Value::Null)},
+    "items:save"=>return serde_json::to_value(items_save_impl(rpc_decode_arg(args,0,"Item value is required")?,&office_db)?).map_err(|e|e.to_string()),
+    "items:remove"=>{items_remove_impl(rpc_decode_arg(args,0,"Item code is required")?,&office_db)?;return Ok(serde_json::Value::Null)},
+    "items:category:save"=>return serde_json::to_value(items_save_category_impl(rpc_decode_arg(args,0,"Category value is required")?,&office_db)?).map_err(|e|e.to_string()),
+    "items:attribute:add"=>return serde_json::to_value(items_add_attribute_impl(rpc_decode_arg(args,0,"Attribute value is required")?,&office_db)?).map_err(|e|e.to_string()),
+    "items:brand:rename"=>return serde_json::to_value(items_rename_brand_impl(rpc_decode_arg(args,0,"Old brand is required")?,rpc_decode_arg(args,1,"New brand is required")?,&office_db)?).map_err(|e|e.to_string()),
+    "items:brand:delete"=>return serde_json::to_value(items_delete_brand_impl(rpc_decode_arg(args,0,"Brand name is required")?,&office_db)?).map_err(|e|e.to_string()),
+    "items:category:rename"=>return serde_json::to_value(items_rename_category_impl(rpc_decode_arg(args,0,"Old category is required")?,rpc_decode_arg(args,1,"New category is required")?,&office_db)?).map_err(|e|e.to_string()),
+    "items:category:delete"=>return serde_json::to_value(items_delete_category_impl(rpc_decode_arg(args,0,"Category name is required")?,&office_db)?).map_err(|e|e.to_string()),
+    "cheques:save"=>return serde_json::to_value(cheques_save_impl(rpc_decode_arg(args,0,"Cheque value is required")?,&office_db)?).map_err(|e|e.to_string()),
+    "cheques:remove"=>{cheques_remove_impl(rpc_decode_arg(args,0,"Cheque number is required")?,&office_db)?;return Ok(serde_json::Value::Null)},
+    "vouchers:save"=>return serde_json::to_value(vouchers_save_impl(rpc_decode_arg(args,0,"Voucher value is required")?,&office_db)?).map_err(|e|e.to_string()),
+    "vouchers:remove"=>{vouchers_remove_impl(rpc_decode_arg(args,0,"Voucher number is required")?,&office_db)?;return Ok(serde_json::Value::Null)},
+    "locations:save"=>return serde_json::to_value(locations_save_impl(rpc_decode_arg(args,0,"Location is required")?,&office_db)?).map_err(|e|e.to_string()),
+    "locations:remove"=>{locations_remove_impl(rpc_decode_arg(args,0,"Location name is required")?,&office_db)?;return Ok(serde_json::Value::Null)},
+    "stock:opening:update"=>{stock_update_opening_impl(rpc_decode_arg(args,0,"Opening balance is required")?,&office_db)?;return Ok(serde_json::Value::Null)},
+    "stock:opening:remove"=>{stock_remove_opening_impl(rpc_decode_arg(args,0,"Opening ID is required")?,&office_db)?;return Ok(serde_json::Value::Null)},
+    _=>{}
+  }
+  let conn=db.lock().map_err(|e|e.to_string())?;
+  match channel {
+    "accounts:list"=>{let mut s=conn.prepare("SELECT code,description,parent_code,opening_balance,opening_balance_side,phone_no,ntn_number,mobile_no,gst_no,address,bank_name,bank_branch,system_managed FROM accounts ORDER BY rowid").map_err(|e|e.to_string())?;let mut rows=s.query_map([],|r|Ok(Account{code:r.get(0)?,description:r.get(1)?,parent_code:r.get(2)?,opening_balance:r.get(3)?,opening_balance_side:r.get(4)?,closing_balance:0.0,phone_no:r.get(5)?,ntn_number:r.get(6)?,mobile_no:r.get(7)?,gst_no:r.get(8)?,address:r.get(9)?,bank_name:r.get(10)?,bank_branch:r.get(11)?,system_managed:r.get(12)?})).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;drop(s);for row in &mut rows{row.closing_balance=account_closing_balance(&conn,row)?;}serde_json::to_value(rows).map_err(|e|e.to_string())},
+    "items:list"=>{let codes={let mut s=conn.prepare("SELECT code FROM items ORDER BY code").map_err(|e|e.to_string())?;s.query_map([],|r|r.get::<_,String>(0)).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?};let rows=codes.iter().map(|code|item_by_code(&conn,code)?.ok_or("Item disappeared while listing".to_owned())).collect::<Result<Vec<_>,String>>()?;serde_json::to_value(rows).map_err(|e|e.to_string())},
+    "items:attributes"=>serde_json::to_value(item_attributes(&conn)?).map_err(|e|e.to_string()),
+    "items:categories"=>serde_json::to_value(item_categories(&conn)?).map_err(|e|e.to_string()),
+    "items:brand:usage"=>{let name=args.first().and_then(|v|v.as_str()).ok_or("Brand name is required")?;serde_json::to_value(item_brand_usage(&conn,name)?).map_err(|e|e.to_string())},
+    "stock:locations"=>{let mut s=conn.prepare("SELECT name FROM locations ORDER BY name COLLATE NOCASE").map_err(|e|e.to_string())?;let rows=s.query_map([],|r|r.get::<_,String>(0)).map_err(|e|e.to_string())?;Ok(serde_json::Value::Array(rows.filter_map(Result::ok).map(serde_json::Value::String).collect()))},
+    "stock:quantity"=>{let item=args.first().and_then(|v|v.as_str()).ok_or("Item code is required")?;let location=args.get(1).and_then(|v|v.as_str()).ok_or("Location is required")?;let quantity:f64=conn.query_row("SELECT COALESCE(SUM(quantity),0) FROM stock_movements WHERE item_code=?1 AND location=?2",rusqlite::params![item,location],|r|r.get(0)).map_err(|e|e.to_string())?;Ok(serde_json::json!(quantity))},
+    "stock:movements"=>{let mut s=conn.prepare("SELECT m.id,m.date,m.document,m.type,m.item_code,m.location,m.quantity,m.rate,m.amount,COALESCE(t.brand,''),COALESCE(t.category,'') FROM stock_movements m LEFT JOIN stock_transfers t ON t.transfer_id=m.document ORDER BY m.date DESC,m.id DESC").map_err(|e|e.to_string())?;let rows=s.query_map([],|r|Ok(StockMovement{id:r.get(0)?,date:r.get(1)?,document:r.get(2)?,movement_type:r.get(3)?,item_code:r.get(4)?,location:r.get(5)?,quantity:r.get(6)?,rate:r.get(7)?,amount:r.get(8)?,brand:r.get(9)?,category:r.get(10)?})).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;serde_json::to_value(rows).map_err(|e|e.to_string())},
+    "stock:openings"=>{let mut s=conn.prepare("SELECT m.id,m.date,m.document,m.item_code,i.description,m.location,m.quantity,m.rate,m.amount FROM stock_movements m LEFT JOIN items i ON i.code=m.item_code WHERE m.type='OPENING' ORDER BY m.date DESC,m.id DESC").map_err(|e|e.to_string())?;let rows=s.query_map([],|r|Ok(OpeningBalance{id:r.get(0)?,date:r.get(1)?,document:r.get(2)?,item_code:r.get(3)?,item_description:r.get(4)?,location:r.get(5)?,quantity:r.get(6)?,rate:r.get(7)?,amount:r.get(8)?})).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;serde_json::to_value(rows).map_err(|e|e.to_string())},
+    "cheques:list"=>{let mut s=conn.prepare("SELECT number,bank_code,cheque_date,party,amount,status,COALESCE(manual_id,''),direction,bank_account_code,bank_account_number,cleared_date FROM cheques ORDER BY cheque_date DESC,number DESC").map_err(|e|e.to_string())?;let rows=s.query_map([],|r|Ok(Cheque{number:r.get(0)?,date:r.get(2)?,party:r.get(3)?,amount:r.get(4)?,status:r.get(5)?,check_number:r.get(6)?,direction:r.get(7)?,bank_account_code:r.get(8)?,bank_account_number:r.get(9)?,cleared_date:r.get(10)?})).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;serde_json::to_value(rows).map_err(|e|e.to_string())},
+    "vouchers:list"=>{let heads={let mut s=conn.prepare("SELECT number,date,COALESCE(narration,''),COALESCE(reference,''),voucher_type,payment_method,cheque_number FROM vouchers ORDER BY date DESC,number DESC").map_err(|e|e.to_string())?;s.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?,r.get::<_,String>(6)?))).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?};let mut out=Vec::new();for(number,date,narration,reference,kind,payment_method,cheque_number) in heads{let visible=session.permissions.iter().any(|p|p=="Reports")||match kind.as_str(){"VOUCHER"|"JOURNAL VOUCHER"=>session.permissions.iter().any(|p|p=="Journal Voucher"),"PAYMENT"|"RECEIPT"=>session.permissions.iter().any(|p|p=="Payment / Receipt"||p=="Payment / Receipt (view only)"),_=>false};if !visible{continue}let mut q=conn.prepare("SELECT line_number,account_code,debit,credit,payment_method,cheque_number,narration,system_generated FROM voucher_lines WHERE voucher_number=?1 ORDER BY line_number").map_err(|e|e.to_string())?;let lines=q.query_map([&number],|r|Ok(VoucherLine{line_number:r.get(0)?,account_code:r.get(1)?,debit:r.get(2)?,credit:r.get(3)?,payment_method:r.get(4)?,cheque_number:r.get(5)?,narration:r.get(6)?,system_generated:r.get(7)?})).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;out.push(Voucher{number,date,narration:Some(narration),reference:Some(reference),kind,payment_method,cheque_number,lines});}serde_json::to_value(out).map_err(|e|e.to_string())},
+    "challans:list"=>{let kind=args.first().and_then(|v|v.as_str()).map(str::to_owned);serde_json::to_value(challans_list_impl(kind,&OfficeDb(db.clone()))?).map_err(|e|e.to_string())},
+    "audit:list"=>{let mut s=conn.prepare("SELECT event_time,username,action,details FROM audit_events ORDER BY id DESC LIMIT 1000").map_err(|e|e.to_string())?;let rows=s.query_map([],|r|Ok(AuditEvent{event_time:r.get(0)?,username:r.get(1)?,action:r.get(2)?,details:r.get(3)?})).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;serde_json::to_value(rows).map_err(|e|e.to_string())},
+    _=>Err("Unsupported operation".into()) }
+}
+fn rpc_decode_arg<T: serde::de::DeserializeOwned>(args:&[serde_json::Value],index:usize,message:&str)->Result<T,String>{serde_json::from_value(args.get(index).cloned().ok_or_else(||message.to_owned())?).map_err(|e|e.to_string())}
+fn rpc_send(stream:&mut openssl::ssl::SslStream<TcpStream>, status:u16, value:serde_json::Value){let body=value.to_string();let text=format!("HTTP/1.1 {status} OK\r\ncontent-type: application/json; charset=utf-8\r\ncontent-length: {}\r\ncache-control: no-store\r\nconnection: close\r\nx-content-type-options: nosniff\r\n\r\n{body}",body.len());let _=stream.write_all(text.as_bytes());let _=stream.flush();}
+
+fn attach_main_window_download_handler(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+  let config = app.config().app.windows.iter().find(|window| window.label == "main")
+    .ok_or_else(|| std::io::Error::other("Main window configuration is missing"))?.clone();
+  let app_handle = app.handle().clone();
+  let download_directory = app.path().download_dir().or_else(|_| app.path().app_data_dir())?;
+  let staging_directory = app.path().app_data_dir()?.join("pending-screenshot-downloads");
+  std::fs::create_dir_all(&staging_directory)?;
+  let pending: ScreenshotDownloads = Arc::default();
+  tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?
+    .on_download(move |_webview, event| match event {
+      DownloadEvent::Requested { url, destination } => {
+        let is_png = destination.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+          || url.path().to_ascii_lowercase().ends_with(".png");
+        if !is_png { return true; }
+        let file_name = destination.file_name().and_then(|name| name.to_str()).filter(|name| !name.is_empty()).unwrap_or("tradeledger-screenshot.png").to_owned();
+        let staging_path = staging_directory.join(format!("tradeledger-{}-{}.png", now_ms(), hex::encode(rand::random::<[u8; 8]>())));
+        *destination = staging_path.clone();
+        if let Ok(mut paths) = pending.lock() { paths.insert(url.to_string(), (staging_path, file_name)); }
+        true
+      }
+      DownloadEvent::Finished { url, path, success } => {
+        let download = pending.lock().ok().and_then(|mut paths| paths.remove(url.as_str()));
+        if let Some((staging_path, file_name)) = download {
+          if !success {
+            let final_path = path.unwrap_or(staging_path.clone());
+            let _ = std::fs::remove_file(staging_path);
+            let _ = app_handle.emit("app:screenshot-download-complete", serde_json::json!({"state":"interrupted","path":final_path.to_string_lossy()}));
+            return true;
+          }
+          let app = app_handle.clone();
+          let directory = download_directory.clone();
+          let cleanup_path = staging_path.clone();
+          let finish = move || {
+            let mut dialog = app.dialog().file().set_title("Save DevTools screenshot")
+              .set_directory(&directory).set_file_name(file_name).add_filter("PNG image", &["png"]);
+            if let Some(window) = app.get_webview_window("main") { dialog = dialog.set_parent(&window); }
+            let selected = dialog.blocking_save_file();
+            let Some(target) = selected.and_then(|file| file.into_path().ok()) else {
+              let _ = std::fs::remove_file(&staging_path);
+              return;
+            };
+            let saved = std::fs::copy(&staging_path, &target).is_ok();
+            let _ = std::fs::remove_file(&staging_path);
+            let _ = app.emit("app:screenshot-download-complete", serde_json::json!({"state":if saved {"completed"} else {"interrupted"},"path":target.to_string_lossy()}));
+          };
+          if thread::Builder::new().name("tradeledger-screenshot-save-dialog".into()).spawn(finish).is_err() {
+            let _ = std::fs::remove_file(cleanup_path);
+            let _ = app_handle.emit("app:screenshot-download-complete", serde_json::json!({"state":"interrupted","path":""}));
+          }
+        }
+        true
+      }
+      _ => true,
+    })
+    .build()?;
+  Ok(())
+}
+#[tauri::command(rename="server:status")]
+fn server_status(state: tauri::State<'_, AuthState>, server: tauri::State<'_, OfficeServerState>) -> Result<Option<OfficeServerInfo>, String> {
+  require_server_admin(&state, true)?; Ok(server.0.lock().map_err(|e| e.to_string())?.as_ref().map(|running| running.info.clone()))
+}
+#[tauri::command(rename="server:stop")]
+fn server_stop(state: tauri::State<'_, AuthState>, server: tauri::State<'_, OfficeServerState>) -> Result<(), String> {
+  require_server_admin(&state, true)?;
+  let mut running = server.0.lock().map_err(|e| e.to_string())?;
+  if let Some(mut current) = running.take() { current.stop.store(true, Ordering::SeqCst); if let Some(handle) = current.thread.take() { let _ = handle.join(); } }
+  Ok(())
+}
+#[tauri::command(rename="server:start")]
+fn server_start(app: tauri::AppHandle, state: tauri::State<'_, AuthState>, db: tauri::State<'_, OfficeDb>, server: tauri::State<'_, OfficeServerState>, events:tauri::State<'_,OfficeRpcEventState>) -> Result<OfficeServerInfo, String> {
+  require_server_admin(&state, true)?;
+  start_office_server_impl(&app, &db, &server, &events)
+}
+fn start_office_server_impl(app: &tauri::AppHandle, db: &OfficeDb, server: &OfficeServerState, events: &OfficeRpcEventState) -> Result<OfficeServerInfo, String> {
+  let mut running = server.0.lock().map_err(|e| e.to_string())?;
+  if let Some(current) = running.as_ref() { return Ok(current.info.clone()); }
+  let info = start_rpc_server(app, db.0.clone())?;
+  let stop = Arc::new(AtomicBool::new(false));
+  let thread_stop = stop.clone();
+  let thread_db = db.0.clone();
+  let listener = TcpListener::bind(("0.0.0.0", 48391)).map_err(|error| format!("Could not start shared-office server: {error}"))?;
+  listener.set_nonblocking(true).map_err(|error| error.to_string())?;
+  let ca = device_authority(app)?.1;
+  let tls = rpc_tls_acceptor(app, &ca)?;
+  let thread_app = app.clone();
+  let thread_events=events.clone();
+  let thread = thread::Builder::new().name("tradeledger-office-rpc".into()).spawn(move || rpc_accept_loop(listener, tls, thread_db, thread_stop, thread_app, thread_events)).map_err(|error| error.to_string())?;
+  *running = Some(RunningOfficeServer { info: info.clone(), stop, thread: Some(thread) });
+  Ok(info)
+}
+#[tauri::command(rename="server:get-autostart")]
+fn server_get_autostart(app: tauri::AppHandle, state: tauri::State<'_, AuthState>) -> Result<bool, String> {
+  require_server_admin(&state, true)?;
+  app.autolaunch().is_enabled().map_err(|e| e.to_string())
+}
+#[tauri::command(rename="server:set-autostart")]
+fn server_set_autostart(app: tauri::AppHandle, enabled: bool, state: tauri::State<'_, AuthState>) -> Result<bool, String> {
+  require_server_admin(&state, true)?;
+  if enabled {
+    app.autolaunch().enable().map_err(|e| e.to_string())?;
+    start_office_server_impl(&app, &app.state::<OfficeDb>(), &app.state::<OfficeServerState>(), &app.state::<OfficeRpcEventState>())?;
+  } else {
+    app.autolaunch().disable().map_err(|e| e.to_string())?;
+  }
+  app.autolaunch().is_enabled().map_err(|e| e.to_string())
+}
+fn bootstrap_identity(app: &tauri::AppHandle) -> Result<(BootstrapRequest, SigningKey), String> {
+  fn load_identity(path: &Path, malformed_is_error: bool) -> Result<Option<(BootstrapRequest, SigningKey)>, String> {
+    if !path.exists() { return Ok(None); }
+    let parsed = (|| -> Result<(BootstrapRequest, SigningKey), String> {
+      let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(path).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
+      let encoded = saved["privateKey"].as_str().ok_or("Saved installation identity is invalid")?;
+      let secret: [u8; 32] = BASE64.decode(encoded).map_err(|e|e.to_string())?.try_into().map_err(|_|"Saved installation identity is invalid")?;
+      let key = SigningKey::from_bytes(&secret);
+      let request = BootstrapRequest { version:1, request_id:saved["requestId"].as_str().ok_or("Saved installation identity is invalid")?.to_owned(), installation_public_key:saved["installationPublicKey"].as_str().ok_or("Saved installation identity is invalid")?.to_owned(), first_admin_username:None };
+      let expected = format!("-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n",BASE64.encode([b"\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00".as_slice(),key.verifying_key().as_bytes()].concat()));
+      if request.installation_public_key != expected { return Err("Saved installation identity is invalid".into()); }
+      Ok((request,key))
+    })();
+    match parsed { Ok(identity)=>Ok(Some(identity)), Err(_) if !malformed_is_error=>Ok(None), Err(error)=>Err(error) }
+  }
+
+  let directory = bootstrap_dir(app)?;
+  let tauri_path = directory.join("tauri-bootstrap-installation.json");
+  let legacy_path = directory.join("bootstrap-installation.json");
+  if let Some(identity) = load_identity(&tauri_path, true)? { return Ok(identity); }
+  // Reuse an older Tauri identity when it is valid. An Electron safeStorage identity
+  // has a different format and stays untouched while Tauri creates its own identity.
+  if let Some(identity) = load_identity(&legacy_path, false)? { return Ok(identity); }
+  let mut secret=[0u8;32]; rand::thread_rng().fill_bytes(&mut secret); let key=SigningKey::from_bytes(&secret); let mut id=[0u8;24];rand::thread_rng().fill_bytes(&mut id);
+  let pubkey=format!("-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n",BASE64.encode([b"\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00".as_slice(),key.verifying_key().as_bytes()].concat())); let request=BootstrapRequest{version:1,request_id:URL_SAFE_NO_PAD.encode(id),installation_public_key:pubkey,first_admin_username:None};
+  let value=serde_json::json!({"version":1,"requestId":request.request_id,"installationPublicKey":request.installation_public_key,"privateKey":BASE64.encode(secret)}); let bytes=serde_json::to_vec(&value).map_err(|e|e.to_string())?; std::fs::write(&tauri_path,bytes).map_err(|e|e.to_string())?; #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(tauri_path, std::fs::Permissions::from_mode(0o600)).map_err(|e|e.to_string())?; } Ok((request,key))
+}
+
+fn bootstrap_approval_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+  let directory = bootstrap_dir(app)?;
+  if directory.join("tauri-bootstrap-installation.json").exists() {
+    Ok(directory.join("tauri-bootstrap-approval.json"))
+  } else {
+    Ok(directory.join("bootstrap-approval.json"))
+  }
+}
+
+fn grant_payload(g:&serde_json::Value)->String { format!("{{\"version\":{},\"scope\":{},\"requestId\":{},\"installationPublicKey\":{},\"firstAdminUsername\":{},\"issuedAt\":{},\"expiresAt\":{}}}",g["version"],g["scope"],g["requestId"],g["installationPublicKey"],g["firstAdminUsername"],g["issuedAt"],g["expiresAt"]) }
+fn verify_bootstrap_grant(g:&serde_json::Value,r:&BootstrapRequest,now:u64)->bool {
+  if g["version"]!=1 || g["scope"]!="tradeledger-company-installation" || g["requestId"]!=r.request_id || g["installationPublicKey"]!=r.installation_public_key || g["firstAdminUsername"].as_str()!=r.first_admin_username.as_deref() {return false}
+  let issued=match g["issuedAt"].as_u64(){Some(v)=>v,None=>return false};let expires=match g["expiresAt"].as_u64(){Some(v)=>v,None=>return false}; if issued>now+300_000||expires<=now||expires<=issued||expires-issued>72*60*60*1000{return false}
+  let key_data=match BASE64.decode(include_str!("../../electron/bootstrap-owner-public.pem").lines().filter(|l|!l.starts_with("---")).collect::<String>()){Ok(v)=>v,Err(_)=>return false};let key_bytes: [u8;32]=match key_data.get(key_data.len().saturating_sub(32)..).and_then(|v|v.try_into().ok()){Some(v)=>v,None=>return false};let key=match VerifyingKey::from_bytes(&key_bytes){Ok(v)=>v,Err(_)=>return false};let sig=match g["signature"].as_str().and_then(|s|BASE64.decode(s).ok()).and_then(|s|Signature::from_slice(&s).ok()){Some(v)=>v,None=>return false};key.verify(grant_payload(g).as_bytes(),&sig).is_ok()
+}
+fn encrypt_approval(key:&SigningKey,plain:&[u8])->Result<Vec<u8>,String>{let cipher=XChaCha20Poly1305::new_from_slice(key.as_bytes()).map_err(|e|e.to_string())?;let mut nonce=[0u8;24];rand::thread_rng().fill_bytes(&mut nonce);let mut out=nonce.to_vec();out.extend(cipher.encrypt(XNonce::from_slice(&nonce),plain).map_err(|e|e.to_string())?);Ok(out)}
+fn decrypt_approval(key:&SigningKey,data:&[u8])->Result<Vec<u8>,String>{if data.len()<24{return Err("Saved installation approval is invalid".into())}let cipher=XChaCha20Poly1305::new_from_slice(key.as_bytes()).map_err(|e|e.to_string())?;cipher.decrypt(XNonce::from_slice(&data[..24]),&data[24..]).map_err(|_|"Saved installation approval cannot be opened".to_string())}
+fn bootstrap_status(app:&tauri::AppHandle)->Result<InstallationApprovalStatus,String>{let (request,key)=bootstrap_identity(app)?;let path=bootstrap_approval_path(app)?;let mut authorized=false;let mut username=None;if path.exists(){let bytes=std::fs::read(path).map_err(|e|e.to_string())?;let value:serde_json::Value=serde_json::from_slice(&decrypt_approval(&key,&bytes)?).map_err(|e|e.to_string())?;let accepted=value["acceptedAt"].as_u64().unwrap_or(0);let saved:BootstrapRequest=serde_json::from_value(value["request"].clone()).unwrap_or(request.clone());if saved.request_id==request.request_id&&saved.installation_public_key==request.installation_public_key&&accepted<=now_ms()+300_000&&verify_bootstrap_grant(&value["grant"],&saved,accepted){authorized=true;username=saved.first_admin_username;}} Ok(InstallationApprovalStatus{authorized,request:Some(request),authorized_first_admin_username:username,error:None})}
+#[tauri::command(rename="auth:status")]
+fn auth_status(app:tauri::AppHandle,db:tauri::State<'_,OfficeDb>,state:tauri::State<'_,AuthState>)->Result<serde_json::Value,String>{let local=bootstrap_status(&app)?;let conn=db.0.lock().map_err(|e|e.to_string())?;let has_users:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM users)",[],|r|r.get(0)).map_err(|e|e.to_string())?;let has_company:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM company_profile WHERE id=1 AND name!='')",[],|r|r.get(0)).map_err(|e|e.to_string())?;let has_admin:bool=conn.query_row("SELECT admin_tools_password_hash!='' FROM app_security WHERE id=1",[],|r|r.get(0)).map_err(|e|e.to_string())?;let profile=if local.authorized{conn.query_row("SELECT name,address,phone,fiscal_year,'' FROM company_profile WHERE id=1",[],|r|Ok(CompanyProfile{name:r.get(0)?,address:r.get(1)?,phone:r.get(2)?,fiscal_year:r.get(3)?,logo_path:r.get(4)?})).optional().map_err(|e|e.to_string())?}else{None};let session=state.0.lock().map_err(|e|e.to_string())?.session.clone().filter(|_|local.authorized);Ok(serde_json::json!({"hasUsers":has_users,"hasCompanyProfile":local.authorized&&has_company,"hasAdminToolsPassword":has_admin,"adminToolsUnlockedUntil":null,"companyProfile":profile,"session":session,"localInstallation":local}))}
+#[tauri::command(rename="auth:download-bootstrap-request")]
+async fn auth_download_bootstrap_request(app:tauri::AppHandle,value:serde_json::Value)->Result<serde_json::Value,String>{
+  let (base,_)=bootstrap_identity(&app)?;
+  let first=value["firstAdminUsername"].as_str().map(str::to_owned);
+  let username=first.as_ref().map(|s|s.trim().to_owned()).filter(|s|!s.is_empty());
+  if first.is_some()&&username.is_none(){return Err("Enter the administrator name before saving the approval request".into())}
+  let req=BootstrapRequest{first_admin_username:username,..base};
+  let dialog_app=app.clone();
+  let selected=tauri::async_runtime::spawn_blocking(move || {
+    let mut dialog=dialog_app.dialog().file()
+      .set_title("Save company owner approval request")
+      .set_file_name("tradeledger-installation-request.json")
+      .add_filter("JSON file",&["json"]);
+    if let Some(parent)=dialog_app.get_webview_window("main") { dialog=dialog.set_parent(&parent); }
+    dialog.blocking_save_file()
+  }).await.map_err(|error|format!("Could not open the approval request save dialog: {error}"))?;
+  let Some(out)=selected else{return Ok(serde_json::json!({"canceled":true,"path":null}))};
+  let path=out.into_path().map_err(|e|e.to_string())?;
+  std::fs::write(&path,serde_json::to_vec_pretty(&req).map_err(|e|e.to_string())?).map_err(|e|format!("Could not save approval request: {e}"))?;
+  Ok(serde_json::json!({"canceled":false,"path":path.to_string_lossy()}))
+}
+#[tauri::command(rename="auth:authorize-bootstrap")]
+fn auth_authorize_bootstrap(app:tauri::AppHandle,value:serde_json::Value)->Result<serde_json::Value,String>{let (base,key)=bootstrap_identity(&app)?;let supplied:BootstrapRequest=serde_json::from_value(value["request"].clone()).map_err(|e|e.to_string())?;if supplied.request_id!=base.request_id||supplied.installation_public_key!=base.installation_public_key{return Err("Approval request does not belong to this installation".into())}let grant=if let Some(s)=value["grant"].as_str(){serde_json::from_str(s).map_err(|e:serde_json::Error|e.to_string())?}else{value["grant"].clone()};if !verify_bootstrap_grant(&grant,&supplied,now_ms()){return Err("Approval is invalid, expired, or was issued for a different installation or administrator name".into())}let path=bootstrap_approval_path(&app)?;let tmp=path.with_extension("json.tmp");let plain=serde_json::to_vec(&serde_json::json!({"grant":grant,"request":supplied,"acceptedAt":now_ms()})).map_err(|e|e.to_string())?;std::fs::write(&tmp,encrypt_approval(&key,&plain)?).map_err(|e|e.to_string())?;std::fs::rename(tmp,path).map_err(|e|e.to_string())?;Ok(serde_json::json!({"authorized":true}))}
+#[tauri::command(rename="auth:setup")]
+fn auth_setup(value:SetupInput,app:tauri::AppHandle,db:tauri::State<'_,OfficeDb>,state:tauri::State<'_,AuthState>)->Result<OfficeSession,String>{let approval=bootstrap_status(&app)?;if !approval.authorized{return Err("Owner approval is required before the first administrator can be registered".into())}let username=value.username.trim();if approval.authorized_first_admin_username.as_deref()!=Some(username){return Err("The owner approval is for a different administrator name. Request approval for the intended first administrator.".into())}if username.is_empty(){return Err("User name is required".into())}if value.password.len()<8{return Err("Password must be at least 8 characters".into())}let mut conn=db.0.lock().map_err(|e|e.to_string())?;let tx=conn.transaction().map_err(|e|e.to_string())?;if tx.query_row("SELECT EXISTS(SELECT 1 FROM users)",[],|r|r.get::<_,bool>(0)).map_err(|e|e.to_string())?{return Err("The company administrator is already registered".into())}let perms=["Overview","Company Profile","Chart of Accounts","Items","Categories","Locations","Item Opening Balances","Transfer","Cheque Detail","Purchase Challans","Sale Challans","Journal Voucher","Payment / Receipt","Reports","User Rights","Audit Log","Database Tools","Manual"].join("\u{1f}");tx.execute("INSERT INTO users(username,password_hash,permissions,is_admin) VALUES(?1,?2,?3,1)",rusqlite::params![username,hash_password(&value.password),perms]).map_err(|e|e.to_string())?;tx.execute("INSERT INTO audit_events(event_time,username,action,details) VALUES(strftime('%Y-%m-%dT%H:%M:%fZ','now'),?1,'INITIAL_ADMIN_CREATED',?1)",[username]).map_err(|e|e.to_string())?;tx.commit().map_err(|e|e.to_string())?;let session=OfficeSession{username:username.into(),permissions:perms.split('\u{1f}').map(str::to_owned).collect(),is_administrator:true};state.0.lock().map_err(|e|e.to_string())?.session=Some(session.clone());Ok(session)}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DashboardCounts { accounts: Option<i64>, items: Option<i64>, purchases_today: Option<f64>, sales_today: Option<f64>, challans_today: Option<i64> }
+#[derive(Serialize)]
+struct BrandTotal { brand: String, purchases: Option<f64>, sales: Option<f64> }
+#[derive(Serialize)]
+struct RecentChallan { number: String, #[serde(rename = "type")] kind: String, date: String, party: String, total: f64 }
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Dashboard { today: String, counts: DashboardCounts, brand_totals: Vec<BrandTotal>, recent: Vec<RecentChallan>, can_see_recent: bool, stocked_items: Option<i64> }
+
+fn db_path(app: &tauri::App) -> Result<PathBuf, String> {
+  let directory = app.path().app_data_dir().map_err(|error| error.to_string())?;
+  std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+  Ok(directory.join("tauri-office.sqlite3"))
+}
+
+fn migrate_legacy_electron_data(_app: &tauri::App, target: &Path) -> Result<(), String> {
+  if target.exists() { return Ok(()); }
+  let mut roots = Vec::new();
+  if let Some(explicit) = std::env::var_os("PURCHASE_SALE_DB_PATH") {
+    roots.push(PathBuf::from(explicit));
+  }
+  #[cfg(target_os = "windows")]
+  if let Some(local) = std::env::var_os("LOCALAPPDATA") { roots.push(PathBuf::from(local).join("PurchaseSaleOffice/data/purchase-sale.sqlite")); }
+  #[cfg(target_os = "linux")]
+  if let Some(home) = std::env::var_os("HOME") { roots.push(PathBuf::from(home).join(".config/TradeLedgerOffice/data/purchase-sale.sqlite")); }
+  #[cfg(target_os = "macos")]
+  if let Some(home) = std::env::var_os("HOME") { roots.push(PathBuf::from(home).join("Library/Application Support/TradeLedgerOffice/data/purchase-sale.sqlite")); }
+  if let Some(home) = std::env::var_os("HOME") { roots.push(PathBuf::from(home).join(".config/TradeLedgerOffice/data/purchase-sale.sqlite")); }
+  let Some(source) = roots.into_iter().find(|p| p.is_file() && p != target) else { return Ok(()); };
+  // Use SQLite's online backup API so committed WAL data is included. The Electron
+  // database and its sidecars are opened read-only and are never changed or removed.
+  let source_db = Connection::open_with_flags(&source, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e| format!("Could not open legacy Electron database: {e}"))?;
+  let mut destination = Connection::open(target).map_err(|e| e.to_string())?;
+  rusqlite::backup::Backup::new(&source_db, &mut destination).map_err(|e| e.to_string())?.run_to_completion(100, Duration::from_millis(25), None).map_err(|e| e.to_string())?;
+  drop(destination);
+  // Copy only absent config/key files; never overwrite Tauri state or mutate legacy files.
+  let legacy_user_data = source.parent().and_then(Path::parent).unwrap_or_else(|| Path::new(""));
+  let data_dir = target.parent().ok_or("Tauri app data directory is unavailable")?;
+  for name in ["office-connection.json", "backup-directory.json", "bootstrap-installation.json", "bootstrap-approval.json", "office-device-credential.json"] {
+    let old = legacy_user_data.join(name); let new = data_dir.join(name);
+    if old.is_file() && !new.exists() { std::fs::copy(old, new).map_err(|e| e.to_string())?; }
+  }
+  for name in ["office-server-certificate", "office-device-authority"] {
+    let old = legacy_user_data.join(name); let new = data_dir.join(name);
+    if old.is_dir() && !new.exists() { copy_tree_read_only(&old, &new)?; }
+  }
+  Ok(())
+}
+fn copy_tree_read_only(source: &Path, destination: &Path) -> Result<(), String> {
+  std::fs::create_dir_all(destination).map_err(|e| e.to_string())?;
+  for entry in std::fs::read_dir(source).map_err(|e| e.to_string())? {
+    let entry = entry.map_err(|e| e.to_string())?; let to = destination.join(entry.file_name());
+    if entry.file_type().map_err(|e| e.to_string())?.is_file() && !to.exists() { std::fs::copy(entry.path(), to).map_err(|e| e.to_string())?; }
+  }
+  Ok(())
+}
+
+fn initialize_db(connection: &Connection) -> Result<(), String> {
+  connection.execute_batch(
+    "PRAGMA foreign_keys = ON;
+     CREATE TABLE IF NOT EXISTS user_permission_presets (
+       name TEXT PRIMARY KEY, description TEXT NOT NULL, permissions TEXT NOT NULL
+     );
+     CREATE TABLE IF NOT EXISTS audit_events (
+       id INTEGER PRIMARY KEY AUTOINCREMENT, event_time TEXT NOT NULL,
+       username TEXT NOT NULL, action TEXT NOT NULL, details TEXT NOT NULL
+     );
+     CREATE TABLE IF NOT EXISTS items (
+       code TEXT PRIMARY KEY, description TEXT NOT NULL DEFAULT '', unit TEXT NOT NULL DEFAULT '',
+       item_rate NUMERIC NOT NULL DEFAULT 0, sale_rate NUMERIC NOT NULL DEFAULT 0,
+       purchase_rate NUMERIC NOT NULL DEFAULT 0, brand TEXT NOT NULL DEFAULT '', category TEXT NOT NULL DEFAULT ''
+     );
+     CREATE TABLE IF NOT EXISTS users (username TEXT PRIMARY KEY, password_hash TEXT NOT NULL DEFAULT '', permissions TEXT NOT NULL DEFAULT '', is_admin INTEGER NOT NULL DEFAULT 0, mac_address TEXT NOT NULL DEFAULT '');
+     CREATE TABLE IF NOT EXISTS app_security (id INTEGER PRIMARY KEY CHECK(id=1), admin_tools_password_hash TEXT NOT NULL DEFAULT '');
+     INSERT OR IGNORE INTO app_security(id, admin_tools_password_hash) VALUES (1, '');
+     CREATE TABLE IF NOT EXISTS authorized_devices (device_id TEXT PRIMARY KEY, username TEXT NOT NULL, name TEXT NOT NULL, certificate_fingerprint TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, revoked_at TEXT NOT NULL DEFAULT '');
+     CREATE TABLE IF NOT EXISTS company_profile (id INTEGER PRIMARY KEY CHECK(id=1), name TEXT NOT NULL DEFAULT '', address TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', fiscal_year TEXT NOT NULL DEFAULT '', logo_path TEXT NOT NULL DEFAULT '');
+     CREATE TABLE IF NOT EXISTS accounts (code TEXT PRIMARY KEY, description TEXT NOT NULL DEFAULT '', parent_code TEXT, opening_balance NUMERIC NOT NULL DEFAULT 0, opening_balance_side TEXT NOT NULL DEFAULT 'DEBIT', account_type TEXT NOT NULL DEFAULT 'UNCLASSIFIED', phone_no TEXT NOT NULL DEFAULT '', ntn_number TEXT NOT NULL DEFAULT '', mobile_no TEXT NOT NULL DEFAULT '', gst_no TEXT NOT NULL DEFAULT '', address TEXT NOT NULL DEFAULT '', party_type TEXT NOT NULL DEFAULT '', cash_bank TEXT NOT NULL DEFAULT '', bank_name TEXT NOT NULL DEFAULT '', bank_branch TEXT NOT NULL DEFAULT '', system_managed INTEGER NOT NULL DEFAULT 0);
+     CREATE TABLE IF NOT EXISTS banks (code TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', account_number TEXT, opening_balance NUMERIC NOT NULL DEFAULT 0, address TEXT, phone TEXT, ledger_account_code TEXT NOT NULL DEFAULT '');
+     CREATE TABLE IF NOT EXISTS item_category_assignments (item_code TEXT NOT NULL, category TEXT NOT NULL, PRIMARY KEY(item_code, category));
+     CREATE TABLE IF NOT EXISTS cheques (number TEXT PRIMARY KEY, bank_code TEXT NOT NULL DEFAULT '', cheque_date TEXT NOT NULL DEFAULT '', party TEXT NOT NULL DEFAULT '', amount NUMERIC NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT '', manual_id TEXT, direction TEXT NOT NULL DEFAULT '', bank_account_code TEXT NOT NULL DEFAULT '', bank_account_number TEXT NOT NULL DEFAULT '', cleared_date TEXT NOT NULL DEFAULT '');
+     CREATE TABLE IF NOT EXISTS vouchers (number TEXT PRIMARY KEY, date TEXT NOT NULL DEFAULT '', narration TEXT, reference TEXT, voucher_type TEXT NOT NULL DEFAULT 'VOUCHER', payment_method TEXT NOT NULL DEFAULT '', cheque_number TEXT NOT NULL DEFAULT '');
+     CREATE TABLE IF NOT EXISTS voucher_lines (voucher_number TEXT NOT NULL, line_number INTEGER NOT NULL DEFAULT 0, account_code TEXT NOT NULL DEFAULT '', debit NUMERIC NOT NULL DEFAULT 0, credit NUMERIC NOT NULL DEFAULT 0, payment_method TEXT NOT NULL DEFAULT '', cheque_number TEXT NOT NULL DEFAULT '', narration TEXT NOT NULL DEFAULT '', system_generated INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(voucher_number, line_number));
+     CREATE TABLE IF NOT EXISTS challans (number TEXT PRIMARY KEY, type TEXT NOT NULL, date TEXT NOT NULL, party TEXT NOT NULL DEFAULT '', location TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '', add_on NUMERIC NOT NULL DEFAULT 0, reduction NUMERIC NOT NULL DEFAULT 0, total NUMERIC NOT NULL DEFAULT 0);
+     CREATE TABLE IF NOT EXISTS challan_lines (challan_number TEXT NOT NULL, line_number INTEGER NOT NULL DEFAULT 0, item_code TEXT, item_label TEXT, quantity NUMERIC NOT NULL DEFAULT 0, rate NUMERIC NOT NULL DEFAULT 0, amount NUMERIC NOT NULL DEFAULT 0, purchase_rate NUMERIC NOT NULL DEFAULT 0, purchase_rate_percent NUMERIC NOT NULL DEFAULT 0, sale_rate NUMERIC NOT NULL DEFAULT 0, sale_rate_percent NUMERIC NOT NULL DEFAULT 0, discount_percent NUMERIC NOT NULL DEFAULT 0, discount_amount NUMERIC NOT NULL DEFAULT 0, brand TEXT NOT NULL DEFAULT '', category TEXT NOT NULL DEFAULT '', PRIMARY KEY(challan_number, line_number));
+     CREATE TABLE IF NOT EXISTS item_brands (name TEXT PRIMARY KEY COLLATE NOCASE);
+     CREATE TABLE IF NOT EXISTS item_categories (name TEXT PRIMARY KEY COLLATE NOCASE, description TEXT NOT NULL DEFAULT '');
+     CREATE TABLE IF NOT EXISTS item_brand_assignments (item_code TEXT NOT NULL, brand TEXT NOT NULL, PRIMARY KEY(item_code, brand));
+     CREATE TABLE IF NOT EXISTS locations (name TEXT PRIMARY KEY COLLATE NOCASE);
+     CREATE TABLE IF NOT EXISTS id_sequences (entity TEXT PRIMARY KEY, last_number INTEGER NOT NULL);
+     CREATE TABLE IF NOT EXISTS stock_transfers (transfer_id TEXT PRIMARY KEY, transfer_date TEXT NOT NULL, item_code TEXT NOT NULL, from_location TEXT NOT NULL, to_location TEXT NOT NULL, quantity NUMERIC NOT NULL);
+     CREATE TABLE IF NOT EXISTS stock_movements (
+       id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT NOT NULL, document TEXT NOT NULL,
+       type TEXT NOT NULL, item_code TEXT NOT NULL, location TEXT NOT NULL,
+       quantity NUMERIC NOT NULL, rate NUMERIC NOT NULL, amount NUMERIC NOT NULL,
+       brand TEXT NOT NULL DEFAULT '', category TEXT NOT NULL DEFAULT ''
+     );
+     ",
+  ).map_err(|error| error.to_string())?;
+  for (table, column, definition) in [
+    ("users", "password_hash", "TEXT NOT NULL DEFAULT ''"), ("users", "permissions", "TEXT NOT NULL DEFAULT ''"),
+    ("users", "is_admin", "INTEGER NOT NULL DEFAULT 0"), ("users", "mac_address", "TEXT NOT NULL DEFAULT ''"),
+    ("authorized_devices", "revoked_at", "TEXT NOT NULL DEFAULT ''"),
+    ("company_profile", "address", "TEXT NOT NULL DEFAULT ''"), ("company_profile", "phone", "TEXT NOT NULL DEFAULT ''"),
+    ("company_profile", "fiscal_year", "TEXT NOT NULL DEFAULT ''"), ("company_profile", "logo_path", "TEXT NOT NULL DEFAULT ''"),
+    ("items", "brand", "TEXT NOT NULL DEFAULT ''"),
+    ("items", "category", "TEXT NOT NULL DEFAULT ''"),
+    ("stock_movements", "brand", "TEXT NOT NULL DEFAULT ''"), ("stock_movements", "category", "TEXT NOT NULL DEFAULT ''"),
+    ("accounts", "parent_code", "TEXT"), ("accounts", "opening_balance", "NUMERIC NOT NULL DEFAULT 0"),
+    ("accounts", "opening_balance_side", "TEXT NOT NULL DEFAULT 'DEBIT'"), ("accounts", "phone_no", "TEXT NOT NULL DEFAULT ''"),
+    ("accounts", "ntn_number", "TEXT NOT NULL DEFAULT ''"), ("accounts", "mobile_no", "TEXT NOT NULL DEFAULT ''"),
+    ("accounts", "gst_no", "TEXT NOT NULL DEFAULT ''"), ("accounts", "address", "TEXT NOT NULL DEFAULT ''"), ("accounts", "bank_name", "TEXT NOT NULL DEFAULT ''"), ("accounts", "bank_branch", "TEXT NOT NULL DEFAULT ''"), ("accounts", "system_managed", "INTEGER NOT NULL DEFAULT 0"),
+    ("banks", "account_number", "TEXT"), ("banks", "opening_balance", "NUMERIC NOT NULL DEFAULT 0"),
+    ("banks", "address", "TEXT"), ("banks", "phone", "TEXT"), ("banks", "ledger_account_code", "TEXT NOT NULL DEFAULT ''"),
+    ("cheques", "bank_code", "TEXT NOT NULL DEFAULT ''"), ("cheques", "bank_account_number", "TEXT NOT NULL DEFAULT ''"), ("cheques", "cheque_date", "TEXT NOT NULL DEFAULT ''"),
+    ("cheques", "party", "TEXT NOT NULL DEFAULT ''"), ("cheques", "amount", "NUMERIC NOT NULL DEFAULT 0"),
+    ("cheques", "status", "TEXT NOT NULL DEFAULT ''"), ("cheques", "manual_id", "TEXT"),
+    ("cheques", "direction", "TEXT NOT NULL DEFAULT ''"), ("cheques", "bank_account_code", "TEXT NOT NULL DEFAULT ''"),
+    ("cheques", "cleared_date", "TEXT NOT NULL DEFAULT ''"),
+    ("vouchers", "date", "TEXT NOT NULL DEFAULT ''"), ("vouchers", "narration", "TEXT"),
+    ("vouchers", "reference", "TEXT"), ("vouchers", "voucher_type", "TEXT NOT NULL DEFAULT 'VOUCHER'"),
+    ("vouchers", "payment_method", "TEXT NOT NULL DEFAULT ''"), ("vouchers", "cheque_number", "TEXT NOT NULL DEFAULT ''"),
+    ("challans", "type", "TEXT NOT NULL DEFAULT ''"), ("challans", "date", "TEXT NOT NULL DEFAULT ''"),
+    ("challans", "party", "TEXT NOT NULL DEFAULT ''"), ("challans", "location", "TEXT NOT NULL DEFAULT ''"),
+    ("challans", "description", "TEXT NOT NULL DEFAULT ''"), ("challans", "add_on", "NUMERIC NOT NULL DEFAULT 0"),
+    ("challans", "reduction", "NUMERIC NOT NULL DEFAULT 0"), ("challans", "total", "NUMERIC NOT NULL DEFAULT 0"),
+    ("challan_lines", "purchase_rate_percent", "NUMERIC NOT NULL DEFAULT 0"),
+    ("challan_lines", "sale_rate_percent", "NUMERIC NOT NULL DEFAULT 0"),
+    ("challan_lines", "category", "TEXT NOT NULL DEFAULT ''"),
+    ("voucher_lines", "voucher_number", "TEXT NOT NULL DEFAULT ''"),
+    ("voucher_lines", "line_number", "INTEGER NOT NULL DEFAULT 0"), ("voucher_lines", "account_code", "TEXT NOT NULL DEFAULT ''"),
+    ("voucher_lines", "debit", "NUMERIC NOT NULL DEFAULT 0"), ("voucher_lines", "credit", "NUMERIC NOT NULL DEFAULT 0"),
+    ("voucher_lines", "payment_method", "TEXT NOT NULL DEFAULT ''"), ("voucher_lines", "cheque_number", "TEXT NOT NULL DEFAULT ''"),
+    ("voucher_lines", "narration", "TEXT NOT NULL DEFAULT ''"),
+    ("voucher_lines", "system_generated", "INTEGER NOT NULL DEFAULT 0"),
+    ("stock_transfers", "brand", "TEXT NOT NULL DEFAULT ''"),
+    ("stock_transfers", "category", "TEXT NOT NULL DEFAULT ''"),
+    ("challan_lines", "challan_number", "TEXT NOT NULL DEFAULT ''"), ("challan_lines", "line_number", "INTEGER NOT NULL DEFAULT 0"),
+    ("challan_lines", "item_code", "TEXT"), ("challan_lines", "item_label", "TEXT"),
+    ("challan_lines", "quantity", "NUMERIC NOT NULL DEFAULT 0"), ("challan_lines", "rate", "NUMERIC NOT NULL DEFAULT 0"),
+    ("challan_lines", "amount", "NUMERIC NOT NULL DEFAULT 0"), ("challan_lines", "purchase_rate", "NUMERIC NOT NULL DEFAULT 0"),
+    ("challan_lines", "sale_rate", "NUMERIC NOT NULL DEFAULT 0"), ("challan_lines", "discount_percent", "NUMERIC NOT NULL DEFAULT 0"),
+    ("challan_lines", "discount_amount", "NUMERIC NOT NULL DEFAULT 0"), ("challan_lines", "brand", "TEXT NOT NULL DEFAULT ''"),
+  ] {
+    let mut statement = connection.prepare(&format!("PRAGMA table_info(\"{table}\")")).map_err(|error| error.to_string())?;
+    let columns = statement.query_map([], |row| row.get::<_, String>(1)).map_err(|error| error.to_string())?.collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())?;
+    if !columns.iter().any(|existing| existing == column) {
+      connection.execute_batch(&format!("ALTER TABLE \"{table}\" ADD COLUMN \"{column}\" {definition}")).map_err(|error| error.to_string())?;
+    }
+  }
+  connection.execute("UPDATE cheques SET bank_account_code=(SELECT ledger_account_code FROM banks WHERE banks.code=cheques.bank_code) WHERE bank_account_code='' AND EXISTS(SELECT 1 FROM banks WHERE banks.code=cheques.bank_code AND ledger_account_code<>'')",[]).map_err(|e|e.to_string())?;
+  Ok(())
+}
+
+fn open_app_database(path: &Path) -> Result<Connection, String> {
+  let connection = Connection::open(path).map_err(|error| error.to_string())?;
+  connection.create_scalar_function(
+    "audit_actor",
+    0,
+    FunctionFlags::SQLITE_DETERMINISTIC,
+    |_| Ok("system".to_owned()),
+  ).map_err(|error| error.to_string())?;
+  initialize_db(&connection)?;
+  Ok(connection)
+}
+
+fn normalize_permissions(raw: String) -> Vec<String> {
+  let mut permissions = Vec::new();
+  for permission in raw.split('\u{1f}').filter(|value| !value.is_empty()) {
+    let value = match permission { "Home" => "Overview", "Voucher" => "Journal Voucher", "Search Payment" => "Payment / Receipt (view only)", other => other };
+    if !permissions.iter().any(|existing| existing == value) { permissions.push(value.to_owned()); }
+  }
+  permissions
+}
+
+fn audit(tx: &rusqlite::Transaction<'_>, action: &str, details: &str) -> Result<(), String> {
+  tx.execute("INSERT INTO audit_events(event_time,username,action,details) VALUES (strftime('%Y-%m-%dT%H:%M:%fZ','now'),'system',?1,?2)", rusqlite::params![action, details]).map_err(|e|e.to_string())?; Ok(())
+}
+fn authorize_admin(state: &tauri::State<'_, AuthState>, needs_unlock: bool) -> Result<String, String> {
+  let data = state.0.lock().map_err(|e| e.to_string())?;
+  let session = data.session.as_ref().ok_or("Please sign in to continue")?;
+  if !session.is_administrator { return Err("Only an administrator can perform this action".into()); }
+  if needs_unlock && data.admin_unlocks.get(&session.username).copied().unwrap_or(0) <= now_ms() {
+    return Err("Unlock admin-only pages with the separate admin-tools password first".into());
+  }
+  Ok(session.username.clone())
+}
+fn encode_permissions(values: &[String]) -> Vec<String> {
+  let mut output = Vec::new();
+  for value in values.iter().map(|p| p.trim()).filter(|p| !p.is_empty() && *p != "Company Profile" && *p != "Database Tools") {
+    let normalized = match value { "Home" => "Overview", "Voucher" => "Journal Voucher", "Search Payment" => "Payment / Receipt (view only)", other => other };
+    if !output.iter().any(|p| p == normalized) { output.push(normalized.to_owned()); }
+  }
+  output
+}
+fn required(value: &str, label: &str) -> Result<String,String> { let value=value.trim(); if value.is_empty(){Err(format!("{label} is required"))}else{Ok(value.to_owned())} }
+fn positive(value:f64,label:&str)->Result<f64,String>{if !value.is_finite()||value<=0.0{Err(format!("{label} must be greater than zero"))}else{Ok(value)}}
+fn nonnegative(value:f64,label:&str)->Result<f64,String>{if !value.is_finite()||value<0.0{Err(format!("{label} must be zero or greater"))}else{Ok(value)}}
+fn valid_date(value:&str)->Result<(),String>{let parts:Vec<_>=value.split('-').collect();if parts.len()!=3||parts[0].len()!=4||parts[1].len()!=2||parts[2].len()!=2{return Err("Opening date must be a real date in yyyy-MM-dd format".into())} let (y,m,d):(i32,u32,u32)=match(parts[0].parse(),parts[1].parse(),parts[2].parse()){(Ok(y),Ok(m),Ok(d))=>(y,m,d),_=>return Err("Opening date must be a real date in yyyy-MM-dd format".into())}; if m==0||m>12||d==0||d>match m{1|3|5|7|8|10|12=>31,4|6|9|11=>30,_=>if y%4==0&&(y%100!=0||y%400==0){29}else{28}}{return Err("Opening date must be a real date in yyyy-MM-dd format".into())} Ok(())}
+fn stock_at(tx:&rusqlite::Transaction<'_>,item:&str,location:&str)->Result<f64,String>{tx.query_row("SELECT COALESCE(SUM(quantity),0) FROM stock_movements WHERE item_code=?1 AND location=?2",[item,location],|r|r.get(0)).map_err(|e|e.to_string())}
+fn known_location(tx:&rusqlite::Transaction<'_>,name:&str,label:&str)->Result<String,String>{let n=required(name,label)?; let found:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM locations WHERE name=?1)",[&n],|r|r.get(0)).map_err(|e|e.to_string())?;if !found{Err(format!("Unknown location: {n}"))}else{Ok(n)}}
+
+fn json_string(v:&serde_json::Value,key:&str,default:&str)->String{v.get(key).and_then(|x|x.as_str()).unwrap_or(default).to_owned()}
+fn json_number(v:&serde_json::Value,key:&str,default:f64)->f64{v.get(key).and_then(|x|x.as_f64()).unwrap_or(default)}
+fn merge_fields(current:Option<serde_json::Value>,baseline:Option<&serde_json::Value>,mut proposed:serde_json::Value,fields:&[(&str,bool)],entity:&str)->Result<serde_json::Value,String>{
+ let current=current.ok_or_else(||format!("This {entity} was deleted by another user. Refresh the list before saving."))?;
+ if let Some(base)=baseline{let mut conflicts=Vec::new();for (key,numeric) in fields{let original=base.get(*key).cloned().unwrap_or(serde_json::Value::Null);let latest=current.get(*key).cloned().unwrap_or(serde_json::Value::Null);let submitted=proposed.get(*key).cloned().unwrap_or(serde_json::Value::Null);let equal=|a:&serde_json::Value,b:&serde_json::Value|if *numeric{a.as_f64().unwrap_or(0.0)==b.as_f64().unwrap_or(0.0)}else if a.is_null()||b.is_null(){a.is_null()&&b.is_null()||a.as_str().unwrap_or("")==b.as_str().unwrap_or("")}else{a==b};let changed_here=!equal(&submitted,&original);let changed_there=!equal(&latest,&original);if changed_here&&changed_there&&!equal(&submitted,&latest){conflicts.push(*key)}else if !changed_here&&changed_there{proposed[*key]=latest;}}
+  if !conflicts.is_empty(){return Err(format!("This {entity} has newer changes from another user ({}). Reopen it and apply your changes again.",conflicts.join(", ")))}}
+ Ok(proposed)
+}
+fn load_account(c:&Connection,code:&str)->Result<Option<Account>,String>{c.query_row("SELECT code,description,parent_code,opening_balance,opening_balance_side,phone_no,ntn_number,mobile_no,gst_no,address,bank_name,bank_branch,system_managed FROM accounts WHERE code=?1",[code],|r|Ok(Account{code:r.get(0)?,description:r.get(1)?,parent_code:r.get(2)?,opening_balance:r.get(3)?,opening_balance_side:r.get(4)?,closing_balance:0.0,phone_no:r.get(5)?,ntn_number:r.get(6)?,mobile_no:r.get(7)?,gst_no:r.get(8)?,address:r.get(9)?,bank_name:r.get(10)?,bank_branch:r.get(11)?,system_managed:r.get(12)?})).optional().map_err(|e|e.to_string())}
+fn account_closing_balance(c:&Connection,a:&Account)->Result<f64,String>{
+ let opening=if a.opening_balance_side=="CREDIT"{-a.opening_balance}else{a.opening_balance};
+ let vouchers:f64=c.query_row("SELECT COALESCE(SUM(debit-credit),0) FROM voucher_lines WHERE account_code=?1",[&a.code],|r|r.get(0)).map_err(|e|e.to_string())?;
+ let purchase:Option<String>=c.query_row("SELECT code FROM accounts WHERE description LIKE '%purchase%' ORDER BY rowid LIMIT 1",[],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
+ let sales:Option<String>=c.query_row("SELECT code FROM accounts WHERE description LIKE '%sales%' ORDER BY rowid LIMIT 1",[],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
+ let purchase_moves:f64=if purchase.as_deref()==Some(a.code.as_str()){c.query_row("SELECT COALESCE(SUM(total),0) FROM challans WHERE type='PURCHASE'",[],|r|r.get(0)).map_err(|e|e.to_string())?}else{0.0};
+ let sales_moves:f64=if sales.as_deref()==Some(a.code.as_str()){-c.query_row::<f64,_,_>("SELECT COALESCE(SUM(total),0) FROM challans WHERE type='SALE'",[],|r|r.get(0)).map_err(|e|e.to_string())?}else{0.0};
+ let party_moves:f64=c.query_row("SELECT COALESCE(SUM(CASE WHEN type='PURCHASE' THEN -total ELSE total END),0) FROM challans WHERE party=?1",[&a.code],|r|r.get(0)).map_err(|e|e.to_string())?;
+ let cheque_moves:f64=c.query_row("SELECT COALESCE(SUM(CASE WHEN direction='PAYMENT' AND party=?1 THEN amount WHEN direction='RECEIPT' AND party=?1 THEN -amount WHEN direction='PAYMENT' AND bank_account_code=?1 THEN -amount WHEN direction='RECEIPT' AND bank_account_code=?1 THEN amount ELSE 0 END),0) FROM cheques WHERE status='CLEARED' AND direction IN ('PAYMENT','RECEIPT') AND cleared_date<>''",[&a.code],|r|r.get(0)).map_err(|e|e.to_string())?;
+ Ok(opening+vouchers+purchase_moves+sales_moves+party_moves+cheque_moves)
+}
+fn item_attributes(c:&Connection)->Result<ItemAttributes,String>{let brands={let mut s=c.prepare("SELECT name FROM item_brands ORDER BY name COLLATE NOCASE").map_err(|e|e.to_string())?;s.query_map([],|r|r.get(0)).map_err(|e|e.to_string())?.collect::<Result<Vec<String>,_>>().map_err(|e|e.to_string())?};let categories={let mut s=c.prepare("SELECT name FROM item_categories ORDER BY name COLLATE NOCASE").map_err(|e|e.to_string())?;s.query_map([],|r|r.get(0)).map_err(|e|e.to_string())?.collect::<Result<Vec<String>,_>>().map_err(|e|e.to_string())?};Ok(ItemAttributes{brands,categories})}
+fn item_categories(c:&Connection)->Result<Vec<ItemCategory>,String>{let mut s=c.prepare("SELECT rowid,name,description FROM item_categories ORDER BY name COLLATE NOCASE").map_err(|e|e.to_string())?;s.query_map([],|r|Ok(ItemCategory{id:r.get(0)?,name:r.get(1)?,description:r.get(2)?})).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())}
+fn item_brand_usage(c:&Connection,name:&str)->Result<ItemBrandUsage,String>{let items=c.query_row("SELECT COUNT(DISTINCT item_code) FROM item_brand_assignments WHERE brand=?1",[name],|r|r.get(0)).map_err(|e|e.to_string())?;let challan_lines=c.query_row("SELECT COUNT(*) FROM challan_lines WHERE brand=?1",[name],|r|r.get(0)).map_err(|e|e.to_string())?;Ok(ItemBrandUsage{items,challan_lines})}
+fn item_stock_breakdown(c:&Connection,code:&str)->Result<Vec<ItemStockBreakdown>,String>{let mut s=c.prepare("SELECT brand,category,location,SUM(quantity) FROM stock_movements WHERE item_code=?1 GROUP BY brand,category,location HAVING ABS(SUM(quantity))>0.0000001 ORDER BY brand COLLATE NOCASE,category COLLATE NOCASE,location COLLATE NOCASE").map_err(|e|e.to_string())?;s.query_map([code],|r|Ok(ItemStockBreakdown{brand:r.get(0)?,category:r.get(1)?,location:r.get(2)?,quantity:r.get(3)?})).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())}
+fn item_by_code(c:&Connection,code:&str)->Result<Option<Item>,String>{let row=c.query_row("SELECT code,description,unit,item_rate,sale_rate,purchase_rate,COALESCE((SELECT SUM(quantity) FROM stock_movements WHERE item_code=items.code),0) FROM items WHERE code=?1",[code],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,f64>(3)?,r.get::<_,f64>(4)?,r.get::<_,f64>(5)?,r.get::<_,f64>(6)?))).optional().map_err(|e|e.to_string())?;let Some((code,description,unit,item_rate,sale_rate,purchase_rate,stock_quantity))=row else{return Ok(None)};let brands={let mut s=c.prepare("SELECT brand FROM item_brand_assignments WHERE item_code=?1 ORDER BY brand COLLATE NOCASE").map_err(|e|e.to_string())?;s.query_map([&code],|r|r.get(0)).map_err(|e|e.to_string())?.collect::<Result<Vec<String>,_>>().map_err(|e|e.to_string())?};let categories={let mut s=c.prepare("SELECT category FROM item_category_assignments WHERE item_code=?1 ORDER BY category COLLATE NOCASE").map_err(|e|e.to_string())?;s.query_map([&code],|r|r.get(0)).map_err(|e|e.to_string())?.collect::<Result<Vec<String>,_>>().map_err(|e|e.to_string())?};let stock_breakdown=item_stock_breakdown(c,&code)?;Ok(Some(Item{code,description,unit,item_rate,sale_rate,purchase_rate,stock_quantity,brands,categories,stock_breakdown}))}
+fn account_code_next(tx:&rusqlite::Transaction<'_>,parent:&str)->Result<String,String>{
+ let root_codes:Vec<String>={let mut s=tx.prepare("SELECT code FROM accounts WHERE parent_code IS NULL").map_err(|e|e.to_string())?;s.query_map([],|r|r.get::<_,String>(0)).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?};
+ if parent.is_empty(){let roots:Vec<i64>=root_codes.iter().filter(|c|c.chars().all(|x|x.is_ascii_digit())).filter_map(|c|c.parse().ok()).collect();let legacy:Vec<i64>=roots.iter().copied().filter(|n|n.to_string().len()==4).collect();if !roots.iter().any(|n|n.to_string().len()==1){if let Some(next)=legacy.iter().max().map(|n|n+1000){if next.to_string().len()==4{return Ok(next.to_string())}}}}
+ if parent.len()==4{let parent_of_parent:Option<String>=tx.query_row("SELECT parent_code FROM accounts WHERE code=?1",[parent],|r|r.get(0)).optional().map_err(|e|e.to_string())?;let children:Vec<i64>={let mut s=tx.prepare("SELECT code FROM accounts WHERE parent_code=?1").map_err(|e|e.to_string())?;let rows=s.query_map([parent],|r|r.get::<_,String>(0)).map_err(|e|e.to_string())?;rows.filter_map(|r|r.ok()?.parse::<i64>().ok()).filter(|n|n.to_string().len()==4).collect()};if parent_of_parent.is_none(){if let Some(next)=children.iter().max().map(|n|n+100){if next.to_string().len()==4{return Ok(next.to_string())}}if let Ok(n)=parent.parse::<i64>(){let next=n+100;if next.to_string().len()==4{return Ok(next.to_string())}}}else{if let Some(next)=children.iter().max().map(|n|n+1){if next.to_string().len()==4{return Ok(next.to_string())}}if let Ok(n)=parent.parse::<i64>(){let next=n+1;if next.to_string().len()==4{return Ok(next.to_string())}}}}
+ let segment=if parent.len()==4&&parent.ends_with("00"){100}else if parent.len()==4{4}else if parent.len()==2{2}else if parent.len()==1{1}else{2};let codes:Vec<String>=if parent.is_empty(){root_codes}else{let mut s=tx.prepare("SELECT code FROM accounts WHERE parent_code=?1").map_err(|e|e.to_string())?;s.query_map([parent],|r|r.get::<_,String>(0)).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?};let suffixes:Vec<i64>=codes.iter().filter(|c|c.chars().all(|x|x.is_ascii_digit())&&c.starts_with(parent)).filter_map(|c|c.get(parent.len()..)?.parse().ok()).filter(|n:&i64|n.to_string().len()<=segment).collect();let next=suffixes.iter().max().copied().unwrap_or(0)+1;let suffix=format!("{next:0width$}",width=segment);if suffix.len()>segment||(parent.is_empty()&&next>9){return Err("No account codes remain at this level".into())}Ok(format!("{parent}{suffix}"))
+}
+
+#[tauri::command(rename="accounts:save")]
+fn accounts_save(value:serde_json::Value,db:tauri::State<'_,OfficeDb>)->Result<Account,String>{accounts_save_impl(value, &db)}
+fn accounts_save_impl(value:serde_json::Value,db:&OfficeDb)->Result<Account,String>{let mut c=db.0.lock().map_err(|e|e.to_string())?;let tx=c.transaction().map_err(|e|e.to_string())?;let requested=json_string(&value,"code","").trim().to_owned();let before=if requested.is_empty(){None}else{load_account(&tx,&requested)?.map(|a|serde_json::to_value(a).unwrap())};let parent_raw=json_string(&value,"parentCode","").trim().to_owned();let proposed=serde_json::json!({"description":required(&json_string(&value,"description",""),"Description")?,"parentCode":if parent_raw.is_empty(){serde_json::Value::Null}else{serde_json::Value::String(parent_raw.clone())},"openingBalance":nonnegative(json_number(&value,"openingBalance",0.0),"Opening balance")?,"openingBalanceSide":json_string(&value,"openingBalanceSide","DEBIT").to_uppercase(),"phoneNo":json_string(&value,"phoneNo",""),"ntnNumber":json_string(&value,"ntnNumber",""),"mobileNo":json_string(&value,"mobileNo",""),"gstNo":json_string(&value,"gstNo",""),"address":json_string(&value,"address",""),"bankName":json_string(&value,"bankName",before.as_ref().and_then(|a|a["bankName"].as_str()).unwrap_or("")),"bankBranch":json_string(&value,"bankBranch",before.as_ref().and_then(|a|a["bankBranch"].as_str()).unwrap_or(""))});let merged=if value.get("__baseline").is_some(){merge_fields(before,value.get("__baseline"),proposed,&[("description",false),("parentCode",false),("openingBalance",true),("openingBalanceSide",false),("phoneNo",false),("ntnNumber",false),("mobileNo",false),("gstNo",false),("address",false),("bankName",false),("bankBranch",false)],"account")?}else{proposed};let description=required(merged["description"].as_str().unwrap_or(""),"Description")?;let parent=merged["parentCode"].as_str().filter(|s|!s.is_empty()).map(str::to_owned);let code=if requested.is_empty(){account_code_next(&tx,parent.as_deref().unwrap_or(""))?}else{requested};let side=merged["openingBalanceSide"].as_str().unwrap_or("DEBIT");if side!="DEBIT"&&side!="CREDIT"{return Err("Opening balance side must be debit or credit".into())}if parent.as_deref()==Some(code.as_str()){return Err("An account cannot be its own parent".into())}if let Some(p)=parent.as_deref(){if load_account(&tx,p)?.is_none(){return Err("Parent account does not exist".into())}let mut ancestor=Some(p.to_owned());while let Some(a)=ancestor{if a==code{return Err("An account cannot be placed beneath one of its descendants".into())}ancestor=load_account(&tx,&a)?.and_then(|x|x.parent_code)}}let balance=nonnegative(merged["openingBalance"].as_f64().unwrap_or(0.0),"Opening balance")?;let args=rusqlite::params![code,description,parent,balance,side,merged["phoneNo"].as_str().unwrap_or(""),merged["ntnNumber"].as_str().unwrap_or(""),merged["mobileNo"].as_str().unwrap_or(""),merged["gstNo"].as_str().unwrap_or(""),merged["address"].as_str().unwrap_or(""),merged["bankName"].as_str().unwrap_or(""),merged["bankBranch"].as_str().unwrap_or("")];let exists=load_account(&tx,&code)?.is_some();if exists{tx.execute("UPDATE accounts SET description=?2,parent_code=?3,opening_balance=?4,opening_balance_side=?5,phone_no=?6,ntn_number=?7,mobile_no=?8,gst_no=?9,address=?10,bank_name=?11,bank_branch=?12 WHERE code=?1",args).map_err(|e|e.to_string())?;audit(&tx,"ACCOUNT_UPDATE",&code)?}else{tx.execute("INSERT INTO accounts(code,description,parent_code,opening_balance,opening_balance_side,phone_no,ntn_number,mobile_no,gst_no,address,bank_name,bank_branch) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",args).map_err(|e|e.to_string())?;audit(&tx,"ACCOUNT_SAVE",&code)?}let result=load_account(&tx,&code)?.ok_or("Account save failed")?;tx.commit().map_err(|e|e.to_string())?;Ok(result)}
+#[tauri::command(rename="accounts:remove")]
+fn accounts_remove(code:String,db:tauri::State<'_,OfficeDb>)->Result<(),String>{accounts_remove_impl(code, &db)}
+fn accounts_remove_impl(code:String,db:&OfficeDb)->Result<(),String>{let mut c=db.0.lock().map_err(|e|e.to_string())?;let tx=c.transaction().map_err(|e|e.to_string())?;if tx.query_row("SELECT EXISTS(SELECT 1 FROM accounts WHERE parent_code=?1)",[&code],|r|r.get::<_,bool>(0)).map_err(|e|e.to_string())?{return Err("Delete child accounts first".into())}if tx.query_row("SELECT EXISTS(SELECT 1 FROM cheques WHERE party=?1 OR bank_account_code=?1)",[&code],|r|r.get::<_,bool>(0)).map_err(|e|e.to_string())?{return Err("This account is assigned to a cheque and cannot be deleted".into())}if tx.execute("DELETE FROM accounts WHERE code=?1",[&code]).map_err(|e|e.to_string())?==0{return Err("Account does not exist".into())}audit(&tx,"ACCOUNT_DELETE",&code)?;tx.commit().map_err(|e|e.to_string())}
+
+#[tauri::command(rename="items:category:save")]
+fn items_save_category(value:serde_json::Value,db:tauri::State<'_,OfficeDb>)->Result<Vec<ItemCategory>,String>{items_save_category_impl(value, &db)}
+fn items_save_category_impl(value:serde_json::Value,db:&OfficeDb)->Result<Vec<ItemCategory>,String>{let mut c=db.0.lock().map_err(|e|e.to_string())?;let tx=c.transaction().map_err(|e|e.to_string())?;let name=required(&json_string(&value,"name",""),"Category")?;let description=json_string(&value,"description","").trim().to_owned();let original=json_string(&value,"originalName","").trim().to_owned();if name.len()>100{return Err("Category names must be 100 characters or fewer".into())}if description.len()>500{return Err("Category descriptions must be 500 characters or fewer".into())}if !original.is_empty()&&original.to_lowercase()!=name.to_lowercase(){if !tx.query_row("SELECT EXISTS(SELECT 1 FROM item_categories WHERE name=?1)",[&original],|r|r.get::<_,bool>(0)).map_err(|e|e.to_string())?{return Err("Category does not exist".into())}tx.execute("INSERT OR IGNORE INTO item_categories(name,description) VALUES(?1,?2)",rusqlite::params![name,description]).map_err(|e|e.to_string())?;tx.execute("UPDATE items SET category=?1 WHERE category=?2",rusqlite::params![name,original]).map_err(|e|e.to_string())?;tx.execute("INSERT OR IGNORE INTO item_category_assignments(item_code,category) SELECT item_code,?1 FROM item_category_assignments WHERE category=?2",rusqlite::params![name,original]).map_err(|e|e.to_string())?;tx.execute("DELETE FROM item_category_assignments WHERE category=?1",[&original]).map_err(|e|e.to_string())?;tx.execute("DELETE FROM item_categories WHERE name=?1",[&original]).map_err(|e|e.to_string())?;tx.execute("UPDATE item_categories SET description=?1 WHERE name=?2",rusqlite::params![description,name]).map_err(|e|e.to_string())?;}else{tx.execute("INSERT INTO item_categories(name,description) VALUES(?1,?2) ON CONFLICT(name) DO UPDATE SET description=excluded.description",rusqlite::params![name,description]).map_err(|e|e.to_string())?;}audit(&tx,if original.is_empty(){"ITEM_CATEGORY_SAVE"}else{"ITEM_CATEGORY_UPDATE"},&name)?;let result=item_categories(&tx)?;tx.commit().map_err(|e|e.to_string())?;Ok(result)}
+#[tauri::command(rename="items:attribute:add")]
+fn items_add_attribute(value:serde_json::Value,db:tauri::State<'_,OfficeDb>)->Result<ItemAttributes,String>{items_add_attribute_impl(value, &db)}
+fn items_add_attribute_impl(value:serde_json::Value,db:&OfficeDb)->Result<ItemAttributes,String>{let kind=json_string(&value,"kind","").to_lowercase();let name=required(&json_string(&value,"value",""),if kind=="brand"{"Brand"}else{"Category"})?;if name.len()>100{return Err("Brand and category names must be 100 characters or fewer".into())}if kind!="brand"&&kind!="category"{return Err("Choose a brand or category field".into())}let table=if kind=="brand"{"item_brands"}else{"item_categories"};let action=if kind=="brand"{"ITEM_BRAND_SAVE"}else{"ITEM_CATEGORY_SAVE"};let mut c=db.0.lock().map_err(|e|e.to_string())?;let tx=c.transaction().map_err(|e|e.to_string())?;if tx.execute(&format!("INSERT OR IGNORE INTO {table}(name) VALUES(?1)"),[&name]).map_err(|e|e.to_string())?!=0{audit(&tx,action,&name)?}let result=item_attributes(&tx)?;tx.commit().map_err(|e|e.to_string())?;Ok(result)}
+#[tauri::command(rename="items:brand:rename")]
+fn items_rename_brand(old_name:String,new_name:String,db:tauri::State<'_,OfficeDb>)->Result<ItemAttributes,String>{items_rename_brand_impl(old_name,new_name,&db)}
+fn items_rename_brand_impl(old_name:String,new_name:String,db:&OfficeDb)->Result<ItemAttributes,String>{let old=required(&old_name,"Brand")?;let next=required(&new_name,"Brand")?;let mut c=db.0.lock().map_err(|e|e.to_string())?;let tx=c.transaction().map_err(|e|e.to_string())?;if old.to_lowercase()==next.to_lowercase(){let result=item_attributes(&tx)?;tx.commit().map_err(|e|e.to_string())?;return Ok(result)}if next.len()>100{return Err("Brand names must be 100 characters or fewer".into())}if !tx.query_row("SELECT EXISTS(SELECT 1 FROM item_brands WHERE name=?1)",[&old],|r|r.get::<_,bool>(0)).map_err(|e|e.to_string())?{return Err("Brand does not exist".into())}tx.execute("INSERT OR IGNORE INTO item_brands(name) VALUES(?1)",[&next]).map_err(|e|e.to_string())?;tx.execute("UPDATE items SET brand=?1 WHERE brand=?2",rusqlite::params![next,old]).map_err(|e|e.to_string())?;tx.execute("INSERT OR IGNORE INTO item_brand_assignments(item_code,brand) SELECT item_code,?1 FROM item_brand_assignments WHERE brand=?2",rusqlite::params![next,old]).map_err(|e|e.to_string())?;tx.execute("DELETE FROM item_brand_assignments WHERE brand=?1",[&old]).map_err(|e|e.to_string())?;tx.execute("DELETE FROM item_brands WHERE name=?1",[&old]).map_err(|e|e.to_string())?;audit(&tx,"ITEM_BRAND_RENAME",&format!("{old} → {next}"))?;let result=item_attributes(&tx)?;tx.commit().map_err(|e|e.to_string())?;Ok(result)}
+#[tauri::command(rename="items:brand:delete")]
+fn items_delete_brand(name:String,db:tauri::State<'_,OfficeDb>)->Result<ItemBrandDeletion,String>{items_delete_brand_impl(name, &db)}
+fn items_delete_brand_impl(name:String,db:&OfficeDb)->Result<ItemBrandDeletion,String>{let name=required(&name,"Brand")?;let mut c=db.0.lock().map_err(|e|e.to_string())?;let tx=c.transaction().map_err(|e|e.to_string())?;let usage=item_brand_usage(&tx,&name)?;if tx.execute("DELETE FROM item_brands WHERE name=?1",[&name]).map_err(|e|e.to_string())?==0{return Err("Brand does not exist".into())}audit(&tx,"ITEM_BRAND_DELETE",&name)?;let attributes=item_attributes(&tx)?;tx.commit().map_err(|e|e.to_string())?;Ok(ItemBrandDeletion{attributes,usage})}
+#[tauri::command(rename="items:category:rename")]
+fn items_rename_category(old_name:String,new_name:String,db:tauri::State<'_,OfficeDb>)->Result<ItemAttributes,String>{items_rename_category_impl(old_name, new_name, &db)}
+fn items_rename_category_impl(old_name:String,new_name:String,db:&OfficeDb)->Result<ItemAttributes,String>{let old=required(&old_name,"Category")?;let next=required(&new_name,"Category")?;let mut c=db.0.lock().map_err(|e|e.to_string())?;let tx=c.transaction().map_err(|e|e.to_string())?;if old.to_lowercase()==next.to_lowercase(){let result=item_attributes(&tx)?;tx.commit().map_err(|e|e.to_string())?;return Ok(result)}if next.len()>100{return Err("Category names must be 100 characters or fewer".into())}if !tx.query_row("SELECT EXISTS(SELECT 1 FROM item_categories WHERE name=?1)",[&old],|r|r.get::<_,bool>(0)).map_err(|e|e.to_string())?{return Err("Category does not exist".into())}tx.execute("INSERT OR IGNORE INTO item_categories(name) VALUES(?1)",[&next]).map_err(|e|e.to_string())?;tx.execute("UPDATE items SET category=?1 WHERE category=?2",rusqlite::params![next,old]).map_err(|e|e.to_string())?;tx.execute("INSERT OR IGNORE INTO item_category_assignments(item_code,category) SELECT item_code,?1 FROM item_category_assignments WHERE category=?2",rusqlite::params![next,old]).map_err(|e|e.to_string())?;tx.execute("DELETE FROM item_category_assignments WHERE category=?1",[&old]).map_err(|e|e.to_string())?;tx.execute("DELETE FROM item_categories WHERE name=?1",[&old]).map_err(|e|e.to_string())?;audit(&tx,"ITEM_CATEGORY_RENAME",&format!("{old} → {next}"))?;let result=item_attributes(&tx)?;tx.commit().map_err(|e|e.to_string())?;Ok(result)}
+#[tauri::command(rename="items:category:delete")]
+fn items_delete_category(name:String,db:tauri::State<'_,OfficeDb>)->Result<ItemAttributes,String>{items_delete_category_impl(name, &db)}
+fn items_delete_category_impl(name:String,db:&OfficeDb)->Result<ItemAttributes,String>{let name=required(&name,"Category")?;let mut c=db.0.lock().map_err(|e|e.to_string())?;let tx=c.transaction().map_err(|e|e.to_string())?;if tx.query_row("SELECT EXISTS(SELECT 1 FROM item_category_assignments WHERE category=?1)",[&name],|r|r.get::<_,bool>(0)).map_err(|e|e.to_string())?{return Err("Remove this category from items before deleting it".into())}if tx.execute("DELETE FROM item_categories WHERE name=?1",[&name]).map_err(|e|e.to_string())?==0{return Err("Category does not exist".into())}audit(&tx,"ITEM_CATEGORY_DELETE",&name)?;let result=item_attributes(&tx)?;tx.commit().map_err(|e|e.to_string())?;Ok(result)}
+#[tauri::command(rename="items:save")]
+fn items_save(value:serde_json::Value,db:tauri::State<'_,OfficeDb>)->Result<Item,String>{items_save_impl(value, &db)}
+fn items_save_impl(value:serde_json::Value,db:&OfficeDb)->Result<Item,String>{let mut c=db.0.lock().map_err(|e|e.to_string())?;let tx=c.transaction().map_err(|e|e.to_string())?;let code=required(&json_string(&value,"code",""),"Item code")?;let description=required(&json_string(&value,"description",""),"Description")?;let unit={let u=json_string(&value,"unit","Unit").trim().to_owned();if u.is_empty(){"Unit".to_owned()}else{u}};let item_rate=nonnegative(json_number(&value,"itemRate",json_number(&value,"saleRate",0.0)),"Item rate")?;let sale_rate=nonnegative(json_number(&value,"saleRate",0.0),"Sale rate")?;let purchase_rate=nonnegative(json_number(&value,"purchaseRate",0.0),"Purchase rate")?;let exists=item_by_code(&tx,&code)?;let proposed=serde_json::json!({"description":description,"unit":unit,"itemRate":item_rate,"saleRate":sale_rate,"purchaseRate":purchase_rate});let merged=if value.get("__baseline").is_some(){merge_fields(exists.as_ref().map(serde_json::to_value).transpose().map_err(|e|e.to_string())?,value.get("__baseline"),proposed,&[("description",false),("unit",false),("itemRate",true),("saleRate",true),("purchaseRate",true)],"item")?}else{proposed};let brands=value.get("brands").and_then(|a|a.as_array()).cloned().unwrap_or_default().into_iter().map(|x|required(x.as_str().unwrap_or(""),"Brand")).collect::<Result<Vec<_>,_>>()?;let cats=value.get("categories").and_then(|a|a.as_array()).cloned().unwrap_or_default().into_iter().map(|x|required(x.as_str().unwrap_or(""),"Category")).collect::<Result<Vec<_>,_>>()?;let brands:Vec<String>=brands.into_iter().collect::<std::collections::BTreeSet<_>>().into_iter().collect();let cats:Vec<String>=cats.into_iter().collect::<std::collections::BTreeSet<_>>().into_iter().collect();let quantity=json_number(&value,"quantityToAdd",0.0);let quantity=if value.get("quantityToAdd").is_none_or(|x|x.is_null()||x.as_str()==Some("")){0.0}else{nonnegative(quantity,"Quantity to add")?};let location=if quantity>0.0{known_location(&tx,&json_string(&value,"location",""),"Location")?}else{String::new()};if exists.is_some(){tx.execute("UPDATE items SET description=?1,unit=?2,item_rate=?3,sale_rate=?4,purchase_rate=?5,brand='',category='' WHERE code=?6",rusqlite::params![merged["description"].as_str().unwrap_or(""),merged["unit"].as_str().unwrap_or("Unit"),merged["itemRate"].as_f64().unwrap_or(0.0),merged["saleRate"].as_f64().unwrap_or(0.0),merged["purchaseRate"].as_f64().unwrap_or(0.0),code]).map_err(|e|e.to_string())?;audit(&tx,"ITEM_UPDATE",&code)?}else{tx.execute("INSERT INTO items(code,description,unit,item_rate,sale_rate,purchase_rate,brand,category) VALUES(?1,?2,?3,?4,?5,?6,'','')",rusqlite::params![code,description,unit,item_rate,sale_rate,purchase_rate]).map_err(|e|e.to_string())?;audit(&tx,"ITEM_SAVE",&code)?}for b in &brands{tx.execute("INSERT OR IGNORE INTO item_brands(name) VALUES(?1)",[b]).map_err(|e|e.to_string())?;}for cat in &cats{tx.execute("INSERT OR IGNORE INTO item_categories(name) VALUES(?1)",[cat]).map_err(|e|e.to_string())?;}tx.execute("DELETE FROM item_brand_assignments WHERE item_code=?1",[&code]).map_err(|e|e.to_string())?;tx.execute("DELETE FROM item_category_assignments WHERE item_code=?1",[&code]).map_err(|e|e.to_string())?;for b in &brands{tx.execute("INSERT INTO item_brand_assignments(item_code,brand) VALUES(?1,?2)",rusqlite::params![code,b]).map_err(|e|e.to_string())?;}for cat in &cats{tx.execute("INSERT INTO item_category_assignments(item_code,category) VALUES(?1,?2)",rusqlite::params![code,cat]).map_err(|e|e.to_string())?;}if quantity>0.0{let rate=merged["purchaseRate"].as_f64().unwrap_or(0.0);let date:String=tx.query_row("SELECT date('now')",[],|r|r.get(0)).map_err(|e|e.to_string())?;tx.execute("INSERT INTO stock_movements(date,document,type,item_code,location,quantity,rate,amount) VALUES(?1,'OPENING','OPENING',?2,?3,?4,?5,?6)",rusqlite::params![date,code,location,quantity,rate,quantity*rate]).map_err(|e|e.to_string())?;audit(&tx,"OPENING_BALANCE_SAVE",&format!("{code} · {location} · {quantity}"))?}let result=item_by_code(&tx,&code)?.ok_or("Item save failed")?;tx.commit().map_err(|e|e.to_string())?;Ok(result)}
+#[tauri::command(rename="items:remove")]
+fn items_remove(code:String,db:tauri::State<'_,OfficeDb>)->Result<(),String>{items_remove_impl(code, &db)}
+fn items_remove_impl(code:String,db:&OfficeDb)->Result<(),String>{let mut c=db.0.lock().map_err(|e|e.to_string())?;let tx=c.transaction().map_err(|e|e.to_string())?;let lines:i64=tx.query_row("SELECT COUNT(*) FROM challan_lines WHERE item_code=?1",[&code],|r|r.get(0)).map_err(|e|e.to_string())?;let movements:i64=tx.query_row("SELECT COUNT(*) FROM stock_movements WHERE item_code=?1",[&code],|r|r.get(0)).map_err(|e|e.to_string())?;let transfers:i64=tx.query_row("SELECT COUNT(*) FROM stock_transfers WHERE item_code=?1",[&code],|r|r.get(0)).map_err(|e|e.to_string())?;let refs=[("challan line",lines),("stock movement",movements),("stock transfer",transfers)];let used:Vec<String>=refs.iter().filter(|(_,n)|*n>0).map(|(label,n)|format!("{n} {label}{}",if *n==1{""}else{"s"})).collect();if !used.is_empty(){return Err(format!("Cannot delete item {code}: it is still referenced by {}. Remove or reassign those records first; linked transaction history must be cleared before the item can be deleted.",used.join(", ")))}if tx.execute("DELETE FROM items WHERE code=?1",[&code]).map_err(|e|e.to_string())?==0{return Err("Item does not exist".into())}audit(&tx,"ITEM_DELETE",&code)?;tx.commit().map_err(|e|e.to_string())}
+
+
+#[derive(serde::Deserialize)]#[serde(rename_all="camelCase")]struct LocationInput{name:String,original_name:Option<String>}
+#[derive(serde::Deserialize)]#[serde(rename_all="camelCase")]struct OpeningInput{id:Option<i64>,item_code:String,location:String,quantity:f64,date:String,rate:f64}
+#[derive(serde::Deserialize)]#[serde(rename_all="camelCase")]struct TransferInput{item_code:String,from_location:String,to_location:String,quantity:f64,#[serde(default)]brand:String,#[serde(default)]category:String}
+#[derive(serde::Deserialize)]#[serde(rename_all="camelCase")]struct TransferUpdateInput{transfer_id:String,item_code:String,from_location:String,to_location:String,quantity:f64,#[serde(default)]brand:String,#[serde(default)]category:String}
+#[derive(Serialize)]#[serde(rename_all="camelCase")]struct OpeningSaved{item_code:String,location:String,quantity:f64,rate:f64,amount:f64}
+#[derive(Serialize)]#[serde(rename_all="camelCase")]struct TransferSaved{transfer_id:String,date:String,item_code:String,from_location:String,to_location:String,quantity:f64,brand:String,category:String}
+
+#[tauri::command(rename="ids:next")]
+fn ids_next(entity:String,db:tauri::State<'_,OfficeDb>)->Result<String,String>{ids_next_impl(entity,&db)}
+fn ids_next_impl(entity:String,db:&OfficeDb)->Result<String,String>{
+ let specs=[("account","accounts","code","ACC"),("item","items","code","ITM"),("purchaseChallan","challans","number","PUR"),("saleChallan","challans","number","SAL"),("cheque","cheques","number","CHQ"),("transfer","stock_transfers","transfer_id","TRF"),("voucher","vouchers","number","VCH")];let (table,col,prefix)=specs.iter().find(|x|x.0==entity).map(|x|(x.1,x.2,x.3)).ok_or("Unknown ID type")?;let mut c=db.0.lock().map_err(|e|e.to_string())?;let tx=c.transaction().map_err(|e|e.to_string())?;let mut q=tx.prepare(&format!("SELECT {col} FROM {table} WHERE {col} LIKE ?1")).map_err(|e|e.to_string())?;let ids=q.query_map([format!("{prefix}-%")],|r|r.get::<_,String>(0)).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;drop(q);let max=ids.iter().filter_map(|s|s.strip_prefix(&format!("{prefix}-"))?.parse::<i64>().ok()).max().unwrap_or(0);let stored:i64=tx.query_row("SELECT COALESCE((SELECT last_number FROM id_sequences WHERE entity=?1),0)",[&entity],|r|r.get(0)).map_err(|e|e.to_string())?;let next=max.max(stored)+1;tx.execute("INSERT INTO id_sequences(entity,last_number) VALUES(?1,?2) ON CONFLICT(entity) DO UPDATE SET last_number=excluded.last_number",rusqlite::params![entity,next]).map_err(|e|e.to_string())?;tx.commit().map_err(|e|e.to_string())?;Ok(format!("{prefix}-{next:05}"))
+}
+
+#[tauri::command(rename="company:path-for-file")]
+fn company_path_for_file(app: tauri::AppHandle) -> Result<Option<String>, String> {
+  let selected = app.dialog().file().set_title("Choose company logo").add_filter("Image", &["png", "jpg", "jpeg", "webp"]).blocking_pick_file();
+  Ok(selected.map(|p| p.into_path().map(|v| v.to_string_lossy().into_owned())).transpose().map_err(|e| e.to_string())?)
+}
+
+#[tauri::command(rename="reports:export-pdf")]
+fn reports_export_pdf(file_name: String, landscape: bool, content: String, app: tauri::AppHandle, state: tauri::State<'_, AuthState>) -> Result<serde_json::Value, String> {
+  let auth=state.0.lock().map_err(|e|e.to_string())?;
+  let session=auth.session.as_ref().ok_or("Please sign in to continue")?;
+  if !session.permissions.iter().any(|p|p=="Reports") { return Err("Your account does not have permission for this operation".into()); }
+  drop(auth);
+  let safe=file_name.chars().map(|c| if c.is_ascii_alphanumeric()||c=='-'||c=='_' {c} else {'-'}).take(100).collect::<String>();
+  let Some(path)=app.dialog().file().set_title("Export report as PDF").set_file_name(format!("{}.pdf",if safe.is_empty(){"report"}else{&safe})).add_filter("PDF document", &["pdf"]).blocking_save_file() else { return Ok(serde_json::json!({"canceled":true})); };
+  let path=path.into_path().map_err(|e|e.to_string())?;
+  let text=content.lines().take(55).map(|line| line.chars().filter(|c| c.is_ascii() && (*c as u8)>=32).collect::<String>()).collect::<Vec<_>>();
+  let escape=|s:&str|s.replace('\\',"\\\\").replace('(',"\\(").replace(')',"\\)");
+  let mut stream=String::from("BT /F1 9 Tf 40 800 Td 12 TL\n");
+  for line in text { stream.push_str(&format!("({}) Tj T*\n",escape(&line))); }
+  stream.push_str("ET");
+  let objects=vec!["<< /Type /Catalog /Pages 2 0 R >>".to_string(),"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",if landscape{"1190"}else{"595"}),"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),format!("<< /Length {} >>\nstream\n{}\nendstream",stream.len(),stream)];
+  let mut pdf=String::from("%PDF-1.4\n"); let mut offsets=vec![0usize];
+  for (i,obj) in objects.iter().enumerate(){ offsets.push(pdf.len()); pdf.push_str(&format!("{} 0 obj\n{}\nendobj\n",i+1,obj)); }
+  let xref=pdf.len(); pdf.push_str(&format!("xref\n0 {}\n0000000000 65535 f \n",objects.len()+1)); for off in offsets.iter().skip(1){pdf.push_str(&format!("{off:010} 00000 n \n"));} pdf.push_str(&format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n",objects.len()+1,xref));
+  std::fs::write(&path,pdf.as_bytes()).map_err(|e|e.to_string())?;
+  Ok(serde_json::json!({"canceled":false,"path":path.to_string_lossy()}))
+}
+
+#[tauri::command(rename="company:save")]
+fn company_save(value:CompanyProfile,db:tauri::State<'_,OfficeDb>)->Result<CompanyProfile,String>{company_save_impl(value,&db)}
+fn company_save_impl(value:CompanyProfile,db:&OfficeDb)->Result<CompanyProfile,String>{let name=required(&value.name,"Company name")?;let profile=CompanyProfile{name,address:value.address.trim().into(),phone:value.phone.trim().into(),fiscal_year:value.fiscal_year.trim().into(),logo_path:value.logo_path.trim().into()};let mut c=db.0.lock().map_err(|e|e.to_string())?;let tx=c.transaction().map_err(|e|e.to_string())?;let exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM company_profile WHERE id=1 AND trim(name)<>'')",[],|r|r.get(0)).map_err(|e|e.to_string())?;tx.execute("INSERT INTO company_profile(id,name,address,phone,fiscal_year,logo_path) VALUES(1,?1,?2,?3,?4,?5) ON CONFLICT(id) DO UPDATE SET name=excluded.name,address=excluded.address,phone=excluded.phone,fiscal_year=excluded.fiscal_year,logo_path=excluded.logo_path",rusqlite::params![profile.name,profile.address,profile.phone,profile.fiscal_year,profile.logo_path]).map_err(|e|e.to_string())?;audit(&tx,if exists{"COMPANY_PROFILE_UPDATE"}else{"COMPANY_PROFILE_SAVE"},&profile.name)?;tx.commit().map_err(|e|e.to_string())?;Ok(profile)}
+
+#[tauri::command(rename="locations:save")]
+fn locations_save(value:serde_json::Value,db:tauri::State<'_,OfficeDb>)->Result<String,String>{locations_save_impl(value, &db)}
+fn locations_save_impl(value:serde_json::Value,db:&OfficeDb)->Result<String,String>{let (raw,original)=if let Some(s)=value.as_str(){(s.to_owned(),None)}else{let v:LocationInput=serde_json::from_value(value).map_err(|e|e.to_string())?;(v.name,v.original_name)};let name=required(&raw,"Location name")?.split_whitespace().collect::<Vec<_>>().join(" ");if name.len()>100{return Err("Location name must be 100 characters or fewer".into())}let original=original.unwrap_or_default().trim().to_owned();let mut c=db.0.lock().map_err(|e|e.to_string())?;let tx=c.transaction().map_err(|e|e.to_string())?;if !original.is_empty(){let exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM locations WHERE name=?1)",[&original],|r|r.get(0)).map_err(|e|e.to_string())?;if !exists{return Err("Location does not exist".into())}let duplicate:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM locations WHERE name=?1 AND name<>?2)",rusqlite::params![name,original],|r|r.get(0)).map_err(|e|e.to_string())?;if duplicate{return Err(format!("Location already exists: {name}"))}tx.execute("UPDATE locations SET name=?1 WHERE name=?2",rusqlite::params![name,original]).map_err(|e|e.to_string())?;for sql in ["UPDATE stock_movements SET location=?1 WHERE location=?2","UPDATE challans SET location=?1 WHERE location=?2","UPDATE stock_transfers SET from_location=?1 WHERE from_location=?2","UPDATE stock_transfers SET to_location=?1 WHERE to_location=?2"]{tx.execute(sql,rusqlite::params![name,original]).map_err(|e|e.to_string())?;}audit(&tx,"LOCATION_RENAME",&format!("{original} → {name}"))?;}else{let exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM locations WHERE name=?1)",[&name],|r|r.get(0)).map_err(|e|e.to_string())?;if exists{return Err(format!("Location already exists: {name}"))}tx.execute("INSERT INTO locations(name) VALUES(?1)",[&name]).map_err(|e|e.to_string())?;audit(&tx,"LOCATION_CREATE",&name)?;}tx.commit().map_err(|e|e.to_string())?;Ok(name)}
+
+#[tauri::command(rename="locations:remove")]
+fn locations_remove(name:String,db:tauri::State<'_,OfficeDb>)->Result<(),String>{locations_remove_impl(name, &db)}
+fn locations_remove_impl(name:String,db:&OfficeDb)->Result<(),String>{let name=required(&name,"Location name")?;let n=name.to_lowercase();let mut c=db.0.lock().map_err(|e|e.to_string())?;let tx=c.transaction().map_err(|e|e.to_string())?;let used:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM stock_movements WHERE lower(trim(location))=?1 UNION ALL SELECT 1 FROM challans WHERE lower(trim(location))=?1 UNION ALL SELECT 1 FROM stock_transfers WHERE lower(trim(from_location))=?1 OR lower(trim(to_location))=?1)",[&n],|r|r.get(0)).map_err(|e|e.to_string())?;if used{return Err("This location has recorded stock or challan activity and cannot be deleted".into())}if tx.execute("DELETE FROM locations WHERE name=?1",[&name]).map_err(|e|e.to_string())?==0{return Err("Location does not exist".into())}audit(&tx,"LOCATION_DELETE",&name)?;tx.commit().map_err(|e|e.to_string())}
+
+#[tauri::command(rename="stock:opening:add")]
+fn stock_add_opening(value:OpeningInput,db:tauri::State<'_,OfficeDb>)->Result<OpeningSaved,String>{stock_add_opening_impl(value,&db)}
+fn stock_add_opening_impl(value:OpeningInput,db:&OfficeDb)->Result<OpeningSaved,String>{let mut c=db.0.lock().map_err(|e|e.to_string())?;let tx=c.transaction().map_err(|e|e.to_string())?;let item=required(&value.item_code,"Item code")?;let item_rate:Option<f64>=tx.query_row("SELECT purchase_rate FROM items WHERE code=?1",[&item],|r|r.get(0)).optional().map_err(|e|e.to_string())?;let fallback=item_rate.ok_or(format!("Unknown item: {item}"))?;let location=known_location(&tx,&value.location,"Location")?;let quantity=positive(value.quantity,"Opening quantity")?;let _=fallback;let rate=nonnegative(value.rate,"Opening rate")?.round();valid_date(&value.date)?;let amount=quantity*rate;tx.execute("INSERT INTO stock_movements(date,document,type,item_code,location,quantity,rate,amount) VALUES(?1,'OPENING','OPENING',?2,?3,?4,?5,?6)",rusqlite::params![value.date,item,location,quantity,rate,amount]).map_err(|e|e.to_string())?;audit(&tx,"OPENING_BALANCE_SAVE",&format!("{item} · {location} · {quantity}"))?;tx.commit().map_err(|e|e.to_string())?;Ok(OpeningSaved{item_code:item,location,quantity,rate,amount})}
+
+#[tauri::command(rename="stock:opening:update")]
+fn stock_update_opening(value:OpeningInput,db:tauri::State<'_,OfficeDb>)->Result<(),String>{stock_update_opening_impl(value, &db)}
+fn stock_update_opening_impl(value:OpeningInput,db:&OfficeDb)->Result<(),String>{let id=value.id.ok_or("Opening balance ID is invalid")?;if id<=0{return Err("Opening balance ID is invalid".into())}let mut c=db.0.lock().map_err(|e|e.to_string())?;let tx=c.transaction().map_err(|e|e.to_string())?;let old:Option<(String,String,f64)>=tx.query_row("SELECT item_code,location,quantity FROM stock_movements WHERE id=?1 AND type='OPENING'",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|e|e.to_string())?;let (old_item,old_loc,old_qty)=old.ok_or("Opening balance does not exist")?;let item=required(&value.item_code,"Item code")?;let found:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM items WHERE code=?1)",[&item],|r|r.get(0)).map_err(|e|e.to_string())?;if !found{return Err(format!("Unknown item: {item}"))}let location=known_location(&tx,&value.location,"Location")?;let quantity=positive(value.quantity,"Opening quantity")?;let rate=nonnegative(value.rate,"Opening rate")?.round();valid_date(&value.date)?;let old_after=stock_at(&tx,&old_item,&old_loc)?-old_qty;if old_item==item&&old_loc==location{if old_after+quantity<0.0{return Err(format!("Cannot edit opening balance: {item} has downstream stock activity at {location}"))}}else{if old_after<0.0{return Err(format!("Cannot move opening balance: {old_item} has downstream stock activity at {old_loc}"))}if stock_at(&tx,&item,&location)?+quantity<0.0{return Err("Opening balance would make stock negative".into())}}tx.execute("UPDATE stock_movements SET date=?1,item_code=?2,location=?3,quantity=?4,rate=?5,amount=?6 WHERE id=?7 AND type='OPENING'",rusqlite::params![value.date,item,location,quantity,rate,quantity*rate,id]).map_err(|e|e.to_string())?;audit(&tx,"OPENING_BALANCE_UPDATE",&format!("{id} · {item} · {location} · {quantity}"))?;tx.commit().map_err(|e|e.to_string())}
+
+#[tauri::command(rename="stock:opening:remove")]
+fn stock_remove_opening(id:i64,db:tauri::State<'_,OfficeDb>)->Result<(),String>{stock_remove_opening_impl(id, &db)}
+fn stock_remove_opening_impl(id:i64,db:&OfficeDb)->Result<(),String>{if id<=0{return Err("Opening balance ID is invalid".into())}let mut c=db.0.lock().map_err(|e|e.to_string())?;let tx=c.transaction().map_err(|e|e.to_string())?;let row:Option<(String,String,f64)>=tx.query_row("SELECT item_code,location,quantity FROM stock_movements WHERE id=?1 AND type='OPENING'",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|e|e.to_string())?;let(item,location,quantity)=row.ok_or("Opening balance does not exist")?;if stock_at(&tx,&item,&location)?-quantity<0.0{return Err(format!("Cannot delete opening balance: {item} has downstream stock activity at {location}"))}tx.execute("DELETE FROM stock_movements WHERE id=?1 AND type='OPENING'",[id]).map_err(|e|e.to_string())?;audit(&tx,"OPENING_BALANCE_DELETE",&format!("{id} · {item} · {location}"))?;tx.commit().map_err(|e|e.to_string())}
+
+#[tauri::command(rename="stock:transfer")]
+fn stock_transfer(value:TransferInput,db:tauri::State<'_,OfficeDb>)->Result<TransferSaved,String>{stock_transfer_impl(value,&db)}
+fn stock_transfer_impl(value:TransferInput,db:&OfficeDb)->Result<TransferSaved,String>{let mut c=db.0.lock().map_err(|e|e.to_string())?;let tx=c.transaction().map_err(|e|e.to_string())?;let item=required(&value.item_code,"Item code")?;let exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM items WHERE code=?1)",[&item],|r|r.get(0)).map_err(|e|e.to_string())?;if !exists{return Err(format!("Unknown item: {item}"))}let from=known_location(&tx,&value.from_location,"Source location")?;let to=known_location(&tx,&value.to_location,"Destination location")?;if from==to{return Err("Source and destination locations must differ".into())}let qty=positive(value.quantity,"Transfer quantity")?;let stored:i64=tx.query_row("SELECT COALESCE((SELECT last_number FROM id_sequences WHERE entity='transfer'),0)",[],|r|r.get(0)).map_err(|e|e.to_string())?;let max:i64=tx.query_row("SELECT COALESCE(MAX(CAST(substr(transfer_id,5) AS INTEGER)),0) FROM stock_transfers WHERE transfer_id LIKE 'TRF-%'",[],|r|r.get(0)).map_err(|e|e.to_string())?;let next=stored.max(max)+1;let id=format!("TRF-{next:05}");tx.execute("INSERT INTO id_sequences(entity,last_number) VALUES('transfer',?1) ON CONFLICT(entity) DO UPDATE SET last_number=excluded.last_number",[next]).map_err(|e|e.to_string())?;let date:String=tx.query_row("SELECT date('now')",[],|r|r.get(0)).map_err(|e|e.to_string())?;let brand=value.brand.trim();let category=value.category.trim();tx.execute("INSERT INTO stock_transfers(transfer_id,transfer_date,item_code,from_location,to_location,quantity,brand,category) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",rusqlite::params![id,date,item,from,to,qty,brand,category]).map_err(|e|e.to_string())?;tx.execute("INSERT INTO stock_movements(date,document,type,item_code,location,quantity,rate,amount) VALUES(?1,?2,'TRANSFER OUT',?3,?4,?5,0,0)",rusqlite::params![date,id,item,from,-qty]).map_err(|e|e.to_string())?;tx.execute("INSERT INTO stock_movements(date,document,type,item_code,location,quantity,rate,amount) VALUES(?1,?2,'TRANSFER IN',?3,?4,?5,0,0)",rusqlite::params![date,id,item,to,qty]).map_err(|e|e.to_string())?;audit(&tx,"STOCK_TRANSFER",&format!("{id} · {item} · {qty} · {from} → {to}"))?;tx.commit().map_err(|e|e.to_string())?;Ok(TransferSaved{transfer_id:id,date,item_code:item,from_location:from,to_location:to,quantity:qty,brand:brand.into(),category:category.into()})}
+
+#[tauri::command(rename="stock:transfer:update")]
+fn stock_transfer_update(value:TransferUpdateInput,db:tauri::State<'_,OfficeDb>)->Result<(),String>{stock_transfer_update_impl(value,&db)}
+fn stock_transfer_update_impl(value:TransferUpdateInput,db:&OfficeDb)->Result<(),String>{let mut c=db.0.lock().map_err(|e|e.to_string())?;let tx=c.transaction().map_err(|e|e.to_string())?;let old:Option<(String,String,String,String,f64)>=tx.query_row("SELECT transfer_date,item_code,from_location,to_location,quantity FROM stock_transfers WHERE transfer_id=?1",[&value.transfer_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional().map_err(|e|e.to_string())?;let(date,old_item,old_from,old_to,old_qty)=old.ok_or("Transfer does not exist")?;let item=required(&value.item_code,"Item code")?;let known:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM items WHERE code=?1)",[&item],|r|r.get(0)).map_err(|e|e.to_string())?;if !known{return Err(format!("Unknown item: {item}"))}let from=known_location(&tx,&value.from_location,"Source location")?;let to=known_location(&tx,&value.to_location,"Destination location")?;if from==to{return Err("Source and destination locations must differ".into())}let qty=positive(value.quantity,"Transfer quantity")?;tx.execute("DELETE FROM stock_movements WHERE document=?1 AND type IN ('TRANSFER OUT','TRANSFER IN')",[&value.transfer_id]).map_err(|e|e.to_string())?;tx.execute("DELETE FROM stock_transfers WHERE transfer_id=?1",[&value.transfer_id]).map_err(|e|e.to_string())?;if stock_at(&tx,&item,&from)?<qty{return Err(format!("Insufficient stock for transfer: {item} has {} at {from}",stock_at(&tx,&item,&from)?))}let brand=value.brand.trim();let category=value.category.trim();tx.execute("INSERT INTO stock_transfers(transfer_id,transfer_date,item_code,from_location,to_location,quantity,brand,category) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",rusqlite::params![value.transfer_id,date,item,from,to,qty,brand,category]).map_err(|e|e.to_string())?;tx.execute("INSERT INTO stock_movements(date,document,type,item_code,location,quantity,rate,amount) VALUES(?1,?2,'TRANSFER OUT',?3,?4,?5,0,0)",rusqlite::params![date,value.transfer_id,item,from,-qty]).map_err(|e|e.to_string())?;tx.execute("INSERT INTO stock_movements(date,document,type,item_code,location,quantity,rate,amount) VALUES(?1,?2,'TRANSFER IN',?3,?4,?5,0,0)",rusqlite::params![date,value.transfer_id,item,to,qty]).map_err(|e|e.to_string())?;for (check_item,location) in [(&old_item,&old_from),(&old_item,&old_to),(&item,&from),(&item,&to)]{let balance=stock_at(&tx,check_item,location)?;if balance<0.0{return Err(format!("Cannot update transfer: {check_item} would have negative stock at {location}"))}}audit(&tx,"STOCK_TRANSFER_UPDATE",&format!("{} · {old_item} {old_qty} {old_from} → {old_to}",value.transfer_id))?;tx.commit().map_err(|e|e.to_string())}
+#[tauri::command(rename="stock:transfer:remove")]
+fn stock_transfer_remove(transfer_id:String,db:tauri::State<'_,OfficeDb>)->Result<(),String>{stock_transfer_remove_impl(transfer_id,&db)}
+fn stock_transfer_remove_impl(transfer_id:String,db:&OfficeDb)->Result<(),String>{let mut c=db.0.lock().map_err(|e|e.to_string())?;let tx=c.transaction().map_err(|e|e.to_string())?;let(item,from,to):(String,String,String)=tx.query_row("SELECT item_code,from_location,to_location FROM stock_transfers WHERE transfer_id=?1",[&transfer_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|e|e.to_string())?.ok_or("Transfer does not exist")?;tx.execute("DELETE FROM stock_movements WHERE document=?1 AND type IN ('TRANSFER OUT','TRANSFER IN')",[&transfer_id]).map_err(|e|e.to_string())?;tx.execute("DELETE FROM stock_transfers WHERE transfer_id=?1",[&transfer_id]).map_err(|e|e.to_string())?;for location in [&from,&to]{let balance=stock_at(&tx,&item,location)?;if balance<0.0{return Err(format!("Cannot delete transfer: {item} would have negative stock at {location}"))}}audit(&tx,"STOCK_TRANSFER_DELETE",&format!("{transfer_id} · {item}"))?;tx.commit().map_err(|e|e.to_string())}
+
+#[tauri::command(rename = "accounts:list")]
+fn accounts_list(db: tauri::State<'_, OfficeDb>) -> Result<Vec<Account>, String> {
+  let connection = db.0.lock().map_err(|e| e.to_string())?;
+  let mut stmt = connection.prepare("SELECT code, description, parent_code, opening_balance, opening_balance_side, phone_no, ntn_number, mobile_no, gst_no, address, bank_name, bank_branch, system_managed FROM accounts ORDER BY rowid").map_err(|e| e.to_string())?;
+  let mut accounts=stmt.query_map([], |r| Ok(Account { code:r.get(0)?, description:r.get(1)?, parent_code:r.get(2)?, opening_balance:r.get(3)?, opening_balance_side:r.get(4)?, closing_balance:0.0, phone_no:r.get(5)?, ntn_number:r.get(6)?, mobile_no:r.get(7)?, gst_no:r.get(8)?, address:r.get(9)?, bank_name:r.get(10)?, bank_branch:r.get(11)?, system_managed:r.get(12)? })).map_err(|e| e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e| e.to_string())?;
+  drop(stmt);
+  for account in &mut accounts { account.closing_balance=account_closing_balance(&connection,account)?; }
+  Ok(accounts)
+}
+
+#[tauri::command(rename = "items:list")]
+fn items_list(db: tauri::State<'_, OfficeDb>) -> Result<Vec<Item>, String> {
+  let connection = db.0.lock().map_err(|e| e.to_string())?;
+  let mut stmt = connection.prepare("SELECT i.code,i.description,i.unit,i.item_rate,i.sale_rate,i.purchase_rate,COALESCE((SELECT SUM(quantity) FROM stock_movements m WHERE m.item_code=i.code),0) FROM items i ORDER BY i.code").map_err(|e| e.to_string())?;
+  let rows = stmt.query_map([], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,f64>(3)?,r.get::<_,f64>(4)?,r.get::<_,f64>(5)?,r.get::<_,f64>(6)?))).map_err(|e| e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e| e.to_string())?;
+  rows.into_iter().map(|(code,description,unit,item_rate,sale_rate,purchase_rate,stock_quantity)| {
+    let get = |table: &str, col: &str| -> Result<Vec<String>, String> { let sql=format!("SELECT {col} FROM {table} WHERE item_code=?1 ORDER BY {col} COLLATE NOCASE"); let mut s=connection.prepare(&sql).map_err(|e|e.to_string())?; s.query_map([&code],|r|r.get(0)).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string()) };
+    let mut brands=get("item_brand_assignments","brand")?; let mut categories=get("item_category_assignments","category")?;
+    if brands.is_empty() { let value:String=connection.query_row("SELECT brand FROM items WHERE code=?1",[&code],|r|r.get(0)).map_err(|e|e.to_string())?; if !value.trim().is_empty(){brands.push(value)} }
+    if categories.is_empty() { let value:String=connection.query_row("SELECT category FROM items WHERE code=?1",[&code],|r|r.get(0)).map_err(|e|e.to_string())?; if !value.trim().is_empty(){categories.push(value)} }
+    let stock_breakdown=item_stock_breakdown(&connection,&code)?;
+    Ok(Item{code,description,unit,item_rate,sale_rate,purchase_rate,stock_quantity,brands,categories,stock_breakdown})
+  }).collect()
+}
+
+fn challans_list_impl(kind: Option<String>, db: &OfficeDb) -> Result<Vec<Challan>, String> {
+ let c=db.0.lock().map_err(|e|e.to_string())?; let mut s=c.prepare("SELECT number,type,date,description,party,location,add_on,reduction,total FROM challans WHERE (?1 IS NULL OR type=?1) ORDER BY date DESC,number DESC").map_err(|e|e.to_string())?;
+ let docs=s.query_map([kind.as_deref()],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?,r.get::<_,f64>(6)?,r.get::<_,f64>(7)?,r.get::<_,f64>(8)?))).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
+ docs.into_iter().map(|(number,kind,date,description,party,location,add_on,reduction,total)| { let mut ls=c.prepare("SELECT cl.line_number,COALESCE(cl.item_code,''),cl.item_label,cl.quantity,cl.rate,cl.purchase_rate,CASE WHEN cl.rate>0 THEN CASE WHEN c.type='PURCHASE' THEN cl.purchase_rate*100.0/cl.rate-100 ELSE cl.sale_rate*100.0/cl.rate-100 END ELSE 0 END,cl.sale_rate,cl.amount,cl.discount_percent,cl.discount_amount,cl.brand,cl.category FROM challan_lines cl JOIN challans c ON c.number=cl.challan_number WHERE cl.challan_number=?1 ORDER BY cl.line_number").map_err(|e|e.to_string())?; let lines=ls.query_map([&number],|r|Ok(ChallanLine{line_number:r.get(0)?,item_code:r.get(1)?,item_label:r.get(2)?,quantity:r.get(3)?,rate:r.get(4)?,purchase_rate:r.get(5)?,additional_rate_percent:r.get(6)?,sale_rate:r.get(7)?,amount:r.get(8)?,discount_percent:r.get(9)?,discount_amount:r.get(10)?,brand:r.get(11)?,category:r.get(12)?})).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?; Ok(Challan{number,kind,date,description,party,location,add_on,reduction,total,lines}) }).collect()
+}
+#[tauri::command(rename = "challans:list")]
+fn challans_list(kind: Option<String>, db: tauri::State<'_, OfficeDb>) -> Result<Vec<Challan>, String> { challans_list_impl(kind, &db) }
+
+#[derive(Clone)]
+struct NormalizedChallanLine { item_code: Option<String>, item_label: Option<String>, quantity: f64, rate: f64, purchase_rate: f64, purchase_percent: f64, sale_rate: f64, sale_percent: f64, discount_percent: f64, discount_amount: f64, brand: String, category: String, amount: f64 }
+fn normalize_challan_line(tx: &rusqlite::Transaction<'_>, line: &ChallanInputLine, kind: &str, number: &str, index: usize) -> Result<NormalizedChallanLine, String> {
+ let code=line.item_code.as_deref().unwrap_or("").trim().to_owned(); let label=line.item_label.as_deref().unwrap_or("").trim().to_owned();
+ let item=if code.is_empty(){None}else{tx.query_row("SELECT sale_rate,purchase_rate FROM items WHERE code=?1",[&code],|r|Ok((r.get::<_,f64>(0)?,r.get::<_,f64>(1)?))).optional().map_err(|e|e.to_string())?};
+ if !code.is_empty()&&item.is_none(){return Err(format!("Unknown item: {code}"))} if code.is_empty()&&label.is_empty(){return Err("Choose a catalog item or enter a line label".into())}
+ let quantity=positive(line.quantity,"Quantity")?; let rate=nonnegative(line.rate.unwrap_or_else(||item.map(|x|if kind=="PURCHASE"{x.1}else{x.0}).unwrap_or(0.0)),"Item rate")?;
+ let additional=line.additional_rate_percent.map(|v|if v.is_finite()&&v>=-100.0&&v<=1000.0{Ok(v)}else{Err("Additional rate must be between -100 and 1000 percent".to_string())}).transpose()?;
+ let discount_percent=if let Some(v)=line.discount_percent{if !v.is_finite()||v<0.0||v>100.0{return Err("Discount percent must be between 0 and 100".into())}v}else{(-additional.unwrap_or(0.0)).max(0.0)};
+ let purchase_rate=nonnegative(if kind=="PURCHASE"&&additional.is_some(){rate*(100.0+additional.unwrap())/100.0}else{line.purchase_rate.or(item.map(|x|x.1)).unwrap_or(rate)},"Purchase rate")?;
+ let sale_rate=nonnegative(if kind=="SALE"&&additional.is_some(){rate*(100.0+additional.unwrap())/100.0}else{line.sale_rate.or(item.map(|x|x.0)).unwrap_or(rate)},"Sale rate")?;
+ let gross=quantity*rate; let discount_amount=nonnegative(line.discount_amount.unwrap_or(gross*discount_percent/100.0),"Discount amount")?; if discount_amount>gross{return Err("Discount cannot exceed line value".into())}
+ let amount=nonnegative(line.amount.unwrap_or(gross-discount_amount),"Applied amount")?; if (amount-(gross-discount_amount)).abs()>1e-8{audit(tx,"CHALLAN_AMOUNT_WARNING",&format!("{number} · line {} · applied {amount} · expected {}",index+1,gross-discount_amount))?;}
+ Ok(NormalizedChallanLine{item_code:if code.is_empty(){None}else{Some(code)},item_label:if label.is_empty(){None}else{Some(label)},quantity,rate,purchase_rate,purchase_percent:if rate>0.0{purchase_rate*100.0/rate}else{0.0},sale_rate,sale_percent:if rate>0.0{sale_rate*100.0/rate}else{0.0},discount_percent,discount_amount,brand:line.brand.clone().unwrap_or_default(),category:line.category.clone().unwrap_or_default(),amount})
+}
+fn insert_challan_lines(tx:&rusqlite::Transaction<'_>, number:&str, date:&str, kind:&str, location:&str, lines:&[NormalizedChallanLine])->Result<(),String>{
+ for (i,l) in lines.iter().enumerate(){tx.execute("INSERT INTO challan_lines(challan_number,line_number,item_code,item_label,quantity,rate,amount,purchase_rate,purchase_rate_percent,sale_rate,sale_rate_percent,discount_percent,discount_amount,brand,category) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",rusqlite::params![number,(i+1) as i64,l.item_code,l.item_label,l.quantity,l.rate,l.amount,l.purchase_rate,l.purchase_percent,l.sale_rate,l.sale_percent,l.discount_percent,l.discount_amount,l.brand,l.category]).map_err(|e|e.to_string())?; if let Some(code)=&l.item_code{let qty=if kind=="PURCHASE"{l.quantity}else{-l.quantity};tx.execute("INSERT INTO stock_movements(date,document,type,item_code,location,quantity,rate,amount,brand,category) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",rusqlite::params![date,number,kind,code,location,qty,l.amount/l.quantity,qty.signum()*l.amount,l.brand,l.category]).map_err(|e|e.to_string())?;}}
+ Ok(())
+}
+fn challan_dto(number:String,kind:String,date:String,description:String,party:String,location:String,add_on:f64,reduction:f64,lines:Vec<NormalizedChallanLine>)->Challan{let total: f64=lines.iter().map(|l|l.amount).sum::<f64>()+add_on-reduction;Challan{number,kind:kind.clone(),date,description,party,location,add_on,reduction,total,lines:lines.into_iter().enumerate().map(|(i,l)|ChallanLine{line_number:(i+1) as i64,item_code:l.item_code.unwrap_or_default(),item_label:l.item_label,quantity:l.quantity,rate:l.rate,purchase_rate:l.purchase_rate,additional_rate_percent:if l.rate>0.0{(if kind=="PURCHASE"{l.purchase_rate}else{l.sale_rate})*100.0/l.rate-100.0}else{0.0},sale_rate:l.sale_rate,amount:l.amount,discount_percent:l.discount_percent,discount_amount:l.discount_amount,brand:l.brand,category:l.category}).collect()}}
+fn challans_post_impl(value:ChallanInput,db:&OfficeDb)->Result<Challan,String>{let mut c=db.0.lock().map_err(|e|e.to_string())?;let tx=c.transaction().map_err(|e|e.to_string())?;let kind=value.kind.unwrap_or_default().to_uppercase();if kind!="PURCHASE"&&kind!="SALE"{return Err("Challan type must be Purchase or Sale".into())}let number=required(&value.number,"Challan number")?;let date=required(&value.date,"Challan date")?;valid_date(&date).map_err(|_|"Date must be a real date in yyyy-MM-dd format".to_string())?;let description=value.description.unwrap_or_default().trim().to_owned();let party=required(&value.party,"Party")?;let location=known_location(&tx,&value.location,"Location")?;if value.lines.is_empty(){return Err("Add at least one item line".into())}let exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM challans WHERE number=?1)",[&number],|r|r.get(0)).map_err(|e|e.to_string())?;if exists{return Err(format!("Challan number already exists: {number}"))}let lines=value.lines.iter().enumerate().map(|(i,l)|normalize_challan_line(&tx,l,&kind,&number,i)).collect::<Result<Vec<_>,_>>()?;let add_on=nonnegative(value.add_on.unwrap_or(0.0),"Add on")?;let reduction=nonnegative(value.reduction.unwrap_or(0.0),"Reduction")?;let line_total:f64=lines.iter().map(|l|l.amount).sum();if reduction>line_total+add_on{return Err("Reduction cannot exceed the challan total after add on".into())}let total=line_total+add_on-reduction;tx.execute("INSERT INTO challans(number,type,date,description,party,location,total,add_on,reduction) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",rusqlite::params![number,kind,date,description,party,location,total,add_on,reduction]).map_err(|e|e.to_string())?;insert_challan_lines(&tx,&number,&date,&kind,&location,&lines)?;audit(&tx,"CHALLAN_POST",&number)?;tx.commit().map_err(|e|e.to_string())?;Ok(challan_dto(number,kind,date,description,party,location,add_on,reduction,lines))}
+#[tauri::command(rename="challans:post")]
+fn challans_post(value:ChallanInput,db:tauri::State<'_,OfficeDb>)->Result<Challan,String>{challans_post_impl(value,&db)}
+#[tauri::command(rename="challans:update")]
+fn challans_update(value:ChallanInput,db:tauri::State<'_,OfficeDb>)->Result<Challan,String>{challans_update_impl(value,&db)}
+fn challans_update_impl(value:ChallanInput,db:&OfficeDb)->Result<Challan,String>{let mut c=db.0.lock().map_err(|e|e.to_string())?;let tx=c.transaction().map_err(|e|e.to_string())?;let number=required(&value.number,"Challan number")?;let old:Option<(String,String,String,String,String,f64,f64)>=tx.query_row("SELECT type,date,description,party,location,add_on,reduction FROM challans WHERE number=?1",[&number],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))).optional().map_err(|e|e.to_string())?;let(kind,old_date,old_desc,old_party,old_location,old_add_on,old_reduction)=old.ok_or("Challan does not exist")?;if value.kind.as_deref().is_some_and(|k|k.to_uppercase()!=kind){return Err("A challan cannot be changed from purchase to sale or vice versa".into())}
+ let current_lines={let mut s=tx.prepare("SELECT COALESCE(item_code,''),COALESCE(item_label,''),quantity,rate,purchase_rate,CASE WHEN rate>0 THEN CASE WHEN ?1='PURCHASE' THEN purchase_rate*100.0/rate-100 ELSE sale_rate*100.0/rate-100 END ELSE 0 END,sale_rate,amount,discount_percent,discount_amount,brand,category FROM challan_lines WHERE challan_number=?2 ORDER BY line_number").map_err(|e|e.to_string())?;let rows=s.query_map(rusqlite::params![kind,number],|r|Ok(serde_json::json!([r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,f64>(2)?,r.get::<_,f64>(3)?,r.get::<_,f64>(4)?,r.get::<_,f64>(5)?,r.get::<_,f64>(6)?,r.get::<_,f64>(7)?,r.get::<_,f64>(8)?,r.get::<_,f64>(9)?,r.get::<_,String>(10)?,r.get::<_,String>(11)?]))).map_err(|e|e.to_string())?;rows.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?};
+ let proposed=serde_json::json!({"date":value.date,"description":value.description.clone().unwrap_or_default().trim(),"party":value.party,"location":value.location,"addOn":value.add_on.unwrap_or(0.0),"reduction":value.reduction.unwrap_or(0.0),"lines":value.lines.iter().map(|l|serde_json::json!([l.item_code.as_deref().unwrap_or(""),l.item_label.as_deref().unwrap_or(""),l.quantity,l.rate.unwrap_or(0.0),l.purchase_rate.unwrap_or(0.0),l.additional_rate_percent.unwrap_or(0.0),l.sale_rate.unwrap_or(0.0),l.amount.unwrap_or(0.0),l.discount_percent.unwrap_or(0.0),l.discount_amount.unwrap_or(0.0),l.brand.as_deref().unwrap_or(""),l.category.as_deref().unwrap_or("")])).collect::<Vec<_>>()});let current=serde_json::json!({"date":old_date,"description":old_desc,"party":old_party,"location":old_location,"addOn":old_add_on,"reduction":old_reduction,"lines":current_lines.iter().map(|x|{let a=x.as_array().unwrap();serde_json::json!([a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7],a[8],a[9],a[10],a[11]])}).collect::<Vec<_>>()});let baseline_lines=|v:&serde_json::Value|->serde_json::Value{serde_json::Value::Array(v.as_array().into_iter().flatten().map(|l|serde_json::json!([l.get("itemCode").or_else(||l.get("item_code")).and_then(|x|x.as_str()).unwrap_or(""),l.get("itemLabel").or_else(||l.get("item_label")).and_then(|x|x.as_str()).unwrap_or(""),l.get("quantity").and_then(|x|x.as_f64()).unwrap_or(0.0),l.get("rate").and_then(|x|x.as_f64()).unwrap_or(0.0),l.get("purchaseRate").or_else(||l.get("purchase_rate")).and_then(|x|x.as_f64()).unwrap_or(0.0),l.get("additionalRatePercent").or_else(||l.get("additional_rate_percent")).and_then(|x|x.as_f64()).unwrap_or(0.0),l.get("saleRate").or_else(||l.get("sale_rate")).and_then(|x|x.as_f64()).unwrap_or(0.0),l.get("amount").and_then(|x|x.as_f64()).unwrap_or(0.0),l.get("discountPercent").or_else(||l.get("discount_percent")).and_then(|x|x.as_f64()).unwrap_or(0.0),l.get("discountAmount").or_else(||l.get("discount_amount")).and_then(|x|x.as_f64()).unwrap_or(0.0),l.get("brand").and_then(|x|x.as_str()).unwrap_or(""),l.get("category").and_then(|x|x.as_str()).unwrap_or("")])).collect())};let mut merged=proposed.clone();if let Some(base)=&value.__baseline{let fields=["date","description","party","location","addOn","reduction","lines"];let mut conflicts=Vec::new();for key in fields{let b=if key=="lines"{baseline_lines(base.get(key).unwrap_or(&serde_json::Value::Null))}else{base.get(key).cloned().unwrap_or(serde_json::Value::Null)};let latest=current.get(key).cloned().unwrap_or(serde_json::Value::Null);let submitted=proposed.get(key).cloned().unwrap_or(serde_json::Value::Null);let norm=|v:&serde_json::Value|serde_json::to_string(v).unwrap_or_default();let changed_here=norm(&submitted)!=norm(&b);let changed_there=norm(&latest)!=norm(&b);if changed_here&&changed_there&&norm(&submitted)!=norm(&latest){conflicts.push(key)}else if !changed_here&&changed_there{merged[key]=latest}}if !conflicts.is_empty(){return Err(format!("This challan has newer changes from another user ({}). Reopen it and apply your changes again.",conflicts.join(", ")))}}
+ let date=required(merged["date"].as_str().unwrap_or(""),"Challan date")?;valid_date(&date).map_err(|_|"Date must be a real date in yyyy-MM-dd format".to_string())?;let description=merged["description"].as_str().unwrap_or("").trim().to_owned();let party=required(merged["party"].as_str().unwrap_or(""),"Party")?;let location=known_location(&tx,merged["location"].as_str().unwrap_or(""),"Location")?;let add_on=nonnegative(merged["addOn"].as_f64().unwrap_or(0.0),"Add on")?;let reduction=nonnegative(merged["reduction"].as_f64().unwrap_or(0.0),"Reduction")?;let input_lines=merged["lines"].as_array().ok_or("Challan lines are invalid")?.iter().map(|v|{let a=v.as_array().ok_or("Challan line is invalid")?;Ok(ChallanInputLine{item_code:a[0].as_str().filter(|x|!x.is_empty()).map(str::to_owned),item_label:a[1].as_str().filter(|x|!x.is_empty()).map(str::to_owned),quantity:a[2].as_f64().unwrap_or(0.0),rate:a[3].as_f64(),purchase_rate:a[4].as_f64(),additional_rate_percent:a[5].as_f64(),sale_rate:a[6].as_f64(),amount:a[7].as_f64(),discount_percent:a[8].as_f64(),discount_amount:a[9].as_f64(),brand:a[10].as_str().map(str::to_owned),category:a[11].as_str().map(str::to_owned)})}).collect::<Result<Vec<_>,String>>()?;if input_lines.is_empty(){return Err("Add at least one item line".into())}
+ tx.execute("DELETE FROM stock_movements WHERE document=?1",[&number]).map_err(|e|e.to_string())?;let lines=input_lines.iter().enumerate().map(|(i,l)|normalize_challan_line(&tx,l,&kind,&number,i)).collect::<Result<Vec<_>,_>>()?;let line_total:f64=lines.iter().map(|l|l.amount).sum();if reduction>line_total+add_on{return Err("Reduction cannot exceed the challan total after add on".into())}let total=line_total+add_on-reduction;tx.execute("UPDATE challans SET date=?1,description=?2,party=?3,location=?4,total=?5,add_on=?6,reduction=?7 WHERE number=?8",rusqlite::params![date,description,party,location,total,add_on,reduction,number]).map_err(|e|e.to_string())?;tx.execute("DELETE FROM challan_lines WHERE challan_number=?1",[&number]).map_err(|e|e.to_string())?;insert_challan_lines(&tx,&number,&date,&kind,&location,&lines)?;audit(&tx,"CHALLAN_UPDATE",&number)?;tx.commit().map_err(|e|e.to_string())?;Ok(challan_dto(number,kind,date,description,party,location,add_on,reduction,lines))}
+#[tauri::command(rename="challans:remove")]
+fn challans_remove(number:String,db:tauri::State<'_,OfficeDb>)->Result<(),String>{challans_remove_impl(number,&db)}
+fn challans_remove_impl(number:String,db:&OfficeDb)->Result<(),String>{let mut c=db.0.lock().map_err(|e|e.to_string())?;let tx=c.transaction().map_err(|e|e.to_string())?;let number=required(&number,"Challan number")?;let exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM challans WHERE number=?1)",[&number],|r|r.get(0)).map_err(|e|e.to_string())?;if !exists{return Err("Challan does not exist".into())}tx.execute("DELETE FROM stock_movements WHERE document=?1",[&number]).map_err(|e|e.to_string())?;tx.execute("DELETE FROM challan_lines WHERE challan_number=?1",[&number]).map_err(|e|e.to_string())?;if tx.execute("DELETE FROM challans WHERE number=?1",[&number]).map_err(|e|e.to_string())?==0{return Err("Challan does not exist".into())}audit(&tx,"CHALLAN_DELETE",&number)?;tx.commit().map_err(|e|e.to_string())}
+
+#[tauri::command(rename = "cheques:list")]
+fn cheques_list(db: tauri::State<'_, OfficeDb>) -> Result<Vec<Cheque>, String> { let c=db.0.lock().map_err(|e|e.to_string())?; let mut s=c.prepare("SELECT number,bank_code,cheque_date,party,amount,status,COALESCE(manual_id,''),direction,bank_account_code,bank_account_number,cleared_date FROM cheques ORDER BY cheque_date DESC,number DESC").map_err(|e|e.to_string())?; s.query_map([],|r|Ok(Cheque{number:r.get(0)?,date:r.get(2)?,party:r.get(3)?,amount:r.get(4)?,status:r.get(5)?,check_number:r.get(6)?,direction:r.get(7)?,bank_account_code:r.get(8)?,bank_account_number:r.get(9)?,cleared_date:r.get(10)?})).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string()) }
+
+#[tauri::command(rename = "vouchers:list")]
+fn vouchers_list(db: tauri::State<'_, OfficeDb>) -> Result<Vec<Voucher>, String> { let c=db.0.lock().map_err(|e|e.to_string())?; let mut s=c.prepare("SELECT number,date,COALESCE(narration,''),COALESCE(reference,''),voucher_type,payment_method,cheque_number FROM vouchers ORDER BY date DESC,number DESC").map_err(|e|e.to_string())?; let heads=s.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?,r.get::<_,String>(6)?))).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?; heads.into_iter().map(|(number,date,narration,reference,kind,payment_method,cheque_number)|{let mut q=c.prepare("SELECT line_number,account_code,debit,credit,payment_method,cheque_number,narration,system_generated FROM voucher_lines WHERE voucher_number=?1 ORDER BY line_number").map_err(|e|e.to_string())?;let lines=q.query_map([&number],|r|Ok(VoucherLine{line_number:r.get(0)?,account_code:r.get(1)?,debit:r.get(2)?,credit:r.get(3)?,payment_method:r.get(4)?,cheque_number:r.get(5)?,narration:r.get(6)?,system_generated:r.get(7)?})).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;Ok(Voucher{number,date,narration:Some(narration),reference:Some(reference),kind,payment_method,cheque_number,lines})}).collect() }
+
+fn cheque_value(tx:&rusqlite::Transaction<'_>, number:&str)->Result<Option<serde_json::Value>,String>{
+ tx.query_row("SELECT number,cheque_date AS date,party,amount,status,COALESCE(manual_id,'') AS checkNumber,direction,bank_account_code AS bankAccountCode,bank_account_number AS bankAccountNumber,cleared_date AS clearedDate FROM cheques WHERE number=?1",[number],|r|Ok(serde_json::json!({"number":r.get::<_,String>(0)?,"date":r.get::<_,String>(1)?,"party":r.get::<_,String>(2)?,"amount":r.get::<_,f64>(3)?,"status":r.get::<_,String>(4)?,"checkNumber":r.get::<_,String>(5)?,"direction":r.get::<_,String>(6)?,"bankAccountCode":r.get::<_,String>(7)?,"bankAccountNumber":r.get::<_,String>(8)?,"clearedDate":r.get::<_,String>(9)?}))).optional().map_err(|e|e.to_string())
+}
+
+#[tauri::command(rename="cheques:save")]
+fn cheques_save(value:ChequeInput,db:tauri::State<'_,OfficeDb>)->Result<Cheque,String>{cheques_save_impl(value, &db)}
+fn cheques_save_impl(value:ChequeInput,db:&OfficeDb)->Result<Cheque,String>{
+ let mut c=db.0.lock().map_err(|e|e.to_string())?;let tx=c.transaction().map_err(|e|e.to_string())?;
+ let number=required(&value.number,"Cheque number")?;let existing=cheque_value(&tx,&number)?;
+ let automatic_bank=value.bank_name.is_some();let bank_name=value.bank_name.clone().unwrap_or_default().trim().to_owned();let bank_branch=value.bank_branch.clone().unwrap_or_default().trim().to_owned();let account_code=value.bank_account_code.clone().unwrap_or_default().trim().to_owned();
+ let mut proposed=serde_json::json!({"number":number,"date":required(&value.date,"Cheque date")?,"party":required(&value.party,"Party")?,"amount":positive(value.amount,"Amount")?,"status":value.status.trim().to_uppercase(),"checkNumber":value.check_number.unwrap_or_default(),"direction":value.direction.unwrap_or_default().to_uppercase(),"bankAccountCode":account_code,"bankAccountNumber":value.bank_account_number.unwrap_or_default(),"clearedDate":value.cleared_date.unwrap_or_default()});
+ if value.__baseline.is_some(){proposed=merge_fields(existing.clone(),value.__baseline.as_ref(),proposed,&[("date",false),("party",false),("amount",true),("status",false),("checkNumber",false),("direction",false),("bankAccountCode",false),("bankAccountNumber",false),("clearedDate",false)],"cheque")?}
+ let status=proposed["status"].as_str().unwrap_or("").to_owned();if !["PENDING","CLEARED"].contains(&status.as_str()){return Err("Cheque status is not supported".into())}valid_date(proposed["date"].as_str().unwrap_or("")).map_err(|_|"Cheque date must be a real date in yyyy-MM-dd format".to_owned())?;
+ let selected=if automatic_bank{let name=required(&bank_name,"Bank name")?;let parent:Option<String>=tx.query_row("SELECT bank.code FROM accounts bank JOIN accounts assets ON assets.code=bank.parent_code WHERE lower(bank.description)='banks' AND lower(assets.description)='assets' ORDER BY bank.code LIMIT 1",[],|r|r.get(0)).optional().map_err(|e|e.to_string())?;let parent=if let Some(parent)=parent{parent}else{let assets:Option<String>=tx.query_row("SELECT code FROM accounts WHERE lower(description)='assets' ORDER BY code LIMIT 1",[],|r|r.get(0)).optional().map_err(|e|e.to_string())?;let assets=assets.ok_or("Create the Assets account before adding bank details")?;let code=account_code_next(&tx,&assets)?;tx.execute("INSERT INTO accounts(code,description,parent_code,system_managed) VALUES(?1,'BANKS',?2,1)",rusqlite::params![code,assets]).map_err(|e|e.to_string())?;audit(&tx,"BANK_GROUP_AUTO_CREATE",&code)?;code};let found:Option<String>=tx.query_row("SELECT code FROM accounts WHERE system_managed=1 AND parent_code=?1 AND bank_name=?2 COLLATE NOCASE AND bank_branch=?3 COLLATE NOCASE LIMIT 1",rusqlite::params![parent,name,bank_branch],|r|r.get(0)).optional().map_err(|e|e.to_string())?;if let Some(code)=found{code}else{let code=account_code_next(&tx,&parent)?;let description=if bank_branch.is_empty(){name.to_owned()}else{format!("{name} — {bank_branch}")};tx.execute("INSERT INTO accounts(code,description,parent_code,opening_balance,opening_balance_side,account_type,bank_name,bank_branch,system_managed) VALUES(?1,?2,?3,0,'DEBIT','UNCLASSIFIED',?4,?5,1)",rusqlite::params![code,description,parent,name,bank_branch]).map_err(|e|e.to_string())?;audit(&tx,"BANK_ACCOUNT_AUTO_CREATE",&code)?;code}}else{required(proposed["bankAccountCode"].as_str().unwrap_or(""),"Cash or bank account")?};
+ proposed["bankAccountCode"]=serde_json::json!(selected);
+ let selected_is_cash_bank:bool=tx.query_row("WITH RECURSIVE bank_accounts(code) AS (SELECT child.code FROM accounts child JOIN accounts root ON root.code=child.parent_code JOIN accounts assets ON assets.code=root.parent_code WHERE lower(root.description)='banks' AND lower(assets.description)='assets' UNION ALL SELECT child.code FROM accounts child JOIN bank_accounts parent ON child.parent_code=parent.code) SELECT EXISTS(SELECT 1 FROM bank_accounts WHERE code=?1)",[&selected],|r|r.get(0)).map_err(|e|e.to_string())?;
+ if !selected_is_cash_bank{return Err("Select an account under Assets / BANKS in Chart of Accounts".into())}
+ if !automatic_bank{tx.execute("UPDATE accounts SET bank_name=COALESCE(?2,bank_name),bank_branch=COALESCE(?3,bank_branch) WHERE code=?1",rusqlite::params![selected,value.bank_name.as_deref(),value.bank_branch.as_deref()]).map_err(|e|e.to_string())?;}
+ if status=="CLEARED"{let direction=proposed["direction"].as_str().unwrap_or("");if !["PAYMENT","RECEIPT"].contains(&direction){return Err("Choose whether this cleared cheque is a payment or receipt".into())}for (code,msg) in [(proposed["party"].as_str().unwrap_or(""),"The cheque party must be a Chart of Accounts account"),(selected.as_str(),"Select an account from Cash & Banks")]{if !tx.query_row("SELECT EXISTS(SELECT 1 FROM accounts WHERE code=?1)",[code],|r|r.get::<_,bool>(0)).map_err(|e|e.to_string())?{return Err(msg.into())}}valid_date(proposed["clearedDate"].as_str().unwrap_or("")).map_err(|_|"Enter a real cheque clearing date in yyyy-MM-dd format".to_owned())?;proposed["bankAccountCode"]=serde_json::json!(selected);}
+ // Older SQLite databases retain a foreign key from cheques.bank_code to banks.code.
+ // Keep a small compatibility row for the selected Chart of Accounts bank so new
+ // cheque saves satisfy that constraint while bank_account_code remains canonical.
+ let account_bank_name:String=tx.query_row("SELECT COALESCE(NULLIF(bank_name,''),description) FROM accounts WHERE code=?1",[&selected],|r|r.get(0)).map_err(|e|e.to_string())?;
+ let bank: String=if let Some(code)=tx.query_row("SELECT code FROM banks WHERE ledger_account_code=?1 ORDER BY code LIMIT 1",[&selected],|r|r.get::<_,String>(0)).optional().map_err(|e|e.to_string())?{code}else{
+  let base=format!("TAURI-{selected}");let mut code=base.clone();let mut suffix=1;while tx.query_row("SELECT EXISTS(SELECT 1 FROM banks WHERE code=?1)",[&code],|r|r.get::<_,bool>(0)).map_err(|e|e.to_string())?{code=format!("{base}-{suffix}");suffix+=1;}
+  tx.execute("INSERT INTO banks(code,name,account_number,opening_balance,address,phone,ledger_account_code) VALUES(?1,?2,'',0,'','',?3)",rusqlite::params![code,account_bank_name,selected]).map_err(|e|e.to_string())?;
+  audit(&tx,"CHEQUE_BANK_COMPAT_CREATE",&code)?;code
+ };
+ let previous=existing.as_ref().and_then(|x|x["status"].as_str());tx.execute("INSERT INTO cheques(number,bank_code,cheque_date,party,amount,status,manual_id,direction,bank_account_code,bank_account_number,cleared_date) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11) ON CONFLICT(number) DO UPDATE SET bank_code=excluded.bank_code,cheque_date=excluded.cheque_date,party=excluded.party,amount=excluded.amount,status=excluded.status,manual_id=excluded.manual_id,direction=excluded.direction,bank_account_code=excluded.bank_account_code,bank_account_number=excluded.bank_account_number,cleared_date=excluded.cleared_date",rusqlite::params![number,bank,proposed["date"].as_str().unwrap_or(""),proposed["party"].as_str().unwrap_or(""),proposed["amount"].as_f64().unwrap_or(0.0),status,proposed["checkNumber"].as_str().unwrap_or(""),proposed["direction"].as_str().unwrap_or(""),proposed["bankAccountCode"].as_str().unwrap_or(""),proposed["bankAccountNumber"].as_str().unwrap_or(""),proposed["clearedDate"].as_str().unwrap_or("")]).map_err(|e|e.to_string())?;
+ if previous!=Some(status.as_str()){tx.execute("INSERT INTO cheque_status_history(cheque_number,status,changed_at) VALUES(?1,?2,strftime('%Y-%m-%dT%H:%M:%fZ','now'))",rusqlite::params![number,status]).map_err(|e|e.to_string())?;}audit(&tx,"CHEQUE_SAVE",&number)?;let result=Cheque{number,date:proposed["date"].as_str().unwrap_or("").into(),party:proposed["party"].as_str().unwrap_or("").into(),amount:proposed["amount"].as_f64().unwrap_or(0.0),status:status.into(),check_number:proposed["checkNumber"].as_str().unwrap_or("").into(),direction:proposed["direction"].as_str().unwrap_or("").into(),bank_account_code:proposed["bankAccountCode"].as_str().unwrap_or("").into(),bank_account_number:proposed["bankAccountNumber"].as_str().unwrap_or("").into(),cleared_date:proposed["clearedDate"].as_str().unwrap_or("").into()};tx.commit().map_err(|e|e.to_string())?;Ok(result)
+}
+
+#[tauri::command(rename="cheques:remove")]
+fn cheques_remove(number:String,db:tauri::State<'_,OfficeDb>)->Result<(),String>{cheques_remove_impl(number, &db)}
+fn cheques_remove_impl(number:String,db:&OfficeDb)->Result<(),String>{let mut c=db.0.lock().map_err(|e|e.to_string())?;let tx=c.transaction().map_err(|e|e.to_string())?;let exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM cheques WHERE number=?1)",[&number],|r|r.get(0)).map_err(|e|e.to_string())?;if !exists{return Err("Cheque does not exist".into())}let linked:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM vouchers WHERE cheque_number=?1 UNION ALL SELECT 1 FROM voucher_lines WHERE cheque_number=?1)",[&number],|r|r.get(0)).map_err(|e|e.to_string())?;if linked{return Err("This cheque is linked to a saved voucher and cannot be deleted".into())}tx.execute("DELETE FROM cheque_status_history WHERE cheque_number=?1",[&number]).map_err(|e|e.to_string())?;tx.execute("DELETE FROM cheques WHERE number=?1",[&number]).map_err(|e|e.to_string())?;audit(&tx,"CHEQUE_DELETE",&number)?;tx.commit().map_err(|e|e.to_string())}
+
+#[tauri::command(rename="vouchers:save")]
+fn vouchers_save(value:serde_json::Value,db:tauri::State<'_,OfficeDb>)->Result<Voucher,String>{vouchers_save_impl(value, &db)}
+fn normalize_voucher_lines(value: Option<&serde_json::Value>) -> serde_json::Value {
+  serde_json::Value::Array(value.and_then(|lines| lines.as_array()).into_iter().flatten().filter(|line| line.get("systemGenerated").and_then(|v|v.as_bool())!=Some(true)).map(|line| {
+    serde_json::json!({
+      "accountCode": line.get("accountCode").and_then(|v| v.as_str()).unwrap_or(""),
+      "debit": line.get("debit").and_then(|v| v.as_f64()).unwrap_or(0.0),
+      "credit": line.get("credit").and_then(|v| v.as_f64()).unwrap_or(0.0),
+      "paymentMethod": line.get("paymentMethod").and_then(|v| v.as_str()).unwrap_or(""),
+      "chequeNumber": line.get("chequeNumber").and_then(|v| v.as_str()).unwrap_or(""),
+      "narration": line.get("narration").and_then(|v| v.as_str()).unwrap_or(""),
+      "systemGenerated": false,
+    })
+  }).collect())
+}
+fn voucher_suspense_account(tx:&rusqlite::Transaction<'_>)->Result<String,String>{
+ let existing:Option<String>=tx.query_row("SELECT code FROM accounts WHERE system_managed=1 AND lower(description)='voucher suspense' ORDER BY code LIMIT 1",[],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
+ if let Some(code)=existing{return Ok(code)}
+ let parent:Option<String>=tx.query_row("SELECT code FROM accounts WHERE parent_code IS NULL AND lower(description)='liabilities' ORDER BY code LIMIT 1",[],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
+ let code=account_code_next(tx,parent.as_deref().unwrap_or(""))?;
+ tx.execute("INSERT INTO accounts(code,description,parent_code,opening_balance,opening_balance_side,account_type,system_managed) VALUES(?1,'Voucher Suspense',?2,0,'DEBIT','UNCLASSIFIED',1)",rusqlite::params![code,parent]).map_err(|e|e.to_string())?;
+ audit(tx,"VOUCHER_SUSPENSE_ACCOUNT_AUTO_CREATE",&code)?;
+ Ok(code)
+}
+fn vouchers_save_impl(value:serde_json::Value,db:&OfficeDb)->Result<Voucher,String>{
+ let mut c=db.0.lock().map_err(|e|e.to_string())?;let tx=c.transaction().map_err(|e|e.to_string())?;let number=required(&json_string(&value,"number",""),"Voucher number")?;let mut kind=json_string(&value,"type","VOUCHER").trim().to_uppercase();if kind.is_empty(){kind="VOUCHER".into()}let date=required(&json_string(&value,"date",""),"Voucher date")?;valid_date(&date).map_err(|_|"Voucher date must be a real date in yyyy-MM-dd format".to_owned())?;if !["VOUCHER","JOURNAL VOUCHER","PAYMENT","RECEIPT"].contains(&kind.as_str()){return Err("Voucher type is not supported".into())}
+ let lines=value.get("lines").and_then(|v|v.as_array()).ok_or("A voucher needs at least one line")?;if lines.is_empty(){return Err("A voucher needs at least one line".into())}let mut normalized=Vec::new();let(mut debit_total,mut credit_total)=(0.0,0.0);
+ for (i,line) in lines.iter().enumerate(){let account=required(line.get("accountCode").and_then(|v|v.as_str()).unwrap_or(""),"Account")?;if !tx.query_row("SELECT EXISTS(SELECT 1 FROM accounts WHERE code=?1)",[&account],|r|r.get::<_,bool>(0)).map_err(|e|e.to_string())?{return Err(format!("Unknown account: {account}"))}let debit=nonnegative(line.get("debit").and_then(|v|v.as_f64()).unwrap_or(0.0),"Debit")?;let credit=nonnegative(line.get("credit").and_then(|v|v.as_f64()).unwrap_or(0.0),"Credit")?;if debit>0.0&&credit>0.0{return Err("A voucher line cannot have both debit and credit".into())}if debit==0.0&&credit==0.0{return Err("Each voucher line needs a debit or credit amount".into())}let method=if kind=="JOURNAL VOUCHER"{line.get("paymentMethod").and_then(|v|v.as_str()).unwrap_or("").trim().to_uppercase()}else{String::new()};if !method.is_empty()&&! ["CASH","CHEQUE"].contains(&method.as_str()){return Err("Cash / Cheque value is not supported".into())}let cheque=if method=="CHEQUE"{required(line.get("chequeNumber").and_then(|v|v.as_str()).unwrap_or(""),"Cheque ID")?}else{String::new()};if !cheque.is_empty()&&!tx.query_row("SELECT EXISTS(SELECT 1 FROM cheques WHERE number=?1)",[&cheque],|r|r.get::<_,bool>(0)).map_err(|e|e.to_string())?{return Err(format!("Selected cheque ID does not exist: {cheque}"))}debit_total+=debit;credit_total+=credit;normalized.push(VoucherLine{line_number:i as i64+1,account_code:account,debit,credit,payment_method:method,cheque_number:cheque,narration:line.get("narration").and_then(|v|v.as_str()).unwrap_or("").trim().to_owned(),system_generated:line.get("systemGenerated").and_then(|v|v.as_bool()).unwrap_or(false)});}
+ if kind!="JOURNAL VOUCHER" && (debit_total-credit_total).abs()>1e-8{return Err("Debit and credit totals must balance".into())}let cheque=if ["PAYMENT","RECEIPT"].contains(&kind.as_str())&& !json_string(&value,"chequeNumber","").is_empty(){required(&json_string(&value,"chequeNumber",""),"Cheque ID")?}else{String::new()};if !cheque.is_empty()&&!tx.query_row("SELECT EXISTS(SELECT 1 FROM cheques WHERE number=?1)",[&cheque],|r|r.get::<_,bool>(0)).map_err(|e|e.to_string())?{return Err("Selected cheque ID does not exist".into())}
+ let existing:Option<(String,String,String,String,String,String,String)>=tx.query_row("SELECT number,date,COALESCE(narration,''),COALESCE(reference,''),voucher_type,payment_method,cheque_number FROM vouchers WHERE number=?1",[&number],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))).optional().map_err(|e|e.to_string())?;
+ let update=value.get("update").and_then(|v|v.as_bool()).unwrap_or(false);if existing.is_some()&&!update{return Err(format!("Voucher number already exists: {number}"))}if existing.is_none()&&update{return Err("Voucher does not exist".into())}if let Some(old)=&existing{if old.4!=kind{return Err("An existing voucher cannot be changed to another voucher type".into())}}
+ let narration=json_string(&value,"narration","").trim().to_owned();let reference=json_string(&value,"reference","").trim().to_owned();let proposed=serde_json::json!({"date":date,"narration":narration,"reference":reference,"paymentMethod":"","chequeNumber":cheque,"lines":normalized.iter().map(|l|serde_json::json!({"accountCode":l.account_code,"debit":l.debit,"credit":l.credit,"paymentMethod":l.payment_method,"chequeNumber":l.cheque_number,"narration":l.narration,"systemGenerated":l.system_generated})).collect::<Vec<_>>()});
+ let merged=if let Some(old)=&existing{if let Some(base)=value.get("__baseline"){let mut curr_lines=Vec::new();let mut q=tx.prepare("SELECT account_code,debit,credit,payment_method,cheque_number,narration FROM voucher_lines WHERE voucher_number=?1 AND system_generated=0 ORDER BY line_number").map_err(|e|e.to_string())?;let rows=q.query_map([&number],|r|Ok(serde_json::json!({"accountCode":r.get::<_,String>(0)?,"debit":r.get::<_,f64>(1)?,"credit":r.get::<_,f64>(2)?,"paymentMethod":r.get::<_,String>(3)?,"chequeNumber":r.get::<_,String>(4)?,"narration":r.get::<_,String>(5)?,"systemGenerated":false}))).map_err(|e|e.to_string())?;for r in rows{curr_lines.push(r.map_err(|e|e.to_string())?)}drop(q);let current=serde_json::json!({"date":old.1,"narration":old.2,"reference":old.3,"paymentMethod":old.5,"chequeNumber":old.6,"lines":curr_lines});let mut normalized_base=base.clone();normalized_base["lines"]=normalize_voucher_lines(base.get("lines"));merge_fields(Some(current),Some(&normalized_base),proposed,&[("date",false),("narration",false),("reference",false),("paymentMethod",false),("chequeNumber",false),("lines",false)],"voucher")?}else{proposed}}else{proposed};
+ let final_lines=merged["lines"].as_array().ok_or("A voucher needs at least one line")?;let mut stored_lines=final_lines.clone();if kind=="JOURNAL VOUCHER"{let debit_total:f64=stored_lines.iter().map(|line|line["debit"].as_f64().unwrap_or(0.0)).sum();let credit_total:f64=stored_lines.iter().map(|line|line["credit"].as_f64().unwrap_or(0.0)).sum();let difference=debit_total-credit_total;if difference.abs()>1e-8{let account=voucher_suspense_account(&tx)?;stored_lines.push(serde_json::json!({"accountCode":account,"debit":if difference<0.0{-difference}else{0.0},"credit":if difference>0.0{difference}else{0.0},"paymentMethod":"","chequeNumber":"","narration":"Automatic balancing adjustment","systemGenerated":true}));}}tx.execute("INSERT INTO vouchers(number,date,narration,reference,voucher_type,payment_method,cheque_number) VALUES(?1,?2,?3,?4,?5,'',?6) ON CONFLICT(number) DO UPDATE SET date=excluded.date,narration=excluded.narration,reference=excluded.reference,voucher_type=excluded.voucher_type,payment_method='',cheque_number=excluded.cheque_number",rusqlite::params![number,merged["date"].as_str().unwrap_or(&date),merged["narration"].as_str().unwrap_or(&narration),merged["reference"].as_str().unwrap_or(&reference),kind,merged["chequeNumber"].as_str().unwrap_or(&cheque)]).map_err(|e|e.to_string())?;tx.execute("DELETE FROM voucher_lines WHERE voucher_number=?1",[&number]).map_err(|e|e.to_string())?;let mut result_lines=Vec::new();for (i,line) in stored_lines.iter().enumerate(){let account=line["accountCode"].as_str().unwrap_or("");let d=line["debit"].as_f64().unwrap_or(0.0);let cr=line["credit"].as_f64().unwrap_or(0.0);let method=line["paymentMethod"].as_str().unwrap_or("");let chq=line["chequeNumber"].as_str().unwrap_or("");let narration=line["narration"].as_str().unwrap_or("");let system_generated=line["systemGenerated"].as_bool().unwrap_or(false);tx.execute("INSERT INTO voucher_lines(voucher_number,line_number,account_code,debit,credit,payment_method,cheque_number,narration,system_generated) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",rusqlite::params![number,i as i64+1,account,d,cr,method,chq,narration,system_generated]).map_err(|e|e.to_string())?;result_lines.push(VoucherLine{line_number:i as i64+1,account_code:account.into(),debit:d,credit:cr,payment_method:method.into(),cheque_number:chq.into(),narration:narration.into(),system_generated})}let action=if existing.is_some(){"VOUCHER_UPDATE".to_owned()}else{format!("{}_POST",kind.replace(" ","_"))};audit(&tx,&action,&number)?;let result=Voucher{number,date:merged["date"].as_str().unwrap_or(&date).into(),narration:Some(merged["narration"].as_str().unwrap_or(&narration).into()),reference:Some(merged["reference"].as_str().unwrap_or(&reference).into()),kind,payment_method:String::new(),cheque_number:merged["chequeNumber"].as_str().unwrap_or(&cheque).into(),lines:result_lines};tx.commit().map_err(|e|e.to_string())?;Ok(result)
+}
+
+#[tauri::command(rename="vouchers:remove")]
+fn vouchers_remove(number:String,db:tauri::State<'_,OfficeDb>)->Result<(),String>{vouchers_remove_impl(number, &db)}
+fn vouchers_remove_impl(number:String,db:&OfficeDb)->Result<(),String>{let mut c=db.0.lock().map_err(|e|e.to_string())?;let tx=c.transaction().map_err(|e|e.to_string())?;let kind:Option<String>=tx.query_row("SELECT voucher_type FROM vouchers WHERE number=?1",[&number],|r|r.get(0)).optional().map_err(|e|e.to_string())?;let kind=kind.ok_or("Voucher does not exist")?;tx.execute("DELETE FROM voucher_lines WHERE voucher_number=?1",[&number]).map_err(|e|e.to_string())?;tx.execute("DELETE FROM vouchers WHERE number=?1",[&number]).map_err(|e|e.to_string())?;audit(&tx,"VOUCHER_DELETE",&format!("{number} · {kind}"))?;tx.commit().map_err(|e|e.to_string())}
+
+#[tauri::command(rename = "database:backup-directory")]
+fn database_backup_directory(app: tauri::AppHandle) -> Result<serde_json::Value, String> { let base=app.path().app_data_dir().map_err(|e|e.to_string())?; let config=base.join("backup-directory.json"); if let Ok(contents)=std::fs::read_to_string(config) { if let Ok(value)=serde_json::from_str::<serde_json::Value>(&contents) { if let Some(dir)=value.get("directory").and_then(|v|v.as_str()) { let p=Path::new(dir); if p.is_absolute(){return Ok(serde_json::json!({"directory":dir}));} } } } Ok(serde_json::json!({"directory":base.join("backups").to_string_lossy()})) }
+
+fn database_backup_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+  let value=database_backup_directory(app.clone())?;
+  Ok(PathBuf::from(value["directory"].as_str().ok_or("Backup directory is invalid")?))
+}
+fn database_timestamp() -> String { now_ms().to_string() }
+fn backup_connection(connection: &Connection, target: &Path) -> Result<(), String> {
+  if let Some(parent)=target.parent(){std::fs::create_dir_all(parent).map_err(|e|e.to_string())?;}
+  let mut destination=Connection::open(target).map_err(|e|e.to_string())?;
+  rusqlite:: backup::Backup::new(connection,&mut destination).map_err(|e|e.to_string())?
+    .run_to_completion(128,std::time::Duration::from_millis(10),None).map_err(|e|e.to_string())?;
+  destination.close().map_err(|(_,e)|e.to_string())?;
+  Ok(())
+}
+fn validate_restore_database(path: &Path) -> Result<(), String> {
+  let candidate=Connection::open_with_flags(path,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e|e.to_string())?;
+  let result=(|| {
+    let integrity:Vec<String>=candidate.prepare("PRAGMA integrity_check").map_err(|e|e.to_string())?.query_map([],|r|r.get(0)).map_err(|e|e.to_string())?.collect::<Result<_,_>>().map_err(|e|e.to_string())?;
+    if integrity.as_slice()!=["ok"] {return Err("The selected database failed SQLite integrity verification".into())}
+    let violations:i64=candidate.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check",[],|r|r.get(0)).map_err(|e|e.to_string())?;
+    if violations>0{return Err("The selected database contains foreign-key violations".into())}
+    for table in ["accounts","items","challans","challan_lines","vouchers","voucher_lines","stock_movements"] {
+      let exists:bool=candidate.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",[table],|r|r.get(0)).map_err(|e|e.to_string())?;
+      if !exists{return Err(format!("The selected database is missing required table: {table}"))}
+    }
+    Ok(())
+  })();
+  candidate.close().map_err(|(_,e)|e.to_string())?; result
+}
+#[tauri::command(rename="database:backup")]
+fn database_backup(app:tauri::AppHandle,db:tauri::State<'_,OfficeDb>,state:tauri::State<'_,AuthState>)->Result<serde_json::Value,String>{
+  authorize_admin(&state,true)?; let dir=database_backup_dir(&app)?;std::fs::create_dir_all(&dir).map_err(|e|e.to_string())?;
+  let name=format!("purchase-sale-{}.sqlite",database_timestamp());let path=dir.join(&name);let c=db.0.lock().map_err(|e|e.to_string())?;
+  backup_connection(&c,&path)?;c.execute("INSERT INTO audit_events(event_time,username,action,details) VALUES(strftime('%Y-%m-%dT%H:%M:%fZ','now'),?1,'DATABASE_BACKUP',?2)",rusqlite::params![authorize_admin(&state,true)?,name]).map_err(|e|e.to_string())?;
+  let bytes=std::fs::metadata(&path).map_err(|e|e.to_string())?.len();Ok(serde_json::json!({"fileName":name,"bytes":bytes,"path":path.to_string_lossy()}))
+}
+#[tauri::command(rename="database:choose-backup-directory")]
+fn database_choose_backup_directory(app:tauri::AppHandle,state:tauri::State<'_,AuthState>)->Result<serde_json::Value,String>{
+  authorize_admin(&state,true)?;let fallback=database_backup_dir(&app)?;
+  let Some(selected)=app.dialog().file().set_title("Choose backup folder").blocking_pick_folder() else{return Ok(serde_json::json!({"canceled":true,"directory":fallback.to_string_lossy()}))};
+  let directory=selected.into_path().map_err(|e|e.to_string())?;std::fs::create_dir_all(&directory).map_err(|e|e.to_string())?;
+  let base=app.path().app_data_dir().map_err(|e|e.to_string())?;std::fs::create_dir_all(&base).map_err(|e|e.to_string())?;let target=base.join("backup-directory.json");let temporary=base.join("backup-directory.json.tmp");
+  std::fs::write(&temporary,serde_json::to_vec(&serde_json::json!({"directory":directory})).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;std::fs::rename(temporary,target).map_err(|e|e.to_string())?;
+  Ok(serde_json::json!({"canceled":false,"directory":directory.to_string_lossy()}))
+}
+#[tauri::command(rename="database:export")]
+fn database_export(app:tauri::AppHandle,db:tauri::State<'_,OfficeDb>,state:tauri::State<'_,AuthState>)->Result<serde_json::Value,String>{
+  let actor=authorize_admin(&state,true)?;let default=app.path().document_dir().map_err(|e|e.to_string())?.join(format!("purchase-sale-export-{}.json",now_ms()));
+  let Some(selected)=app.dialog().file().set_title("Export office data").set_directory(default.parent().unwrap_or(Path::new("."))).set_file_name(default.file_name().unwrap_or_default().to_string_lossy()).add_filter("JSON data export",&["json"]).blocking_save_file() else{return Ok(serde_json::json!({"canceled":true}))};
+  let path=selected.into_path().map_err(|e|e.to_string())?;let c=db.0.lock().map_err(|e|e.to_string())?;
+  c.execute("INSERT INTO audit_events(event_time,username,action,details) VALUES(strftime('%Y-%m-%dT%H:%M:%fZ','now'),?1,'DATABASE_EXPORT','Business data JSON export')",[actor]).map_err(|e|e.to_string())?;
+  let tables=["company_profile","accounts","items","item_brands","item_categories","locations","banks","cheques","cheque_status_history","challans","challan_lines","vouchers","voucher_lines","stock_movements","stock_transfers","audit_events"];
+  let mut data=serde_json::Map::new();for table in tables {let mut statement=c.prepare(&format!("SELECT * FROM {table}")).map_err(|e|e.to_string())?;let names=statement.column_names().iter().map(|n|n.to_string()).collect::<Vec<_>>();let rows=statement.query_map([],|row|{let mut object=serde_json::Map::new();for (i,name) in names.iter().enumerate(){let value=match row.get_ref(i)?{rusqlite::types::ValueRef::Null=>serde_json::Value::Null,rusqlite::types::ValueRef::Integer(v)=>serde_json::json!(v),rusqlite::types::ValueRef::Real(v)=>serde_json::json!(v),rusqlite::types::ValueRef::Text(v)=>serde_json::json!(String::from_utf8_lossy(v)),rusqlite::types::ValueRef::Blob(v)=>serde_json::json!(BASE64.encode(v))};object.insert(name.clone(),value);}Ok(serde_json::Value::Object(object))}).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;data.insert(table.into(),serde_json::Value::Array(rows));}
+  drop(c);let exported_at:String=Connection::open_in_memory().map_err(|e|e.to_string())?.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')",[],|r|r.get(0)).map_err(|e|e.to_string())?;let mut bytes=serde_json::to_vec_pretty(&serde_json::json!({"format":"purchase-sale-office-data","version":1,"exportedAt":exported_at,"data":data})).map_err(|e|e.to_string())?;bytes.push(b'\n');std::fs::write(&path,&bytes).map_err(|e|e.to_string())?;Ok(serde_json::json!({"canceled":false,"path":path.to_string_lossy(),"bytes":bytes.len()}))
+}
+#[tauri::command(rename="database:open-backups")]
+fn database_open_backups(app:tauri::AppHandle,state:tauri::State<'_,AuthState>)->Result<(),String>{authorize_admin(&state,true)?;let dir=database_backup_dir(&app)?;std::fs::create_dir_all(&dir).map_err(|e|e.to_string())?;app.opener().open_path(dir.to_string_lossy(),None::<&str>).map_err(|e|format!("Could not open backup folder: {e}"))}
+#[tauri::command(rename="database:restore")]
+fn database_restore(app:tauri::AppHandle,db:tauri::State<'_,OfficeDb>,state:tauri::State<'_,AuthState>)->Result<serde_json::Value,String>{
+  let actor=authorize_admin(&state,true)?;let Some(selected)=app.dialog().file().add_filter("SQLite database",&["sqlite","sqlite3","db"]).blocking_pick_file() else{return Ok(serde_json::json!({"canceled":true}))};let source=selected.into_path().map_err(|e|e.to_string())?;let active=app.path().app_data_dir().map_err(|e|e.to_string())?.join("tauri-office.sqlite3");if source.canonicalize().ok()==active.canonicalize().ok(){return Err("Choose a separate SQLite database file to restore".into())}validate_restore_database(&source)?;
+  let confirm=app.dialog().message("The selected database will replace the current office data. A timestamped safety backup will be created first.").title("Restore office database?").kind(tauri_plugin_dialog::MessageDialogKind::Warning).buttons(tauri_plugin_dialog::MessageDialogButtons::OkCancel).blocking_show();if !confirm{return Ok(serde_json::json!({"canceled":true}))}
+  let dir=database_backup_dir(&app)?;std::fs::create_dir_all(&dir).map_err(|e|e.to_string())?;let safety=dir.join(format!("purchase-sale-pre-restore-{}.sqlite",database_timestamp()));let mut connection=db.0.lock().map_err(|e|e.to_string())?;
+  backup_connection(&connection,&safety)?;let token=database_timestamp();let staged=active.with_extension(format!("restore-{token}"));let previous=active.with_extension(format!("previous-{token}"));std::fs::copy(&source,&staged).map_err(|e|e.to_string())?;validate_restore_database(&staged)?;
+  let placeholder=Connection::open_in_memory().map_err(|e|e.to_string())?;let old=std::mem::replace(&mut *connection,placeholder);if let Err((_,error))=old.close(){*connection=open_app_database(&active)?;return Err(error.to_string())}
+  for suffix in ["-wal","-shm","-journal"] {let sidecar=PathBuf::from(format!("{}{}",active.to_string_lossy(),suffix));let _=std::fs::remove_file(sidecar);}
+  if let Err(error)=std::fs::rename(&active,&previous){let restored=open_app_database(&active)?;*connection=restored;return Err(error.to_string())}
+  if let Err(error)=std::fs::rename(&staged,&active){let _=std::fs::rename(&previous,&active);let restored=open_app_database(&active)?;*connection=restored;return Err(error.to_string())}
+  let reopened=open_app_database(&active);
+  match reopened {Ok(c)=>{*connection=c;connection.execute("INSERT INTO audit_events(event_time,username,action,details) VALUES(strftime('%Y-%m-%dT%H:%M:%fZ','now'),?1,'DATABASE_RESTORE',?2)",rusqlite::params![actor,source.file_name().unwrap_or_default().to_string_lossy()]).map_err(|e|e.to_string())?;let _=std::fs::remove_file(previous);Ok(serde_json::json!({"canceled":false,"safetyBackupPath":safety.to_string_lossy()}))},Err(error)=>{let _=std::fs::rename(&previous,&active);let restored=open_app_database(&active)?;*connection=restored;Err(error)}}
+}
+
+#[tauri::command(rename = "database:verify")]
+fn database_verify(db: tauri::State<'_, OfficeDb>) -> Result<DatabaseVerification, String> { let c=db.0.lock().map_err(|e|e.to_string())?; let mut st=c.prepare("PRAGMA integrity_check").map_err(|e|e.to_string())?; let integrity=st.query_map([],|r|r.get(0)).map_err(|e|e.to_string())?.collect::<Result<Vec<String>,_>>().map_err(|e|e.to_string())?; let mut fk=c.prepare("PRAGMA foreign_key_check").map_err(|e|e.to_string())?; let foreign_key_violations=fk.query_map([],|r|Ok(serde_json::json!({"table":r.get::<_,String>(0)?,"rowid":r.get::<_,Option<i64>>(1)?,"parent":r.get::<_,String>(2)?,"fkid":r.get::<_,i64>(3)?}))).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?; let (debits,credits):(f64,f64)=c.query_row("SELECT COALESCE(SUM(CASE WHEN opening_balance_side='DEBIT' THEN opening_balance ELSE 0 END),0),COALESCE(SUM(CASE WHEN opening_balance_side='CREDIT' THEN opening_balance ELSE 0 END),0) FROM accounts",[],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|e|e.to_string())?; let mut tables=c.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").map_err(|e|e.to_string())?; let names=tables.query_map([],|r|r.get::<_,String>(0)).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?; let mut table_counts=std::collections::BTreeMap::new(); for name in names {let count=c.query_row(&format!("SELECT COUNT(*) FROM \"{}\"",name.replace('"',"\"\"")),[],|r|r.get(0)).map_err(|e|e.to_string())?;table_counts.insert(name,count);} let checked_at:String=c.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')",[],|r|r.get(0)).map_err(|e|e.to_string())?; Ok(DatabaseVerification{ok:integrity.len()==1&&integrity[0]=="ok"&&foreign_key_violations.is_empty(),integrity,foreign_key_violations,opening_balance_check:OpeningBalanceCheck{debits,credits,difference:debits-credits},table_counts,checked_at}) }
+
+#[tauri::command(rename = "users:list")]
+fn users_list(db: tauri::State<'_, OfficeDb>, state: tauri::State<'_, AuthState>) -> Result<Vec<OfficeUser>, String> {
+  authorize_admin(&state, true)?;
+  let connection = db.0.lock().map_err(|error| error.to_string())?;
+  let mut statement = connection.prepare("SELECT username, permissions, mac_address, is_admin FROM users ORDER BY username").map_err(|error| error.to_string())?;
+  let rows = statement.query_map([], |row| {
+    let permissions: String = row.get(1)?;
+    Ok(OfficeUser { username: row.get(0)?, permissions: normalize_permissions(permissions), mac_address: row.get(2)?, is_administrator: row.get::<_, i64>(3)? != 0 })
+  }).map_err(|error| error.to_string())?;
+  rows.collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())
+}
+
+#[tauri::command(rename = "users:save")]
+fn users_save(value: serde_json::Value, db: tauri::State<'_, OfficeDb>, state: tauri::State<'_, AuthState>) -> Result<OfficeUser, String> {
+  let actor = authorize_admin(&state, true)?;
+  let username = required(&json_string(&value, "username", ""), "User name")?;
+  if username.chars().count() > 80 { return Err("User name must be 80 characters or fewer".into()); }
+  let password = json_string(&value, "password", "");
+  let raw_mac=json_string(&value,"macAddress","").trim().to_ascii_uppercase();let compact_mac=raw_mac.replace(':',"").replace('-',"");
+  if !compact_mac.is_empty()&&(compact_mac.len()!=12||!compact_mac.bytes().all(|b|b.is_ascii_hexdigit())||compact_mac=="000000000000"||compact_mac=="FFFFFFFFFFFF"){return Err("Enter a valid MAC address, such as 00:1A:2B:3C:4D:5E".into())}
+  let mac=if compact_mac.is_empty(){String::new()}else{compact_mac.as_bytes().chunks(2).map(|p|std::str::from_utf8(p).unwrap_or("")).collect::<Vec<_>>().join(":")};
+  let requested: Vec<String> = serde_json::from_value(value.get("permissions").cloned().unwrap_or_default()).map_err(|e| e.to_string())?;
+  let permissions = encode_permissions(&requested);
+  if permissions.len() <= 2 { return Err("Select at least one page permission".into()); }
+  if !password.is_empty() && password.len() < 8 { return Err("Passwords must be at least 8 characters".into()); }
+  let mut conn = db.0.lock().map_err(|e| e.to_string())?;
+  let tx = conn.transaction().map_err(|e| e.to_string())?;
+  let existing: Option<(String,String)> = tx.query_row("SELECT password_hash,permissions FROM users WHERE username=?1", [&username], |r| Ok((r.get(0)?,r.get(1)?))).optional().map_err(|e| e.to_string())?;
+  if existing.is_none() && password.len() < 8 { return Err("New user passwords must be at least 8 characters".into()); }
+  if existing.as_ref().is_some_and(|(_,p)| p.split('\u{1f}').any(|x|x=="User Rights")) && !permissions.iter().any(|p|p=="User Rights") {
+    let holders: i64 = tx.query_row("SELECT COUNT(*) FROM users WHERE username<>?1 AND instr('|'||replace(permissions,char(31),'|')||'|','|User Rights|')>0", [&username], |r| r.get(0)).map_err(|e|e.to_string())?;
+    if holders == 0 { return Err("At least one user must retain User Rights".into()); }
+  }
+  let hash = if password.is_empty() { existing.as_ref().map(|v|v.0.clone()).unwrap_or_default() } else { hash_password(&password) };
+  let joined = permissions.join("\u{1f}");
+  tx.execute("INSERT INTO users(username,password_hash,permissions,mac_address) VALUES(?1,?2,?3,?4) ON CONFLICT(username) DO UPDATE SET password_hash=excluded.password_hash,permissions=excluded.permissions,mac_address=excluded.mac_address", rusqlite::params![username,hash,joined,mac]).map_err(|e|e.to_string())?;
+  audit(&tx, if existing.is_some(){"USER_UPDATE"}else{"USER_SAVE"}, &username)?;
+  let row = tx.query_row("SELECT username,permissions,mac_address,is_admin FROM users WHERE username=?1", [&username], |r| { let p:String=r.get(1)?; Ok(OfficeUser{username:r.get(0)?,permissions:normalize_permissions(p),mac_address:r.get(2)?,is_administrator:r.get::<_,i64>(3)?!=0}) }).map_err(|e|e.to_string())?;
+  tx.execute("UPDATE audit_events SET username=?1 WHERE id=last_insert_rowid()", [&actor]).map_err(|e|e.to_string())?;
+  tx.commit().map_err(|e|e.to_string())?;
+  Ok(row)
+}
+
+#[tauri::command(rename = "users:remove")]
+fn users_remove(username: String, db: tauri::State<'_, OfficeDb>, state: tauri::State<'_, AuthState>) -> Result<(), String> {
+  let actor = authorize_admin(&state, true)?; let username=username.trim().to_owned();
+  let signed = state.0.lock().map_err(|e|e.to_string())?.session.as_ref().map(|s|s.username.clone()).unwrap_or_default();
+  if username == signed { return Err("You cannot delete the signed-in user".into()); }
+  let mut conn=db.0.lock().map_err(|e|e.to_string())?; let tx=conn.transaction().map_err(|e|e.to_string())?;
+  let count:i64=tx.query_row("SELECT COUNT(*) FROM users",[],|r|r.get(0)).map_err(|e|e.to_string())?;
+  if count<=1{return Err("The last user account cannot be deleted".into())}
+  let target:Option<i64>=tx.query_row("SELECT is_admin FROM users WHERE username=?1",[&username],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
+  let admin=target.ok_or("User does not exist")?;
+  if admin!=0 {let another:i64=tx.query_row("SELECT COUNT(*) FROM users WHERE username<>?1 AND is_admin=1",[&username],|r|r.get(0)).map_err(|e|e.to_string())?;if another==0{return Err("At least one administrator account must remain".into())}}
+  tx.execute("DELETE FROM users WHERE username=?1",[&username]).map_err(|e|e.to_string())?;
+  tx.execute("UPDATE authorized_devices SET revoked_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE username=?1 AND revoked_at=''",[&username]).map_err(|e|e.to_string())?;
+  audit(&tx,"USER_DELETE",&username)?;tx.execute("UPDATE audit_events SET username=?1 WHERE id=last_insert_rowid()",[actor]).map_err(|e|e.to_string())?;tx.commit().map_err(|e|e.to_string())
+}
+
+#[tauri::command(rename = "devices:list")]
+fn devices_list(db: tauri::State<'_, OfficeDb>, state: tauri::State<'_, AuthState>) -> Result<Vec<AuthorizedDevice>, String> {
+  authorize_admin(&state, true)?;
+  let connection = db.0.lock().map_err(|error| error.to_string())?;
+  let mut statement = connection.prepare("SELECT device_id, username, name, certificate_fingerprint, created_at, revoked_at FROM authorized_devices ORDER BY created_at DESC").map_err(|error| error.to_string())?;
+  let rows = statement.query_map([], |row| Ok(AuthorizedDevice { device_id: row.get(0)?, username: row.get(1)?, name: row.get(2)?, fingerprint: row.get(3)?, created_at: row.get(4)?, revoked_at: row.get(5)? })).map_err(|error| error.to_string())?;
+  rows.collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())
+}
+
+#[tauri::command(rename = "devices:revoke")]
+fn devices_revoke(device_id: String, db: tauri::State<'_, OfficeDb>, state: tauri::State<'_, AuthState>) -> Result<(), String> {
+  let actor=authorize_admin(&state,true)?;let mut conn=db.0.lock().map_err(|e|e.to_string())?;let tx=conn.transaction().map_err(|e|e.to_string())?;
+  let device:Option<(String,String)>=tx.query_row("SELECT name,username FROM authorized_devices WHERE device_id=?1 AND revoked_at=''",[&device_id],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|e|e.to_string())?;
+  let (name,username)=device.ok_or("Device is already revoked or does not exist")?;
+  tx.execute("UPDATE authorized_devices SET revoked_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE device_id=?1",[&device_id]).map_err(|e|e.to_string())?;
+  audit(&tx,"DEVICE_REVOKE",&format!("{name} · {username}"))?;tx.execute("UPDATE audit_events SET username=?1 WHERE id=last_insert_rowid()",[actor]).map_err(|e|e.to_string())?;tx.commit().map_err(|e|e.to_string())
+}
+
+fn device_authority(app: &tauri::AppHandle) -> Result<(PKey<Private>, X509), String> {
+  let dir=app.path().app_data_dir().map_err(|e|e.to_string())?.join("office-device-authority");std::fs::create_dir_all(&dir).map_err(|e|e.to_string())?;
+  let key_path=dir.join("authority-key.pem");let cert_path=dir.join("authority-cert.pem");
+  if key_path.exists()&&cert_path.exists(){let key=PKey::private_key_from_pem(&std::fs::read(key_path).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;let cert=X509::from_pem(&std::fs::read(cert_path).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;return Ok((key,cert))}
+  let key=PKey::from_rsa(Rsa::generate(3072).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;let mut name=X509NameBuilder::new().map_err(|e|e.to_string())?;name.append_entry_by_text("CN","TradeLedger Office Device Authority").map_err(|e|e.to_string())?;let name=name.build();let mut b=X509::builder().map_err(|e|e.to_string())?;b.set_version(2).map_err(|e|e.to_string())?;b.set_subject_name(&name).map_err(|e|e.to_string())?;b.set_issuer_name(&name).map_err(|e|e.to_string())?;b.set_pubkey(&key).map_err(|e|e.to_string())?;let not_before=Asn1Time::days_from_now(0).map_err(|e|e.to_string())?;let not_after=Asn1Time::days_from_now(3650).map_err(|e|e.to_string())?;b.set_not_before(&not_before).map_err(|e|e.to_string())?;b.set_not_after(&not_after).map_err(|e|e.to_string())?;
+  let mut constraints=BasicConstraints::new();constraints.critical().ca().pathlen(0);b.append_extension(constraints.build().map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;let mut usage=KeyUsage::new();usage.critical().key_cert_sign().crl_sign();b.append_extension(usage.build().map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;b.sign(&key,MessageDigest::sha256()).map_err(|e|e.to_string())?;let cert=b.build();
+  std::fs::write(&key_path,key.private_key_to_pem_pkcs8().map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;std::fs::write(&cert_path,cert.to_pem().map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
+  #[cfg(unix)] { use std::os::unix::fs::PermissionsExt;std::fs::set_permissions(key_path,std::fs::Permissions::from_mode(0o600)).map_err(|e|e.to_string())?; }
+  Ok((key,cert))
+}
+
+#[tauri::command(rename="devices:create")]
+fn devices_create(value:serde_json::Value,app:tauri::AppHandle,db:tauri::State<'_,OfficeDb>,state:tauri::State<'_,AuthState>)->Result<serde_json::Value,String>{
+  let actor=authorize_admin(&state,true)?;let username=required(&json_string(&value,"username",""),"User name")?;let name=required(&json_string(&value,"name",""),"Device name")?;
+  let mut idbytes=[0u8;16];rand::thread_rng().fill_bytes(&mut idbytes);let device_id=format!("{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-4{:x}{:x}-{:x}{:x}{:x}{:x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",idbytes[0],idbytes[1],idbytes[2],idbytes[3],idbytes[4],idbytes[5],idbytes[6]&15,idbytes[7]&3|8,idbytes[8]&15,idbytes[9]&15,idbytes[10]&15,idbytes[11]&15,idbytes[10],idbytes[11],idbytes[12],idbytes[13],idbytes[14],idbytes[15]);
+  let mut passbytes=[0u8;24];rand::thread_rng().fill_bytes(&mut passbytes);let passphrase=URL_SAFE_NO_PAD.encode(passbytes);let key=PKey::from_rsa(Rsa::generate(3072).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;let(ca_key,ca_cert)=device_authority(&app)?;let mut n=X509NameBuilder::new().map_err(|e|e.to_string())?;n.append_entry_by_text("CN",&format!("TradeLedger device {device_id}")).map_err(|e|e.to_string())?;let subject=n.build();let mut b=X509::builder().map_err(|e|e.to_string())?;b.set_version(2).map_err(|e|e.to_string())?;b.set_subject_name(&subject).map_err(|e|e.to_string())?;b.set_issuer_name(ca_cert.subject_name()).map_err(|e|e.to_string())?;b.set_pubkey(&key).map_err(|e|e.to_string())?;let not_before=Asn1Time::days_from_now(0).map_err(|e|e.to_string())?;let not_after=Asn1Time::days_from_now(730).map_err(|e|e.to_string())?;b.set_not_before(&not_before).map_err(|e|e.to_string())?;b.set_not_after(&not_after).map_err(|e|e.to_string())?;let mut constraints=BasicConstraints::new();constraints.critical();b.append_extension(constraints.build().map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;let mut usage=KeyUsage::new();usage.critical().digital_signature().key_encipherment();b.append_extension(usage.build().map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;let mut extended_usage=ExtendedKeyUsage::new();extended_usage.critical().client_auth();b.append_extension(extended_usage.build().map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;b.sign(&ca_key,MessageDigest::sha256()).map_err(|e|e.to_string())?;let cert=b.build();let der=cert.to_der().map_err(|e|e.to_string())?;let fingerprint=openssl::sha::sha256(&der).iter().map(|b|format!("{b:02X}")).collect::<Vec<_>>().join(":");let certificate=String::from_utf8(cert.to_pem().map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;let encrypted=key.private_key_to_pem_pkcs8_passphrase(openssl::symm::Cipher::aes_256_cbc(),passphrase.as_bytes()).map_err(|e|e.to_string())?;let encrypted=String::from_utf8(encrypted).map_err(|e|e.to_string())?;
+  let mut conn=db.0.lock().map_err(|e|e.to_string())?;let tx=conn.transaction().map_err(|e|e.to_string())?;let exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM users WHERE username=?1)",[&username],|r|r.get(0)).map_err(|e|e.to_string())?;if !exists{return Err("Select a saved user for this device".into())}let created:String=tx.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')",[],|r|r.get(0)).map_err(|e|e.to_string())?;tx.execute("INSERT INTO authorized_devices(device_id,username,name,certificate_fingerprint,created_at) VALUES(?1,?2,?3,?4,?5)",rusqlite::params![device_id,username,name,fingerprint,created]).map_err(|e|e.to_string())?;audit(&tx,"DEVICE_ENROLL",&format!("{name} · {username}"))?;tx.execute("UPDATE audit_events SET username=?1 WHERE id=last_insert_rowid()",[actor]).map_err(|e|e.to_string())?;tx.commit().map_err(|e|e.to_string())?;
+  Ok(serde_json::json!({"device":{"deviceId":device_id,"username":username,"name":name,"fingerprint":fingerprint,"createdAt":created,"revokedAt":""},"bundle":{"version":1,"deviceId":device_id,"username":username,"name":name,"certificate":certificate,"encryptedPrivateKey":encrypted},"passphrase":passphrase}))
+}
+
+#[tauri::command(rename="device:import-credential")]
+fn device_import_credential(value:serde_json::Value,state:tauri::State<'_,AuthState>)->Result<serde_json::Value,String>{
+  if state.0.lock().map_err(|e|e.to_string())?.session.is_none(){return Err("Please sign in to continue".into())}
+  let bundle:serde_json::Value=serde_json::from_str(&json_string(&value,"bundle","" )).map_err(|_|"This is not a valid TradeLedger device credential file")?;
+  if bundle["version"].as_i64()!=Some(1)||!bundle["certificate"].is_string()||!bundle["encryptedPrivateKey"].is_string(){return Err("This is not a valid TradeLedger device credential file".into())}
+  let cert_text=bundle["certificate"].as_str().unwrap();let cert=X509::from_pem(cert_text.as_bytes()).map_err(|_|"This is not a valid device certificate")?;let encrypted=bundle["encryptedPrivateKey"].as_str().unwrap();let key=PKey::private_key_from_pem_passphrase(encrypted.as_bytes(),json_string(&value,"passphrase","").as_bytes()).map_err(|_|"Unable to decrypt the device private key")?;
+  let cert_pub=cert.public_key().map_err(|e|e.to_string())?.public_key_to_der().map_err(|e|e.to_string())?;let key_pub=key.public_key_to_der().map_err(|e|e.to_string())?;if cert_pub!=key_pub{return Err("The device credential does not contain a matching private key and certificate".into())}
+  let private=String::from_utf8(key.private_key_to_pem_pkcs8().map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;let saved=serde_json::json!({"certificate":cert_text,"privateKey":private}).to_string();keyring::Entry::new("TradeLedger","office-device-credential").map_err(|e|format!("Secure OS credential storage is unavailable: {e}"))?.set_password(&saved).map_err(|e|format!("Secure OS credential storage is unavailable: {e}"))?;
+  Ok(serde_json::json!({"deviceId":bundle["deviceId"],"username":bundle["username"],"name":bundle["name"]}))
+}
+
+#[tauri::command(rename = "company:get")]
+fn company_get(db:tauri::State<'_,OfficeDb>)->Result<CompanyProfile,String>{company_get_impl(&db)}
+fn company_get_impl(db:&OfficeDb)->Result<CompanyProfile,String> {
+  let connection = db.0.lock().map_err(|error| error.to_string())?;
+  connection.query_row("SELECT name, address, phone, fiscal_year, logo_path FROM company_profile WHERE id=1", [], |row| Ok(CompanyProfile { name: row.get(0)?, address: row.get(1)?, phone: row.get(2)?, fiscal_year: row.get(3)?, logo_path: row.get(4)? }))
+    .or_else(|error| if matches!(error, rusqlite::Error::QueryReturnedNoRows) { Ok(CompanyProfile { name: String::new(), address: String::new(), phone: String::new(), fiscal_year: String::new(), logo_path: String::new() }) } else { Err(error) }).map_err(|error| error.to_string())
+}
+
+#[tauri::command(rename = "company:logo")]
+fn company_logo(db:tauri::State<'_,OfficeDb>)->Result<Option<String>,String>{company_logo_impl(&db)}
+fn company_logo_impl(db:&OfficeDb)->Result<Option<String>,String> {
+  let profile = company_get_impl(&db)?;
+  let path = Path::new(&profile.logo_path);
+  if !path.is_absolute() { return Ok(None); }
+  let mime = match path.extension().and_then(|extension| extension.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
+    "png" => "image/png", "jpg" | "jpeg" => "image/jpeg", "webp" => "image/webp", _ => return Ok(None),
+  };
+  let metadata = match std::fs::metadata(path) { Ok(value) => value, Err(_) => return Ok(None) };
+  if metadata.len() > 4 * 1024 * 1024 { return Ok(None); }
+  let bytes = match std::fs::read(path) { Ok(value) if value.len() <= 4 * 1024 * 1024 => value, _ => return Ok(None) };
+  use std::fmt::Write;
+  let mut encoded = String::new();
+  const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  for chunk in bytes.chunks(3) {
+    let n = ((chunk[0] as u32) << 16) | ((chunk.get(1).copied().unwrap_or(0) as u32) << 8) | chunk.get(2).copied().unwrap_or(0) as u32;
+    let _ = write!(&mut encoded, "{}{}{}{}", TABLE[((n >> 18) & 63) as usize] as char, TABLE[((n >> 12) & 63) as usize] as char, if chunk.len() > 1 { TABLE[((n >> 6) & 63) as usize] as char } else { '=' }, if chunk.len() > 2 { TABLE[(n & 63) as usize] as char } else { '=' });
+  }
+  Ok(Some(format!("data:{mime};base64,{encoded}")))
+}
+
+#[tauri::command(rename = "dashboard:get")]
+fn dashboard_get(db:tauri::State<'_,OfficeDb>,state:tauri::State<'_,AuthState>)->Result<Dashboard,String>{
+  let session=state.0.lock().map_err(|e|e.to_string())?.session.clone().ok_or("Please sign in to continue")?;
+  if !session.permissions.iter().any(|p|p=="Overview"){return Err("Your account does not have permission for this operation".into())}
+  dashboard_get_impl(&db,&session.permissions)
+}
+fn dashboard_get_impl(db:&OfficeDb,permissions:&[String])->Result<Dashboard,String>{
+  let has=|options:&[&str]|options.iter().any(|option|permissions.iter().any(|p|p==option));
+  let can_accounts=has(&["Chart of Accounts","Purchase Challans","Sale Challans","Journal Voucher","Payment / Receipt","Reports"]);
+  let can_items=has(&["Items","Purchase Challans","Sale Challans","Reports"]);
+  let can_purchases=has(&["Purchase Challans","Reports"]);
+  let can_sales=has(&["Sale Challans","Reports"]);
+  let can_stock=has(&["Items","Purchase Challans","Sale Challans","Reports","Transfer","Item Opening Balances"]);
+  let connection=db.0.lock().map_err(|e|e.to_string())?;
+  let today:String=connection.query_row("SELECT date('now','+5 hours')",[],|r|r.get(0)).map_err(|e|e.to_string())?;
+  let count=|table:&str|->Result<i64,String>{connection.query_row(&format!("SELECT COUNT(*) FROM {table}"),[],|r|r.get(0)).map_err(|e|e.to_string())};
+  let accounts=if can_accounts{Some(count("accounts")?)}else{None};
+  let items=if can_items{Some(count("items")?)}else{None};
+  let purchases_today=if can_purchases{Some(connection.query_row("SELECT COALESCE(SUM(total),0) FROM challans WHERE type='PURCHASE' AND date=?1",[&today],|r|r.get(0)).map_err(|e|e.to_string())?)}else{None};
+  let sales_today=if can_sales{Some(connection.query_row("SELECT COALESCE(SUM(total),0) FROM challans WHERE type='SALE' AND date=?1",[&today],|r|r.get(0)).map_err(|e|e.to_string())?)}else{None};
+  let challans_today=if can_purchases||can_sales{
+    let filter=match(can_purchases,can_sales){(true,true)=>"type IN ('PURCHASE','SALE')",(true,false)=>"type='PURCHASE'",(false,true)=>"type='SALE'",(false,false)=>unreachable!()};
+    Some(connection.query_row(&format!("SELECT COUNT(*) FROM challans WHERE date=?1 AND {filter}"),[&today],|r|r.get(0)).map_err(|e|e.to_string())?)
+  }else{None};
+  let mut brand_totals=Vec::new();
+  if can_purchases||can_sales{
+    let mut statement=connection.prepare("SELECT COALESCE(NULLIF(TRIM(i.brand),''),'Unbranded'),SUM(CASE WHEN c.type='PURCHASE' THEN cl.amount ELSE 0 END),SUM(CASE WHEN c.type='SALE' THEN cl.amount ELSE 0 END) FROM challan_lines cl JOIN challans c ON c.number=cl.challan_number JOIN items i ON i.code=cl.item_code WHERE c.date=?1 AND c.type IN ('PURCHASE','SALE') GROUP BY COALESCE(NULLIF(TRIM(i.brand),''),'Unbranded') ORDER BY 1 COLLATE NOCASE").map_err(|e|e.to_string())?;
+    brand_totals=statement.query_map([&today],|r|Ok(BrandTotal{brand:r.get(0)?,purchases:if can_purchases{r.get(1)?}else{None},sales:if can_sales{r.get(2)?}else{None}})).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
+  }
+  let recent=if can_purchases||can_sales{
+    let filter=match(can_purchases,can_sales){(true,true)=>"type IN ('PURCHASE','SALE')",(true,false)=>"type='PURCHASE'",(false,true)=>"type='SALE'",(false,false)=>unreachable!()};
+    let mut statement=connection.prepare(&format!("SELECT number,type,date,party,total FROM challans WHERE {filter} ORDER BY date DESC,number DESC LIMIT 8")).map_err(|e|e.to_string())?;
+    statement.query_map([],|r|Ok(RecentChallan{number:r.get(0)?,kind:r.get(1)?,date:r.get(2)?,party:r.get(3)?,total:r.get(4)?})).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?
+  }else{Vec::new()};
+  let stocked_items=if can_stock{Some(connection.query_row("SELECT COUNT(*) FROM (SELECT item_code FROM stock_movements GROUP BY item_code HAVING SUM(quantity)>0)",[],|r|r.get(0)).map_err(|e|e.to_string())?)}else{None};
+  Ok(Dashboard{today,counts:DashboardCounts{accounts,items,purchases_today,sales_today,challans_today},brand_totals,recent,can_see_recent:can_purchases||can_sales,stocked_items})
+}
+
+#[tauri::command(rename = "stock:locations")]
+fn stock_locations(db: tauri::State<'_, OfficeDb>) -> Result<Vec<String>, String> {
+  let connection = db.0.lock().map_err(|error| error.to_string())?;
+  let mut statement = connection.prepare("SELECT name FROM locations ORDER BY name COLLATE NOCASE").map_err(|error| error.to_string())?;
+  statement.query_map([], |row| row.get(0)).map_err(|error| error.to_string())?
+    .collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())
+}
+
+#[tauri::command(rename = "stock:quantity")]
+fn stock_quantity(item_code: String, location: String, db: tauri::State<'_, OfficeDb>) -> Result<f64, String> {
+  let connection = db.0.lock().map_err(|error| error.to_string())?;
+  connection.query_row("SELECT COALESCE(SUM(quantity), 0) FROM stock_movements WHERE item_code=?1 AND location=?2", [&item_code, &location], |row| row.get(0))
+    .map_err(|error| error.to_string())
+}
+
+#[tauri::command(rename = "stock:movements")]
+fn stock_movements(db: tauri::State<'_, OfficeDb>) -> Result<Vec<StockMovement>, String> {
+  let connection = db.0.lock().map_err(|error| error.to_string())?;
+  let mut statement = connection.prepare("SELECT m.id, m.date, m.document, m.type, m.item_code, m.location, m.quantity, m.rate, m.amount, COALESCE(t.brand,''), COALESCE(t.category,'') FROM stock_movements m LEFT JOIN stock_transfers t ON t.transfer_id=m.document ORDER BY m.date DESC, m.id DESC").map_err(|error| error.to_string())?;
+  let rows = statement.query_map([], |row| Ok(StockMovement {
+    id: row.get(0)?, date: row.get(1)?, document: row.get(2)?, movement_type: row.get(3)?,
+    item_code: row.get(4)?, location: row.get(5)?, quantity: row.get(6)?, rate: row.get(7)?, amount: row.get(8)?, brand: row.get(9)?, category: row.get(10)?,
+  })).map_err(|error| error.to_string())?;
+  rows.collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())
+}
+
+#[tauri::command(rename = "stock:openings")]
+fn stock_openings(db: tauri::State<'_, OfficeDb>) -> Result<Vec<OpeningBalance>, String> {
+  let connection = db.0.lock().map_err(|error| error.to_string())?;
+  let mut statement = connection.prepare("SELECT m.id, m.date, m.document, m.item_code, i.description, m.location, m.quantity, m.rate, m.amount FROM stock_movements m LEFT JOIN items i ON i.code=m.item_code WHERE m.type='OPENING' ORDER BY m.id DESC").map_err(|error| error.to_string())?;
+  let rows = statement.query_map([], |row| Ok(OpeningBalance {
+    id: row.get(0)?, date: row.get(1)?, document: row.get(2)?, item_code: row.get(3)?,
+    item_description: row.get(4)?, location: row.get(5)?, quantity: row.get(6)?, rate: row.get(7)?, amount: row.get(8)?,
+  })).map_err(|error| error.to_string())?;
+  rows.collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())
+}
+
+#[tauri::command(rename = "items:attributes")]
+fn items_attributes(db: tauri::State<'_, OfficeDb>) -> Result<ItemAttributes, String> {
+  let connection = db.0.lock().map_err(|error| error.to_string())?;
+  let mut brands_statement = connection.prepare("SELECT name FROM item_brands ORDER BY name COLLATE NOCASE").map_err(|error| error.to_string())?;
+  let brands = brands_statement.query_map([], |row| row.get(0)).map_err(|error| error.to_string())?
+    .collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())?;
+  let mut categories_statement = connection.prepare("SELECT name FROM item_categories ORDER BY name COLLATE NOCASE").map_err(|error| error.to_string())?;
+  let categories = categories_statement.query_map([], |row| row.get(0)).map_err(|error| error.to_string())?
+    .collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())?;
+  Ok(ItemAttributes { brands, categories })
+}
+
+#[tauri::command(rename = "items:categories")]
+fn items_categories(db: tauri::State<'_, OfficeDb>) -> Result<Vec<ItemCategory>, String> {
+  let connection = db.0.lock().map_err(|error| error.to_string())?;
+  let mut statement = connection.prepare("SELECT rowid, name, description FROM item_categories ORDER BY name COLLATE NOCASE").map_err(|error| error.to_string())?;
+  let rows = statement.query_map([], |row| Ok(ItemCategory { id: row.get(0)?, name: row.get(1)?, description: row.get(2)? }))
+    .map_err(|error| error.to_string())?;
+  rows.collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())
+}
+
+#[tauri::command(rename = "items:brand:usage")]
+fn items_brand_usage(name: String, db: tauri::State<'_, OfficeDb>) -> Result<ItemBrandUsage, String> {
+  let value = name.trim();
+  if value.is_empty() { return Err("Brand is required".into()); }
+  let connection = db.0.lock().map_err(|error| error.to_string())?;
+  let items = connection.query_row("SELECT COUNT(DISTINCT item_code) FROM item_brand_assignments WHERE brand=?1", [&value], |row| row.get(0)).map_err(|error| error.to_string())?;
+  let challan_lines = connection.query_row("SELECT COUNT(*) FROM challan_lines WHERE brand=?1", [&value], |row| row.get(0)).map_err(|error| error.to_string())?;
+  Ok(ItemBrandUsage { items, challan_lines })
+}
+
+#[tauri::command(rename = "presets:list")]
+fn presets_list(db: tauri::State<'_, OfficeDb>, state: tauri::State<'_, AuthState>) -> Result<Vec<UserPermissionPreset>, String> {
+  authorize_admin(&state, true)?;
+  let connection = db.0.lock().map_err(|error| error.to_string())?;
+  let mut statement = connection.prepare("SELECT name, description, permissions FROM user_permission_presets ORDER BY name").map_err(|error| error.to_string())?;
+  let rows = statement.query_map([], |row| {
+    let permissions: String = row.get(2)?;
+    Ok(UserPermissionPreset {
+      name: row.get(0)?, description: row.get(1)?,
+      permissions: permissions.split('\u{1f}').filter(|value| !value.is_empty()).map(str::to_owned).collect(),
+    })
+  }).map_err(|error| error.to_string())?;
+  rows.collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())
+}
+
+#[tauri::command(rename = "presets:save")]
+fn presets_save(value: serde_json::Value, db: tauri::State<'_, OfficeDb>, state: tauri::State<'_, AuthState>) -> Result<Vec<UserPermissionPreset>, String> {
+  let actor=authorize_admin(&state,true)?;let name=required(&json_string(&value,"name",""),"Preset name")?;let original=json_string(&value,"originalName","").trim().to_owned();let description=json_string(&value,"description","");
+  let requested:Vec<String>=serde_json::from_value(value.get("permissions").cloned().unwrap_or_default()).map_err(|e|e.to_string())?;let permissions=encode_permissions(&requested);let joined=permissions.join("\u{1f}");
+  let mut conn=db.0.lock().map_err(|e|e.to_string())?;let tx=conn.transaction().map_err(|e|e.to_string())?;if !original.is_empty()&&original!=name{tx.execute("DELETE FROM user_permission_presets WHERE name=?1",[&original]).map_err(|e|e.to_string())?;}
+  tx.execute("INSERT INTO user_permission_presets(name,description,permissions) VALUES(?1,?2,?3) ON CONFLICT(name) DO UPDATE SET description=excluded.description,permissions=excluded.permissions",rusqlite::params![name,description,joined]).map_err(|e|e.to_string())?;
+  audit(&tx,"PERMISSION_PRESET_SAVE",&if !original.is_empty()&&original!=name{format!("{original} → {name}")}else{name.clone()})?;tx.execute("UPDATE audit_events SET username=?1 WHERE id=last_insert_rowid()",[actor]).map_err(|e|e.to_string())?;tx.commit().map_err(|e|e.to_string())?;
+  let c=db.0.lock().map_err(|e|e.to_string())?;let mut st=c.prepare("SELECT name,description,permissions FROM user_permission_presets ORDER BY name").map_err(|e|e.to_string())?;let rows=st.query_map([],|r|{let p:String=r.get(2)?;Ok(UserPermissionPreset{name:r.get(0)?,description:r.get(1)?,permissions:p.split('\u{1f}').filter(|x|!x.is_empty()).map(str::to_owned).collect()})}).map_err(|e|e.to_string())?;rows.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())
+}
+
+#[tauri::command(rename = "presets:remove")]
+fn presets_remove(name: String, db: tauri::State<'_, OfficeDb>, state: tauri::State<'_, AuthState>) -> Result<Vec<UserPermissionPreset>, String> {
+  let actor=authorize_admin(&state,true)?;let name=name.trim().to_owned();let mut conn=db.0.lock().map_err(|e|e.to_string())?;let tx=conn.transaction().map_err(|e|e.to_string())?;
+  if tx.execute("DELETE FROM user_permission_presets WHERE name=?1",[&name]).map_err(|e|e.to_string())?==0{return Err("Permission preset does not exist".into())}
+  audit(&tx,"PERMISSION_PRESET_DELETE",&name)?;tx.execute("UPDATE audit_events SET username=?1 WHERE id=last_insert_rowid()",[actor]).map_err(|e|e.to_string())?;tx.commit().map_err(|e|e.to_string())?;
+  let c=db.0.lock().map_err(|e|e.to_string())?;let mut st=c.prepare("SELECT name,description,permissions FROM user_permission_presets ORDER BY name").map_err(|e|e.to_string())?;let rows=st.query_map([],|r|{let p:String=r.get(2)?;Ok(UserPermissionPreset{name:r.get(0)?,description:r.get(1)?,permissions:p.split('\u{1f}').filter(|x|!x.is_empty()).map(str::to_owned).collect()})}).map_err(|e|e.to_string())?;rows.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())
+}
+
+#[tauri::command(rename = "audit:list")]
+fn audit_list(db: tauri::State<'_, OfficeDb>) -> Result<Vec<AuditEvent>, String> {
+  let connection = db.0.lock().map_err(|error| error.to_string())?;
+  let mut statement = connection.prepare("SELECT event_time, username, action, details FROM audit_events ORDER BY id DESC LIMIT 1000").map_err(|error| error.to_string())?;
+  let rows = statement.query_map([], |row| Ok(AuditEvent {
+    event_time: row.get(0)?, username: row.get(1)?, action: row.get(2)?, details: row.get(3)?,
+  })).map_err(|error| error.to_string())?;
+  rows.collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())
+}
+
+#[tauri::command(rename = "audit:dependencies")]
+fn audit_dependencies(db: tauri::State<'_, OfficeDb>) -> Result<Vec<DataDependency>, String> { audit_dependencies_impl(&db) }
+fn audit_dependencies_impl(db:&OfficeDb)->Result<Vec<DataDependency>,String>{
+  let connection = db.0.lock().map_err(|error| error.to_string())?;
+  let mut statement = connection.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").map_err(|error| error.to_string())?;
+  let tables = statement.query_map([], |row| row.get::<_, String>(0)).map_err(|error| error.to_string())?
+    .collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())?;
+  let mut dependencies = Vec::new();
+  for source_table in tables {
+    let query = format!("PRAGMA foreign_key_list(\"{}\")", source_table.replace('"', "\"\""));
+    let mut foreign_keys = connection.prepare(&query).map_err(|error| error.to_string())?;
+    let keys = foreign_keys.query_map([], |row| Ok((row.get::<_, String>(2)?, row.get::<_, String>(3)?, row.get::<_, String>(4)?, row.get::<_, String>(6)?, row.get::<_, String>(5)?)))
+      .map_err(|error| error.to_string())?.collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())?;
+    for (target_table, source_field, target_field, on_update, on_delete) in keys {
+      let count_query = format!("SELECT COUNT(*) FROM \"{}\" s JOIN \"{}\" t ON s.\"{}\"=t.\"{}\"", source_table, target_table, source_field, if target_field.is_empty() { "rowid" } else { &target_field });
+      let count: i64 = connection.query_row(&count_query, [], |row| row.get(0)).map_err(|error| error.to_string())?;
+      let effect = |action: &str, op: &str| match op.to_uppercase().as_str() {
+        "CASCADE" => format!("{} changes propagate to dependents", action),
+        "SET NULL" => format!("{} clears the dependent field", action),
+        "SET DEFAULT" => format!("{} resets the dependent field", action),
+        _ => format!("{} is blocked while dependent rows exist", action),
+      };
+      dependencies.push(DataDependency {
+        source_table: source_table.clone(), source_field, target_table,
+        target_field: if target_field.is_empty() { "rowid".into() } else { target_field },
+        kind: "Enforced reference".into(),
+        behavior: format!("On delete: {}. On update: {}.", effect("deleting the target", &on_delete), effect("target key changes", &on_update)),
+        count, resolved_count: count,
+      });
+    }
+  }
+  dependencies.sort_by(|a, b| a.source_table.cmp(&b.source_table).then(a.source_field.cmp(&b.source_field)));
+  Ok(dependencies)
+}
+
+#[tauri::command(rename = "app:quit")]
+fn app_quit(app: tauri::AppHandle) -> Result<(), String> {
+  app.exit(0);
+  Ok(())
+}
+
+#[tauri::command(rename = "app:can-open-devtools")]
+fn app_can_open_dev_tools() -> bool {
+  cfg!(debug_assertions)
+}
+
+#[tauri::command(rename = "app:menu-action")]
+fn app_menu_action(action: String, app: tauri::AppHandle) -> Result<(), String> {
+  let window = app.get_webview_window("main").ok_or("Application window is unavailable")?;
+  let script = match action.as_str() {
+    "reload" | "forceReload" => "location.reload()",
+    "devTools" => {
+      #[cfg(debug_assertions)]
+      { window.open_devtools(); return Ok(()); }
+      #[cfg(not(debug_assertions))]
+      { return Err("Developer tools are disabled in packaged builds".into()); }
+    },
+    "zoomIn" => "document.body.style.zoom=(parseFloat(document.body.style.zoom||'1')+0.1).toString()",
+    "zoomOut" => "document.body.style.zoom=Math.max(.25,parseFloat(document.body.style.zoom||'1')-.1).toString()",
+    "resetZoom" => "document.body.style.zoom='1'",
+    "minimize" => return window.minimize().map_err(|e| e.to_string()),
+    "close" => return window.close().map_err(|e| e.to_string()),
+    "fullscreen" => "document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen()",
+    "undo" => "document.execCommand('undo')", "redo" => "document.execCommand('redo')",
+    "cut" => "document.execCommand('cut')", "copy" => "document.execCommand('copy')",
+    "paste" => "document.execCommand('paste')", "selectAll" => "document.execCommand('selectAll')",
+    _ => return Err("Unsupported application menu action".into()),
+  };
+  window.eval(script).map_err(|e| e.to_string())
+}
+
+fn now_ms() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64 }
+fn local_mac() -> String {
+  let entries = std::fs::read_dir("/sys/class/net").ok();
+  if let Some(entries) = entries { for entry in entries.flatten() { let name = entry.file_name().to_string_lossy().to_string(); if name == "lo" { continue; } if let Ok(value) = std::fs::read_to_string(entry.path().join("address")) { let value = value.trim().to_ascii_uppercase(); if value.len() == 17 { return value; } } } }
+  String::new()
+}
+fn hash_password(password: &str) -> String {
+  let mut salt = [0u8; 16]; rand::thread_rng().fill_bytes(&mut salt);
+  let mut output = [0u8; 32]; pbkdf2_hmac::<Sha256>(password.as_bytes(), &salt, 600_000, &mut output);
+  format!("pbkdf2$600000${}${}", BASE64.encode(salt), format!("${}", BASE64.encode(output)))
+}
+fn verify_password(password: &str, stored: &str) -> bool {
+  if let Some(rest) = stored.strip_prefix("pbkdf2$") {
+    let parts: Vec<_> = rest.split('$').collect(); if parts.len()!=3 { return false; }
+    let work = match parts[0].parse::<u32>() { Ok(v) if (1..=2_000_000).contains(&v) => v, _ => return false };
+    let salt = match BASE64.decode(parts[1]) { Ok(v) if v.len()>=16 => v, _ => return false };
+    let expected = match BASE64.decode(parts[2]) { Ok(v) if v.len()==32 => v, _ => return false };
+    let mut actual=[0u8;32]; pbkdf2_hmac::<Sha256>(password.as_bytes(), &salt, work, &mut actual);
+    return actual.iter().zip(expected.iter()).fold(0u8, |acc,(a,b)| acc | (a^b)) == 0;
+  }
+  if stored.len()!=64 || !stored.bytes().all(|b| b.is_ascii_hexdigit()) { return false; }
+  let digest = sha2::Sha256::digest(password.as_bytes());
+  let actual = hex::encode(digest);
+  actual.eq_ignore_ascii_case(stored)
+}
+
+#[tauri::command(rename = "auth:login")]
+async fn auth_login(value: serde_json::Value, db: tauri::State<'_, OfficeDb>, state: tauri::State<'_, AuthState>) -> Result<OfficeSession, String> {
+  let username=value.get("username").and_then(|v|v.as_str()).unwrap_or("").trim().to_owned();
+  let password=value.get("password").and_then(|v|v.as_str()).unwrap_or("").to_owned();
+  if username.is_empty() { return Err("User name or password is incorrect".into()); }
+  let db=db.0.clone();
+  let state=state.0.clone();
+  tauri::async_runtime::spawn_blocking(move || {
+  let now=now_ms(); let mut data=state.lock().map_err(|e|e.to_string())?;
+  if let Some((_,until))=data.login_failures.get(&username) { if *until>now { return Err("Too many sign-in attempts. Wait 5 minutes and try again.".into()); } }
+  let conn=db.lock().map_err(|e|e.to_string())?;
+  let user=conn.query_row("SELECT username,password_hash,permissions,is_admin,mac_address FROM users WHERE username=?1", [&username], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,i64>(3)?,r.get::<_,String>(4)?))).optional().map_err(|e|e.to_string())?;
+  let Some((username, stored, permissions, admin, mac))=user else { bump_login_failure(&mut data, &username, now); return Err("User name or password is incorrect".into()); };
+  if !verify_password(&password,&stored) { bump_login_failure(&mut data,&username,now); return Err("User name or password is incorrect".into()); }
+  if !mac.is_empty() && local_mac().replace(':',"").to_ascii_uppercase()!=mac.replace(':',"").to_ascii_uppercase() { return Err("This account can only sign in from its registered MAC address on the office LAN".into()); }
+  data.login_failures.remove(&username);
+  let session=OfficeSession { username:username.clone(), permissions:normalize_permissions(permissions), is_administrator:admin!=0 };
+  conn.execute("INSERT INTO audit_events(event_time,username,action,details) VALUES(strftime('%Y-%m-%dT%H:%M:%fZ','now'),?1,'LOGIN',?1)",[&username]).map_err(|e|e.to_string())?;
+  data.session=Some(session.clone()); Ok(session)
+  }).await.map_err(|error| format!("Could not complete sign-in: {error}"))?
+}
+fn bump_login_failure(data:&mut AuthData,key:&str,now:u64) { let entry=data.login_failures.entry(key.into()).or_insert((0,0)); entry.0+=1; if entry.0>=5 { entry.1=now+300_000; } }
+
+#[tauri::command(rename = "auth:logout")]
+fn auth_logout(app: tauri::AppHandle, db: tauri::State<'_, OfficeDb>, state: tauri::State<'_, AuthState>) -> Result<(),String> {
+  let mut data=state.0.lock().map_err(|e|e.to_string())?;
+  if let Some(session)=data.session.take() { let conn=db.0.lock().map_err(|e|e.to_string())?; conn.execute("INSERT INTO audit_events(event_time,username,action,details) VALUES(strftime('%Y-%m-%dT%H:%M:%fZ','now'),?1,'LOGOUT',?1)",[&session.username]).map_err(|e|e.to_string())?; data.admin_unlocks.remove(&session.username); data.admin_failures.remove(&session.username); }
+  let _ = app.emit("auth:session-expired", ());
+  Ok(())
+}
+
+#[tauri::command(rename = "security:unlock")]
+fn security_unlock_admin_tools(password:String, db:tauri::State<'_,OfficeDb>,state:tauri::State<'_,AuthState>)->Result<serde_json::Value,String>{
+  let mut data=state.0.lock().map_err(|e|e.to_string())?; let session=data.session.clone().ok_or("Please sign in to continue")?; if !session.is_administrator{return Err("Only an administrator can perform this action".into());}
+  let now=now_ms(); if let Some((_,until))=data.admin_failures.get(&session.username){if *until>now{return Err("Too many incorrect admin-tools passwords. Wait 5 minutes and try again.".into());}}
+  let conn=db.0.lock().map_err(|e|e.to_string())?; let stored:String=conn.query_row("SELECT admin_tools_password_hash FROM app_security WHERE id=1",[],|r|r.get(0)).map_err(|e|e.to_string())?;
+  if stored.is_empty() || !verify_password(&password,&stored){let entry=data.admin_failures.entry(session.username.clone()).or_insert((0,0));entry.0+=1;if entry.0>=5{entry.1=now+300_000;}return Err(if entry.1>now{"Too many incorrect admin-tools passwords. Wait 5 minutes and try again."}else{"Admin-tools password is incorrect"}.into());}
+  data.admin_failures.remove(&session.username); let expires=now+600_000; data.admin_unlocks.insert(session.username,expires); Ok(serde_json::json!({"expiresAt":expires}))
+}
+
+#[tauri::command(rename = "security:configure-admin-tools-password")]
+fn security_configure_admin_tools_password(value:serde_json::Value,db:tauri::State<'_,OfficeDb>,state:tauri::State<'_,AuthState>)->Result<(),String>{
+  let data=state.0.lock().map_err(|e|e.to_string())?;let session=data.session.as_ref().ok_or("Please sign in to continue")?;if !session.is_administrator{return Err("Only an administrator can perform this action".into());}
+  let current=value.get("currentPassword").and_then(|v|v.as_str()).unwrap_or("");let new=value.get("newPassword").and_then(|v|v.as_str()).unwrap_or("");if new.chars().count()<12{return Err("Admin-tools password must be at least 12 characters".into());}
+  let conn=db.0.lock().map_err(|e|e.to_string())?;let stored:String=conn.query_row("SELECT admin_tools_password_hash FROM app_security WHERE id=1",[],|r|r.get(0)).map_err(|e|e.to_string())?;if !stored.is_empty()&&!verify_password(current,&stored){return Err("Current admin-tools password is incorrect".into());}
+  let mut st=conn.prepare("SELECT password_hash FROM users").map_err(|e|e.to_string())?;let hashes=st.query_map([],|r|r.get::<_,String>(0)).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;if hashes.iter().any(|hash|verify_password(new,hash)){return Err("Choose an admin-tools password that is different from every user sign-in password".into());}
+  conn.execute("UPDATE app_security SET admin_tools_password_hash=?1 WHERE id=1",[hash_password(new)]).map_err(|e|e.to_string())?;conn.execute("INSERT INTO audit_events(event_time,username,action,details) VALUES(strftime('%Y-%m-%dT%H:%M:%fZ','now'),?1,?2,'Admin-only pages')",rusqlite::params![session.username,if stored.is_empty(){"ADMIN_TOOLS_PASSWORD_SET"}else{"ADMIN_TOOLS_PASSWORD_UPDATE"}]).map_err(|e|e.to_string())?;drop(data);let mut data=state.0.lock().map_err(|e|e.to_string())?;data.admin_unlocks.clear();data.admin_failures.clear();Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+  tauri::Builder::default()
+    .plugin(tauri_plugin_dialog::init())
+    .plugin(tauri_plugin_opener::init())
+    .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
+    .setup(|app| {
+      attach_main_window_download_handler(app)?;
+      let path = db_path(app)?;
+      migrate_legacy_electron_data(app, &path)?;
+      let connection = open_app_database(&path)?;
+      app.manage(OfficeDb(Arc::new(Mutex::new(connection))));
+      app.manage(AuthState::default());
+      app.manage(RemoteAuthState::default());
+      app.manage(OfficeRpcEventState::default());
+      app.manage(OfficeServerState::default());
+      if app.autolaunch().is_enabled().unwrap_or(false) {
+        if let Err(error) = start_office_server_impl(app.handle(), &app.state::<OfficeDb>(), &app.state::<OfficeServerState>(), &app.state::<OfficeRpcEventState>()) {
+          log::error!("Could not start shared-office server at login: {error}");
+        }
+      }
+      let events=app.state::<OfficeRpcEventState>().inner().clone();
+      let _sync_listener=app.listen("sync:data-changed",move |_|rpc_broadcast(&events));
+      if cfg!(debug_assertions) {
+        app.handle().plugin(
+          tauri_plugin_log::Builder::default()
+            .level(log::LevelFilter::Info)
+            .build(),
+        )?;
+      }
+      Ok(())
+    })
+    .invoke_handler(tauri::generate_handler![connection_get, connection_configure_remote, connection_use_local, connection_invoke_remote, server_start, server_stop, server_status, server_get_autostart, server_set_autostart, auth_status, auth_download_bootstrap_request, auth_authorize_bootstrap, auth_setup, auth_login, auth_logout, security_unlock_admin_tools, security_configure_admin_tools_password, app_quit, app_can_open_dev_tools, app_menu_action, presets_list, presets_save, presets_remove, audit_list, audit_dependencies, stock_locations, stock_quantity, stock_movements, stock_openings, items_attributes, items_categories, items_brand_usage, users_list, users_save, users_remove, devices_list, devices_create, devices_revoke, device_import_credential, dashboard_get, company_get, company_logo, accounts_list, items_list, challans_list, challans_post, challans_update, challans_remove, cheques_list, cheques_save, cheques_remove, vouchers_list, vouchers_save, vouchers_remove, database_backup_directory, database_backup, database_choose_backup_directory, database_export, database_open_backups, database_restore, database_verify, ids_next, company_save, company_path_for_file, reports_export_pdf, locations_save, locations_remove, stock_add_opening, stock_update_opening, stock_remove_opening, stock_transfer, stock_transfer_update, stock_transfer_remove, accounts_save, accounts_remove, items_save_category, items_add_attribute, items_rename_brand, items_delete_brand, items_rename_category, items_delete_category, items_save, items_remove])
+    .run({
+      let mut context = tauri::generate_context!();
+      if let Some(main_window) = context.config_mut().app.windows.iter_mut().find(|window| window.label == "main") {
+        main_window.create = false;
+      }
+      context
+    })
+    .expect("error while building tauri application");
+}

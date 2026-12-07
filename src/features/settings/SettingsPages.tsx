@@ -1,6 +1,4 @@
 import { useState } from "react";
-import { Moon, Sun } from "lucide-react";
-import { Button } from "@/components/ui/button";
 import {
   Card,
   CardContent,
@@ -27,13 +25,7 @@ import { Field } from "@/components/forms/Fields";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Kbd } from "@/components/ui/kbd";
 
-export function SettingsPage({
-  darkMode,
-  onThemeChange,
-}: {
-  darkMode: boolean;
-  onThemeChange: (dark: boolean) => void;
-}) {
+export function SettingsPage() {
   const [pageSize, setPageSize] = useState(readTablePageSize);
   const updatePageSize = (value: string) => {
     const next = Number(value);
@@ -51,7 +43,7 @@ export function SettingsPage({
       <PageHeader title="Settings" description="Preferences for this computer and signed-in account. These do not change office records." />
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Appearance and tables</CardTitle>
+          <CardTitle className="text-base">Table display</CardTitle>
           <CardDescription>
             Preferences are saved on this computer and applied throughout the
             app.
@@ -59,27 +51,6 @@ export function SettingsPage({
         </CardHeader>
         <CardContent>
           <FieldGroup className="gap-6">
-            <Field label="Color theme" id="settings-theme">
-              <div className="flex flex-wrap items-center gap-3">
-                <Button
-                  id="settings-theme"
-                  type="button"
-                  variant="outline"
-                  aria-pressed={darkMode}
-                  onClick={() => onThemeChange(!darkMode)}
-                >
-                  {darkMode ? (
-                    <Sun data-icon="inline-start" />
-                  ) : (
-                    <Moon data-icon="inline-start" />
-                  )}
-                  {darkMode ? "Use light theme" : "Use dark theme"}
-                </Button>
-                <span className="text-sm text-muted-foreground">
-                  Current theme: {darkMode ? "Dark" : "Light"}
-                </span>
-              </div>
-            </Field>
             <Field label="Items per table page" id="settings-page-size">
               <Select
                 value={String(pageSize)}
@@ -150,7 +121,7 @@ export function ManualPage() {
             </li>
             <li>
               Use the toolbar’s Home button to return to the overview. Press{" "}
-              <Kbd>Ctrl+K</Kbd> to find
+              <Kbd>Win+K / Ctrl+K</Kbd> to find
               a page or command.
             </li>
           </ol>
@@ -191,9 +162,9 @@ export function ManualPage() {
               <strong>Item Opening Balances</strong>.
             </li>
             <li>
-              Create bank records in <strong>Banks</strong> before entering
-              cheques, and link each bank to its Chart of Accounts ledger
-              account there.
+              Add bank accounts as leaf sub-accounts under{" "}
+              <strong>Cash &amp; Banks</strong> in the Chart of Accounts before
+              entering cheques.
             </li>
           </ol>
           <p className={note}>
@@ -263,10 +234,10 @@ export function ManualPage() {
               and total debits must equal total credits.
             </li>
             <li>
-              In <strong>Cheque Detail</strong>, choose a bank and party, then
+              In <strong>Cheque Detail</strong>, choose a Cash &amp; Banks account and party, then
               enter the cheque date, amount, status, and optional check number.
               For a cleared cheque, also choose its payment/receipt direction,
-              cleared date, and bank ledger account. The cleared cheque posts a
+              cleared date, and account. The cleared cheque posts a
               balanced entry to financial reports; editing or deleting it
               updates those reports.
             </li>
@@ -359,7 +330,7 @@ export function ManualPage() {
       <p className="text-xs text-muted-foreground">
         Navigation: Back/Forward follows pages visited this session;{" "}
         <Kbd>Alt+←</Kbd> and <Kbd>Alt+→</Kbd> do the same.
-        Theme and table-size settings are local to this computer.
+        Table-size settings are local to this computer.
       </p>
     </section>
   );
@@ -399,7 +370,7 @@ export function KeybindingsPage() {
         </CardContent>
       </Card>
       <p className="text-xs text-muted-foreground">
-        Ctrl+K opens navigation commands. Ctrl+Shift+F opens global record
+        Win+K on Windows, Ctrl+K on Linux, or Command+K on macOS opens navigation commands. Ctrl+Shift+F opens global record
         search; Ctrl+F focuses the current page’s search. Ctrl+N and Ctrl+S
         activate marked create and save controls. Esc closes the active dialog
         or panel when allowed. F5 refreshes office data, while Ctrl+R reloads

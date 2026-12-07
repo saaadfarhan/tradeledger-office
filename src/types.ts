@@ -1,47 +1,35 @@
-export type AccountType =
-  | "ASSET"
-  | "LIABILITY"
-  | "EQUITY"
-  | "INCOME"
-  | "EXPENSE"
-  | "UNCLASSIFIED";
 export type Account = {
   code: string;
   description: string;
   parentCode: string | null;
   openingBalance: number;
   openingBalanceSide: "DEBIT" | "CREDIT";
-  accountType: AccountType;
+  closingBalance?: number;
   phoneNo: string;
   ntnNumber: string;
   mobileNo: string;
   gstNo: string;
   address: string;
-  partyType: "" | "SUPPLIER" | "BANK ACCOUNT";
-  cashBank: "" | "CASH" | "BANK";
+  bankName?: string;
+  bankBranch?: string;
+  systemManaged?: boolean;
 };
 export type Item = {
   code: string;
   description: string;
   unit: string;
-  brand?: string;
-  category?: string;
   saleRate?: number;
   purchaseRate: number;
   itemRate?: number;
   stockQuantity: number;
+  brands: string[];
+  categories: string[];
+  stockBreakdown?: Array<{ brand: string; category: string; location: string; quantity: number }>;
 };
 export type ItemAttributes = { brands: string[]; categories: string[] };
+export type ItemBrandDeletion = { attributes: ItemAttributes; usage: { items: number; challanLines: number } };
+export type ItemBrandUsage = { items: number; challanLines: number };
 export type ItemCategory = { id: number; name: string; description: string };
-export type Bank = {
-  code: string;
-  name: string;
-  accountNumber: string;
-  openingBalance: number;
-  address: string;
-  phone: string;
-  ledgerAccountCode: string;
-};
 export type StockMovement = {
   id: number;
   date: string;
@@ -52,6 +40,8 @@ export type StockMovement = {
   quantity: number;
   rate: number;
   amount: number;
+  brand?: string;
+  category?: string;
 };
 export type OpeningBalance = {
   id: number;
@@ -100,19 +90,23 @@ export type Challan = {
   description: string;
   party: string;
   location: string;
+  addOn?: number;
+  reduction?: number;
   total: number;
   lines: ChallanLine[];
 };
 export type Cheque = {
   number: string;
-  bankCode: string;
+  bankAccountCode: string;
+  bankName?: string;
+  bankBranch?: string;
+  bankAccountNumber?: string;
   date: string;
   party: string;
   amount: number;
   status: string;
   checkNumber: string;
   direction: "" | "PAYMENT" | "RECEIPT";
-  bankAccountCode: string;
   clearedDate: string;
 };
 export type VoucherLine = {
@@ -122,6 +116,8 @@ export type VoucherLine = {
   credit: number;
   paymentMethod?: "CASH" | "CHEQUE" | "";
   chequeNumber?: string;
+  narration?: string;
+  systemGenerated?: boolean;
 };
 export type Voucher = {
   number: string;
@@ -138,7 +134,6 @@ export type Dashboard = {
   counts: {
     accounts: number | null;
     items: number | null;
-    banks: number | null;
     purchasesToday: number | null;
     salesToday: number | null;
     challansToday: number | null;
@@ -190,6 +185,16 @@ export type AuditEvent = {
   action: string;
   details: string;
 };
+export type DataDependency = {
+  sourceTable: string;
+  sourceField: string;
+  targetTable: string;
+  targetField: string;
+  kind: string;
+  behavior: string;
+  count: number;
+  resolvedCount: number;
+};
 export type OfficeSession = {
   username: string;
   permissions: string[];
@@ -225,6 +230,8 @@ export type DatabaseVerification = {
   ok: boolean;
   integrity: string[];
   foreignKeyViolations: Array<Record<string, unknown>>;
+  // Optional for compatibility with shared-office hosts running an older app version.
+  openingBalanceCheck?: { debits: number; credits: number; difference: number };
   tableCounts: Record<string, number>;
   checkedAt: string;
 };
@@ -347,7 +354,7 @@ export type OfficeBridge = {
     }) => Promise<IssuedDeviceCredential>;
     revoke: (deviceId: string) => Promise<void>;
   };
-  audit: { list: () => Promise<AuditEvent[]> };
+  audit: { list: () => Promise<AuditEvent[]>; dependencies: () => Promise<DataDependency[]> };
   database: {
     backup: () => Promise<{ fileName: string; bytes: number; path: string }>;
     backupDirectory: () => Promise<{ directory: string }>;
@@ -362,11 +369,13 @@ export type OfficeBridge = {
     }>;
     verify: () => Promise<DatabaseVerification>;
     openBackups: () => Promise<void>;
+    restore: () => Promise<{ canceled: boolean; safetyBackupPath?: string }>;
   };
   reports: {
     exportPdf: (
       fileName: string,
       landscape: boolean,
+      content?: string,
     ) => Promise<{ canceled: boolean; path?: string }>;
   };
   ids: {
@@ -374,7 +383,6 @@ export type OfficeBridge = {
       entity:
         | "account"
         | "item"
-        | "bank"
         | "purchaseChallan"
         | "saleChallan"
         | "cheque"
@@ -387,7 +395,7 @@ export type OfficeBridge = {
     get: () => Promise<CompanyProfile>;
     save: (value: CompanyProfile) => Promise<CompanyProfile>;
     logo: () => Promise<string | null>;
-    pathForFile: (file: File) => string;
+    pathForFile: (file?: File) => Promise<string | null>;
   };
   accounts: {
     list: () => Promise<Account[]>;
@@ -409,17 +417,15 @@ export type OfficeBridge = {
       kind: "brand" | "category";
       value: string;
     }) => Promise<ItemAttributes>;
+    brandUsage: (name: string) => Promise<ItemBrandUsage>;
+    renameBrand: (oldName: string, newName: string) => Promise<ItemAttributes>;
+    deleteBrand: (name: string) => Promise<ItemBrandDeletion>;
     renameCategory: (
       oldName: string,
       newName: string,
     ) => Promise<ItemAttributes>;
     deleteCategory: (name: string) => Promise<ItemAttributes>;
     save: (value: Item & { __baseline?: Partial<Item> }) => Promise<Item>;
-    remove: (code: string) => Promise<void>;
-  };
-  banks: {
-    list: () => Promise<Bank[]>;
-    save: (value: Bank & { __baseline?: Partial<Bank> }) => Promise<Bank>;
     remove: (code: string) => Promise<void>;
   };
   challans: {
@@ -458,8 +464,6 @@ export type OfficeBridge = {
       quantity: number;
       date: string;
       rate: number;
-      brand: string;
-      category: string;
     }) => Promise<{
       itemCode: string;
       location: string;
@@ -474,8 +478,6 @@ export type OfficeBridge = {
       quantity: number;
       date: string;
       rate: number;
-      brand: string;
-      category: string;
     }) => Promise<void>;
     removeOpening: (id: number) => Promise<void>;
     transfer: (value: {
@@ -483,6 +485,8 @@ export type OfficeBridge = {
       fromLocation: string;
       toLocation: string;
       quantity: number;
+      brand: string;
+      category: string;
     }) => Promise<{
       transferId: string;
       date: string;
@@ -490,7 +494,11 @@ export type OfficeBridge = {
       fromLocation: string;
       toLocation: string;
       quantity: number;
+      brand: string;
+      category: string;
     }>;
+    updateTransfer: (value: { transferId: string; itemCode: string; fromLocation: string; toLocation: string; quantity: number; brand: string; category: string }) => Promise<void>;
+    removeTransfer: (transferId: string) => Promise<void>;
   };
   locations: {
     save: (name: string | { name: string; originalName?: string }) => Promise<string>;

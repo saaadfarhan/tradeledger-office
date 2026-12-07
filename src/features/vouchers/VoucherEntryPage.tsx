@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
-import { Pencil, Plus, Printer, Trash2 } from "lucide-react";
+import { officeBridge } from "@/api/officeBridge";
+import { Fragment, useEffect, useState } from "react";
+import { CornerDownRight, Minus, Pencil, Plus, Printer, Trash2 } from "lucide-react";
 import { toast } from "sonner";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -30,19 +30,22 @@ import {
 } from "@/components/ui/dialog";
 import { DatePicker } from "@/components/forms/DatePicker";
 import { FormSectionHeading } from "@/components/forms/FormSectionHeading";
-import type { Account, Bank, Cheque, CompanyProfile, Voucher } from "@/types";
+import type { Account, Cheque, CompanyProfile, Voucher } from "@/types";
+import { cashAndBankAccounts } from "@/lib/account-hierarchy";
 import {
   PrintDocument,
   PrintPreviewDialog,
   requestPrint,
 } from "@/features/printing/PrintDocument";
-import { ConfirmActionDialog } from "@/components/feedback/ConfirmActionDialog";
+import { Checkbox } from "@/components/ui/checkbox";
+import { BulkDeleteDialog, TableSelectionToolbar, useRowSelection, useTableActionShortcuts } from "@/components/tables/RowSelection";
 import {
   Field,
   FormSelect,
+  PakistaniNumberInput,
   PersistentSelectField,
 } from "@/components/forms/Fields";
-import { formatMoney as money, todayIsoDate as today } from "@/lib/formatters";
+import { formatDate, formatMoney as money, todayIsoDate as today } from "@/lib/formatters";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
@@ -52,14 +55,15 @@ type EntryLine = {
   credit: string;
   paymentMethod: "" | "CASH" | "CHEQUE";
   chequeNumber: string;
+  narration: string;
 };
 
 type EntryType = "VOUCHER" | "JOURNAL VOUCHER";
+const SAVE_AND_EXIT_CHEQUE_OPTION = "Save and exit";
 
 export function VoucherEntryPage({
   type,
   accounts,
-  banks,
   cheques,
   vouchers,
   company,
@@ -70,7 +74,6 @@ export function VoucherEntryPage({
 }: {
   type: EntryType;
   accounts: Account[];
-  banks: Bank[];
   cheques: Cheque[];
   vouchers: Voucher[];
   company: CompanyProfile | null;
@@ -83,27 +86,22 @@ export function VoucherEntryPage({
 }) {
   const [number, setNumber] = useState("");
   const [date, setDate] = useState(today());
-  const [narration, setNarration] = useState("");
   const [reference, setReference] = useState("");
-  const [lines, setLines] = useState<EntryLine[]>([
-    {
-      accountCode: "",
-      debit: "",
-      credit: "",
-      paymentMethod: "CASH",
-      chequeNumber: "",
-    },
-    {
-      accountCode: "",
-      debit: "",
-      credit: "",
-      paymentMethod: "CHEQUE",
-      chequeNumber: "",
-    },
-  ]);
+  const [lines, setLines] = useState<EntryLine[]>([{ accountCode: "", debit: "", credit: "", paymentMethod: "CASH", chequeNumber: "", narration: "" }]);
   const [activeLineTab, setActiveLineTab] = useState<"CASH" | "CHEQUE">("CASH");
   const [entryQuery, setEntryQuery] = useState("");
   const [entryChequeFilter, setEntryChequeFilter] = useState("");
+  const [expandedVouchers, setExpandedVouchers] = useState<Set<string>>(() => new Set());
+  const [expandedPaymentGroups, setExpandedPaymentGroups] = useState<Set<string>>(() => new Set());
+  const [expandedPaymentLines, setExpandedPaymentLines] = useState<Set<string>>(() => new Set());
+  const focusFirstActiveLineField = (method = activeLineTab) => {
+    const first = lines.findIndex((line) => line.paymentMethod === method);
+    const suffix = first < 0 ? "empty" : String(first);
+    const id = method === "CHEQUE"
+      ? cheques.length ? `voucher-cheque-${suffix}` : `voucher-add-cheque-${suffix}`
+      : `voucher-account-${suffix}`;
+    window.setTimeout(() => document.getElementById(id)?.focus(), 0);
+  };
   const addEntryLine = (focus = false) => {
     const index = lines.length;
     setLines((current) => [
@@ -113,7 +111,7 @@ export function VoucherEntryPage({
         debit: "",
         credit: "",
         paymentMethod: showJournalLineFields ? activeLineTab : "",
-        chequeNumber: "",
+        chequeNumber: "", narration: "",
       },
     ]);
     if (focus)
@@ -129,13 +127,14 @@ export function VoucherEntryPage({
   const [editorOpen, setEditorOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [printVoucher, setPrintVoucher] = useState<Voucher | null>(null);
-  const [deleteVoucher, setDeleteVoucher] = useState<Voucher | null>(null);
+  const [deleteVouchers, setDeleteVouchers] = useState<string[]>([]);
   const [printPreviewOpen, setPrintPreviewOpen] = useState(false);
   const [newChequeOpen, setNewChequeOpen] = useState(false);
   const [newChequeSaving, setNewChequeSaving] = useState(false);
   const [newChequeNumber, setNewChequeNumber] = useState("");
   const [newChequeCheckNumber, setNewChequeCheckNumber] = useState("");
   const [newChequeBank, setNewChequeBank] = useState("");
+  const bankAccounts = cashAndBankAccounts(accounts);
   const [newChequeDate, setNewChequeDate] = useState(today());
   const [newChequeParty, setNewChequeParty] = useState("");
   const [newChequeAmount, setNewChequeAmount] = useState("");
@@ -153,32 +152,21 @@ export function VoucherEntryPage({
           .toLowerCase()
           .includes(entryQuery.toLowerCase())),
   );
+  const { selectedIds, setSelectedIds, toggle, toggleAll } = useRowSelection(visible.map((voucher) => voucher.number));
+  useTableActionShortcuts(selectedIds, (voucherNumber) => {
+    const voucher = visible.find((entry) => entry.number === voucherNumber);
+    if (voucher) edit(voucher);
+  }, setDeleteVouchers);
   const clear = async () => {
     setEditing(false);
     setBaseline(null);
     setNumber("");
     setDate(today());
-    setNarration("");
     setReference("");
-    setLines([
-      {
-        accountCode: "",
-        debit: "",
-        credit: "",
-        paymentMethod: "CASH",
-        chequeNumber: "",
-      },
-      {
-        accountCode: "",
-        debit: "",
-        credit: "",
-        paymentMethod: "CHEQUE",
-        chequeNumber: "",
-      },
-    ]);
+    setLines([{ accountCode: "", debit: "", credit: "", paymentMethod: "CASH", chequeNumber: "", narration: "" }]);
     setActiveLineTab("CASH");
     try {
-      setNumber(await window.office.ids.next("voucher"));
+      setNumber(await officeBridge.ids.next("voucher"));
       return true;
     } catch (error) {
       toast.error(
@@ -201,12 +189,13 @@ export function VoucherEntryPage({
             credit: "",
             paymentMethod: "CHEQUE",
             chequeNumber: "",
+            narration: "",
           },
         ]);
       }
-      setNewChequeNumber(await window.office.ids.next("cheque"));
+      setNewChequeNumber(await officeBridge.ids.next("cheque"));
       setNewChequeCheckNumber("");
-      setNewChequeBank(banks[0]?.code ?? "");
+      setNewChequeBank(bankAccounts[0]?.code ?? "");
       setNewChequeDate(date || today());
       setNewChequeParty(lines[targetLineIndex]?.accountCode ?? "");
       const line = lines[targetLineIndex];
@@ -238,14 +227,13 @@ export function VoucherEntryPage({
     try {
       const created = await onCreateCheque({
         number: newChequeNumber,
-        bankCode: newChequeBank,
+        bankAccountCode: newChequeBank,
         date: newChequeDate,
         party: newChequeParty,
         amount: Number(newChequeAmount),
         status: "PENDING",
         checkNumber: newChequeCheckNumber,
         direction: "",
-        bankAccountCode: "",
         clearedDate: "",
       });
       setLines((current) =>
@@ -256,6 +244,7 @@ export function VoucherEntryPage({
         ),
       );
       setNewChequeOpen(false);
+      window.setTimeout(() => document.getElementById(`voucher-paid-to-${newChequeLine}`)?.focus(), 0);
       toast.success(`Cheque ${created.number} added`);
     } catch (error) {
       toast.error(
@@ -281,13 +270,12 @@ export function VoucherEntryPage({
     setBaseline(voucher);
     setNumber(voucher.number);
     setDate(voucher.date);
-    setNarration(voucher.narration);
     setReference(voucher.reference);
-    const hasLinePaymentDetails = voucher.lines.some(
+    const visibleLines = voucher.lines.filter((line) => !line.systemGenerated);
+    const hasLinePaymentDetails = visibleLines.some(
       (line) => line.paymentMethod || line.chequeNumber,
     );
-    setLines(
-      voucher.lines.map((line, index) => ({
+    const mappedLines = visibleLines.map((line, index) => ({
         accountCode: line.accountCode,
         debit: String(line.debit),
         credit: String(line.credit),
@@ -300,9 +288,27 @@ export function VoucherEntryPage({
           line.chequeNumber ||
           (!hasLinePaymentDetails && index === 0
             ? (voucher.chequeNumber ?? "")
-            : ""            ),
-      })),
-    );
+            : ""),
+        narration: line.narration ?? "",
+      }));
+    const collapsedChequeLines: EntryLine[] = [];
+    for (const line of mappedLines) {
+      if (line.paymentMethod !== "CHEQUE" || !line.chequeNumber) {
+        collapsedChequeLines.push(line);
+        continue;
+      }
+      const existingIndex = collapsedChequeLines.findIndex(
+        (candidate) => candidate.paymentMethod === "CHEQUE" && candidate.chequeNumber === line.chequeNumber,
+      );
+      if (existingIndex < 0) collapsedChequeLines.push(line);
+      else {
+        const cheque = cheques.find((entry) => entry.number === line.chequeNumber);
+        if (cheque && line.accountCode !== cheque.party) {
+          collapsedChequeLines[existingIndex] = { ...collapsedChequeLines[existingIndex], accountCode: line.accountCode };
+        }
+      }
+    }
+    setLines(collapsedChequeLines);
     setActiveLineTab(
       voucher.lines.some((line) => line.paymentMethod === "CHEQUE") ||
         (!hasLinePaymentDetails && voucher.paymentMethod === "CHEQUE")
@@ -315,8 +321,7 @@ export function VoucherEntryPage({
     !line.debit &&
     !line.credit &&
     !line.chequeNumber;
-  const submit = async (event: React.FormEvent) => {
-    event.preventDefault();
+  const submit = async (addAnother = false) => {
     const enteredLines = lines.filter((line) => !isEmptyEntryLine(line));
     if (
       showJournalLineFields &&
@@ -329,20 +334,41 @@ export function VoucherEntryPage({
     }
     setSaving(true);
     try {
-      const voucherLines: Voucher["lines"] = enteredLines.map((line) => ({
-        accountCode: line.accountCode,
-        debit: Number(line.debit || 0),
-        credit: Number(line.credit || 0),
-        paymentMethod: showJournalLineFields ? line.paymentMethod : "",
-        chequeNumber:
-          showJournalLineFields && line.paymentMethod === "CHEQUE"
-            ? line.chequeNumber
-            : "",
-      }));
+      const voucherLines: Voucher["lines"] = enteredLines.flatMap((line) => {
+        if (showJournalLineFields && line.paymentMethod === "CHEQUE") {
+          const cheque = cheques.find((entry) => entry.number === line.chequeNumber);
+          if (!cheque || !line.accountCode) return [];
+          const direction = cheque.direction === "RECEIPT" ? "RECEIPT" : "PAYMENT";
+          const paidToLine = {
+            accountCode: line.accountCode,
+            debit: direction === "RECEIPT" ? cheque.amount : 0,
+            credit: direction === "PAYMENT" ? cheque.amount : 0,
+            paymentMethod: "CHEQUE" as const,
+            chequeNumber: line.chequeNumber,
+          };
+          return [{ ...paidToLine, narration: line.narration }];
+        }
+        return [{
+          accountCode: line.accountCode,
+          debit: Number(line.debit || 0),
+          credit: Number(line.credit || 0),
+          paymentMethod: showJournalLineFields ? line.paymentMethod : "",
+          chequeNumber: "",
+          narration: line.narration,
+        }];
+      });
+      if (showJournalLineFields) {
+        const cashDebit = enteredLines.filter((line) => line.paymentMethod === "CASH").reduce((sum, line) => sum + Number(line.debit || 0), 0);
+        const cashCredit = enteredLines.filter((line) => line.paymentMethod === "CASH").reduce((sum, line) => sum + Number(line.credit || 0), 0);
+        const cashDifference = cashDebit - cashCredit;
+        if (Math.abs(cashDifference) > 1e-8) {
+          voucherLines.push({ accountCode: "1101", debit: cashDifference < 0 ? -cashDifference : 0, credit: cashDifference > 0 ? cashDifference : 0, paymentMethod: "", chequeNumber: "", narration: "Automatic Cash in Hand offset", systemGenerated: true });
+        }
+      }
       await onSave({
         number,
         date,
-        narration,
+        narration: "",
         reference,
         type: editing && baseline?.type === "VOUCHER" ? "VOUCHER" : type,
         paymentMethod: "",
@@ -350,30 +376,26 @@ export function VoucherEntryPage({
         update: editing,
         ...(editing && baseline ? { __baseline: baseline } : {}),
       });
-      await clear();
-      setEditorOpen(false);
+      if (addAnother) await clear();
+      else setEditorOpen(false);
     } catch (error) {
       toast.error(
-        error instanceof Error ? error.message : "Could not save voucher",
+        error instanceof Error
+          ? error.message
+          : typeof error === "string" && error.trim()
+            ? error
+            : "Could not save voucher",
       );
     } finally {
       setSaving(false);
     }
   };
-  const debitTotal = lines.reduce(
-    (total, line) => total + Number(line.debit || 0),
-    0,
-  );
-  const creditTotal = lines.reduce(
-    (total, line) => total + Number(line.credit || 0),
-    0,
-  );
   const printColumns =
     printVoucher?.type === "JOURNAL VOUCHER"
-      ? ["Account", "Cash / Cheque", "Debit", "Credit"]
-      : ["Account", "Debit", "Credit"];
+      ? ["Account", "Cash / Cheque", "Debit", "Credit", "Narration"]
+      : ["Account", "Debit", "Credit", "Narration"];
   const printRows =
-    printVoucher?.lines.map((line) => [
+    printVoucher?.lines.filter((line) => !line.systemGenerated).map((line) => [
       `${line.accountCode} — ${accounts.find((account) => account.code === line.accountCode)?.description ?? ""}`,
       ...(printVoucher.type === "JOURNAL VOUCHER"
         ? [
@@ -386,6 +408,7 @@ export function VoucherEntryPage({
         : []),
       money(line.debit),
       money(line.credit),
+      line.narration || "—",
     ]) ?? [];
   const updateEntryLine = (
     index: number,
@@ -398,9 +421,34 @@ export function VoucherEntryPage({
         credit: "",
         paymentMethod: method ?? "",
         chequeNumber: "",
+        narration: "",
         ...updates,
       }]
     : current.map((entry, row) => row === index ? { ...entry, ...updates } : entry));
+  const selectPaidToAccount = (index: number, accountCode: string) => {
+    setLines((current) => {
+      return index < 0
+        ? [...current, {
+            accountCode,
+            debit: "",
+            credit: "",
+            paymentMethod: "CHEQUE" as const,
+            chequeNumber: "",
+            narration: "",
+          }]
+        : current.map((line, row) => row === index ? { ...line, accountCode } : line);
+    });
+  };
+  const addChequeLineAndFocus = () => {
+    const emptyLine = lines.findIndex((line) => line.paymentMethod === "CHEQUE" && !line.accountCode && !line.debit && !line.credit && !line.chequeNumber && !line.narration);
+    if (emptyLine >= 0) {
+                    window.setTimeout(() => document.getElementById(`${cheques.length ? "voucher-cheque" : "voucher-add-cheque"}-${emptyLine}`)?.focus(), 0);
+      return;
+    }
+    const nextIndex = lines.length;
+    setLines((current) => [...current, { accountCode: "", debit: "", credit: "", paymentMethod: "CHEQUE", chequeNumber: "", narration: "" }]);
+    window.setTimeout(() => document.getElementById(`${cheques.length ? "voucher-cheque" : "voucher-add-cheque"}-${nextIndex}`)?.focus(), 0);
+  };
   const renderLineTable = (method?: "CASH" | "CHEQUE") => {
     const matchingLines = lines.map((line, index) => ({ line, index }))
       .filter(({ line }) => !method || line.paymentMethod === method);
@@ -408,28 +456,41 @@ export function VoucherEntryPage({
       ? matchingLines
       : method
         ? [{
-            line: { accountCode: "", debit: "", credit: "", paymentMethod: method, chequeNumber: "" } satisfies EntryLine,
+            line: { accountCode: "", debit: "", credit: "", paymentMethod: method, chequeNumber: "", narration: "" } satisfies EntryLine,
             index: -1,
           }]
         : [];
     return (
-    <div className="overflow-x-auto rounded-md border">
-      <Table managed={false} className="min-w-[48rem] table-fixed">
+    <div className="overflow-x-auto rounded-md border" onKeyDown={(event) => {
+      if (event.key === "Enter" && event.target instanceof HTMLInputElement)
+        event.preventDefault();
+    }}>
+          <Table managed={false} className="min-w-[68rem] table-fixed">
         <TableHeader>
           <TableRow>
-            <TableHead className="w-64">Account <span aria-hidden="true" className="text-destructive">*</span></TableHead>
-            {method === "CHEQUE" && <TableHead className="w-72">Cheque ID</TableHead>}
-            <TableHead className="w-36">Debit</TableHead>
-            <TableHead className="w-36">Credit</TableHead>
+            {method === "CASH" && <TableHead className="w-64">Account <span aria-hidden="true" className="text-destructive">*</span></TableHead>}
+            {method === "CHEQUE" && <><TableHead className="w-56">Cheque ID</TableHead><TableHead>Cheque Of</TableHead><TableHead>Cheque No.</TableHead><TableHead>Cheque Date</TableHead><TableHead>Paid to</TableHead><TableHead>Amount</TableHead><TableHead>Narration</TableHead></>}
+            {method === "CASH" && <><TableHead className="w-36">Debit</TableHead><TableHead className="w-36">Credit</TableHead><TableHead>Narration</TableHead></>}
             <TableHead className="w-12" />
           </TableRow>
         </TableHeader>
         <TableBody>
           {displayLines.map(({ line, index }) => (
+            (() => {
+              const chequeLineOrdinal = index < 0
+                ? lines.filter((entry) => entry.paymentMethod === "CHEQUE").length
+                : lines.slice(0, index + 1).filter((entry) => entry.paymentMethod === "CHEQUE").length - 1;
+              const chequeOptions = [
+                ...(method === "CHEQUE" && chequeLineOrdinal >= 1
+                  ? [SAVE_AND_EXIT_CHEQUE_OPTION]
+                  : []),
+                ...cheques.map((cheque) => cheque.number).filter((number) => number === line.chequeNumber || !lines.some((used, usedIndex) => usedIndex !== index && used.paymentMethod === "CHEQUE" && used.chequeNumber === number)),
+              ];
+              return (
               <TableRow
                 key={index < 0 ? `empty-${method}` : index}
               >
-                <TableCell className="w-64 min-w-0 align-top">
+                {method === "CASH" && <TableCell className="w-64 min-w-0 align-top">
                   <FormSelect
                     id={`voucher-account-${index < 0 ? `empty-${method}` : index}`}
                     value={line.accountCode}
@@ -439,55 +500,31 @@ export function VoucherEntryPage({
                     searchable
                     emptyHint="Add accounts in Chart of Accounts, then return here."
                   />
-                </TableCell>
+                </TableCell>}
                 {method === "CHEQUE" && (
                   <TableCell className="w-72 min-w-0 align-top">
                     <div className="flex min-w-0 items-start gap-1.5">
-                      <div className="min-w-0 flex-1">
+                        <div className="min-w-0 flex-1">
                         {cheques.length ? (
                           <PersistentSelectField
                             id={`voucher-cheque-${index < 0 ? "empty" : index}`}
                             value={line.chequeNumber}
+                            nextFocusId={`voucher-paid-to-${index < 0 ? lines.length : index}`}
                             onChange={(chequeNumber) => {
-                              const cheque = cheques.find(
-                                (candidate) => candidate.number === chequeNumber,
-                              );
-                              const amountSide =
-                                cheque?.direction === "PAYMENT"
-                                  ? line.accountCode === cheque.party
-                                    ? "debit"
-                                    : "credit"
-                                  : cheque?.direction === "RECEIPT"
-                                    ? line.accountCode === cheque.party
-                                      ? "credit"
-                                      : "debit"
-                                    : Number(line.credit) > 0
-                                      ? "credit"
-                                      : Number(line.debit) > 0
-                                        ? "debit"
-                                        : undefined;
+                              if (chequeNumber === SAVE_AND_EXIT_CHEQUE_OPTION) {
+                                void submit();
+                                return;
+                              }
                               updateEntryLine(index, method, {
                                 chequeNumber,
-                                ...(cheque && amountSide === "debit"
-                                  ? {
-                                      debit: String(cheque.amount),
-                                      credit: "",
-                                    }
-                                  : {}),
-                                ...(cheque && amountSide === "credit"
-                                  ? {
-                                      debit: "",
-                                      credit: String(cheque.amount),
-                                    }
-                                  : {}),
                               });
                             }}
-                            options={cheques.map((cheque) => cheque.number)}
+                            options={chequeOptions}
                             searchable
                             triggerClassName="[&_[data-slot=select-value]]:min-w-0 [&_[data-slot=select-value]]:overflow-hidden [&_[data-slot=select-value]]:text-ellipsis"
                           />
                         ) : (
-                          <Button type="button" variant="outline" className="h-9 w-full justify-start text-muted-foreground" onClick={() => void beginCreateCheque(index)}>
+                          <Button id={`voucher-add-cheque-${index < 0 ? "empty" : index}`} type="button" variant="outline" className="h-9 w-full justify-start text-muted-foreground" onClick={() => void beginCreateCheque(index)}>
                             Add a new cheque
                           </Button>
                         )}
@@ -498,23 +535,37 @@ export function VoucherEntryPage({
                     </div>
                   </TableCell>
                 )}
-                <TableCell className="min-w-0 align-top">
-                  <Input aria-label={`Debit line ${index < 0 ? "new" : index + 1}`} className="min-w-0" type="number" min="0" step="any" value={line.debit} onChange={(event) => updateEntryLine(index, method, { debit: event.target.value, credit: event.target.value ? "" : line.credit })} />
-                </TableCell>
-                <TableCell className="min-w-0 align-top">
-                  <Input aria-label={`Credit line ${index < 0 ? "new" : index + 1}`} className="min-w-0" type="number" min="0" step="any" value={line.credit} onChange={(event) => updateEntryLine(index, method, { credit: event.target.value, debit: event.target.value ? "" : line.debit })} onKeyDown={(event) => {
+                {method === "CHEQUE" && (() => {
+                  const cheque = cheques.find((entry) => entry.number === line.chequeNumber);
+                  return <>
+                    <TableCell><Input aria-label={`Cheque Of ${line.chequeNumber}`} value={accounts.find((account) => account.code === cheque?.party)?.description ?? cheque?.party ?? ""} readOnly /></TableCell>
+                    <TableCell><Input aria-label={`Cheque No. ${line.chequeNumber}`} value={cheque?.checkNumber ?? ""} readOnly /></TableCell>
+                    <TableCell><Input aria-label={`Cheque Date ${line.chequeNumber}`} value={cheque?.date ? formatDate(cheque.date) : ""} readOnly /></TableCell>
+                    <TableCell><FormSelect id={`voucher-paid-to-${index < 0 ? "empty" : index}`} value={line.accountCode} onChange={(accountCode) => selectPaidToAccount(index, accountCode)} options={accounts.map((account) => ({ value: account.code, label: `${account.description} — ${account.code}` }))} placeholder="Select account" searchable /></TableCell>
+                    <TableCell><Input aria-label={`Cheque amount ${line.chequeNumber}`} value={cheque ? money(cheque.amount) : ""} readOnly /></TableCell>
+                    <TableCell><Input id={`voucher-narration-${index < 0 ? "empty" : index}`} aria-label={`Narration line ${index + 1}`} value={line.narration} onChange={(event) => updateEntryLine(index, method, { narration: event.target.value })} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addChequeLineAndFocus(); } }} /></TableCell>
+                  </>;
+                })()}
+                {method === "CASH" && <TableCell className="min-w-0 align-top">
+                  <PakistaniNumberInput aria-label={`Debit line ${index < 0 ? "new" : index + 1}`} className="min-w-0" value={line.debit} onChange={(value) => updateEntryLine(index, method, { debit: value, credit: value ? "" : line.credit })} />
+                </TableCell>}
+                {method === "CASH" && <TableCell className="min-w-0 align-top">
+                  <PakistaniNumberInput aria-label={`Credit line ${index < 0 ? "new" : index + 1}`} className="min-w-0" value={line.credit} onChange={(value) => updateEntryLine(index, method, { credit: value, debit: value ? "" : line.debit })} onKeyDown={(event) => {
                     if (event.key === "Enter") {
                       event.preventDefault();
-                      addEntryLine(true);
+                      window.setTimeout(() => document.getElementById(`voucher-cash-narration-${index < 0 ? "empty" : index}`)?.focus(), 0);
                     }
                   }} />
-                </TableCell>
+                </TableCell>}
+                {method === "CASH" && <TableCell><Input id={`voucher-cash-narration-${index < 0 ? "empty" : index}`} aria-label={`Narration line ${index + 1}`} value={line.narration} onChange={(event) => updateEntryLine(index, method, { narration: event.target.value })} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addEntryLine(true); } }} /></TableCell>}
                 <TableCell className="align-top">
-                  <Button type="button" size="icon-sm" variant="ghost" aria-label="Remove line" disabled={index < 0 || (!showJournalLineFields && lines.length <= 2)} onClick={() => setLines((current) => current.filter((_, row) => row !== index))}>
+                  <Button type="button" size="icon-sm" variant="destructive" className="disabled:opacity-80" aria-label="Remove line" disabled={index < 0 || (!showJournalLineFields && lines.length <= 2)} onClick={() => setLines((current) => current.filter((_, row) => row !== index))}>
                     <Trash2 />
                   </Button>
                 </TableCell>
               </TableRow>
+              );
+            })()
             ))}
         </TableBody>
       </Table>
@@ -525,7 +576,7 @@ export function VoucherEntryPage({
     <section className="flex flex-col gap-4">
       <PageHeader
         title="Payment / Receipt"
-        description="Record balanced entries."
+        description="Record Cash and Cheque entries."
         actions={
           <Button
             data-operator-new
@@ -542,7 +593,7 @@ export function VoucherEntryPage({
         }
       />
       <Dialog open={editorOpen} onOpenChange={setEditorOpen}>
-        <DialogContent className="flex max-h-[92vh] w-[min(96vw,64rem)] flex-col gap-0 overflow-y-auto p-0 sm:max-w-none">
+        <DialogContent className="flex max-h-[92vh] w-[min(98vw,80rem)] flex-col gap-0 overflow-y-auto p-0 sm:max-w-none">
           <DialogHeader className="border-b px-6 py-5">
             <DialogTitle>
               {editing
@@ -550,49 +601,43 @@ export function VoucherEntryPage({
                 : "New payment / receipt entry"}
             </DialogTitle>
             <DialogDescription>
-              Every posting must have equal debit and credit totals. Posting
+              Cheque details are filled from the selected cheque. Posting
               does not automatically account for purchase or sale challans.
             </DialogDescription>
           </DialogHeader>
-          <Card className="m-4 border-0 shadow-none">
+          <Card className="m-4 shrink-0 border-0 shadow-none">
             <CardContent className="pt-5">
               <form
-                onSubmit={(event) => void submit(event)}
+                onSubmit={(event) => { event.preventDefault(); void submit(); }}
+                onKeyDown={(event) => {
+                  if (showJournalLineFields && event.key === "Tab") {
+                    event.preventDefault();
+                    const nextTab = activeLineTab === "CASH" ? "CHEQUE" : "CASH";
+                    setActiveLineTab(nextTab);
+                    focusFirstActiveLineField(nextTab);
+                  } else if (event.key === "Enter" && (event.target as HTMLElement).id === "voucher-date") {
+                    event.preventDefault();
+                    focusFirstActiveLineField();
+                  } else if (event.key === "Enter" && (event.target as HTMLElement).id.startsWith("voucher-paid-to-") && (event.target as HTMLElement).getAttribute("aria-expanded") !== "true") {
+                    const suffix = (event.target as HTMLElement).id.replace("voucher-paid-to-", "");
+                    const index = Number(suffix);
+                    const hasAccount = suffix === "empty" ? false : Boolean(lines[index]?.accountCode);
+                    if (hasAccount) {
+                      event.preventDefault();
+                      document.getElementById(`voucher-narration-${suffix}`)?.focus();
+                    }
+                  } else if (event.key === "Enter" && (event.target as HTMLElement).getAttribute("role") === "tab") {
+                    event.preventDefault();
+                    focusFirstActiveLineField();
+                  }
+                }}
                 className="flex flex-col gap-4"
               >
-                <FieldGroup className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-                  <FormSectionHeading title="Entry details" />
-                  <Field label="Voucher number" id="voucher-number">
-                    <Input id="voucher-number" value={number} disabled />
-                  </Field>
-                  <Field label="Date" id="voucher-date" required>
-                    <DatePicker
-                      id="voucher-date"
-                      value={date}
-                      onChange={setDate}
-                      required
-                    />
-                  </Field>
-                  <Field label="Reference" id="voucher-reference">
-                    <Input
-                      id="voucher-reference"
-                      value={reference}
-                      onChange={(event) => setReference(event.target.value)}
-                    />
-                  </Field>
-                  <Field label="Narration" id="voucher-narration">
-                    <Input
-                      id="voucher-narration"
-                      value={narration}
-                      onChange={(event) => setNarration(event.target.value)}
-                    />
-                  </Field>
-                </FieldGroup>
                 <div className="flex flex-col gap-3">
                     <div className="flex items-center justify-between">
                       <FormSectionHeading
                         title="Voucher lines"
-                        description="Choose accounts and enter balanced debit and credit amounts."
+                        description="Choose Cash or Cheque, then enter the account and amount."
                         className="flex-1"
                       />
                       <Button
@@ -605,6 +650,10 @@ export function VoucherEntryPage({
                         <Plus data-icon="inline-start" />
                         Add line
                       </Button>
+                    </div>
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                      <div className="flex flex-col gap-1 text-sm"><span className="text-muted-foreground">Voucher ID:</span><span className="font-medium tabular-nums">{number}</span></div>
+                      <Field label="Date" id="voucher-date" required><DatePicker id="voucher-date" value={date} onChange={setDate} required /></Field>
                     </div>
                     {showJournalLineFields ? (
                       <Tabs
@@ -628,28 +677,8 @@ export function VoucherEntryPage({
                         </TabsContent>
                       </Tabs>
                     ) : renderLineTable()}
-                    <div className="flex justify-end gap-6 text-sm">
-                      <span>
-                        Debit <strong>{money(debitTotal)}</strong>
-                      </span>
-                      <span>
-                        Credit <strong>{money(creditTotal)}</strong>
-                      </span>
-                      <Badge
-                        variant={
-                          Math.abs(debitTotal - creditTotal) < 1e-8 &&
-                          debitTotal > 0
-                            ? "secondary"
-                            : "outline"
-                        }
-                      >
-                        {Math.abs(debitTotal - creditTotal) < 1e-8 &&
-                        debitTotal > 0
-                          ? "Balanced"
-                          : "Unbalanced"}
-                      </Badge>
-                    </div>
                   </div>
+                {type !== "JOURNAL VOUCHER" && <FieldGroup className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3"><Field label="Reference" id="voucher-reference"><Input id="voucher-reference" value={reference} onChange={(event) => setReference(event.target.value)} /></Field></FieldGroup>}
                 <DialogFooter className="mt-0 flex-row justify-end gap-2 border-t px-6 py-5 pb-6">
                   <Button
                     type="button"
@@ -658,13 +687,16 @@ export function VoucherEntryPage({
                   >
                     Cancel
                   </Button>
+                  {!editing && <Button type="button" variant="secondary" data-operator-save-and-add onClick={() => void submit(true)} disabled={saving || accounts.length < 1}>{saving ? "Saving…" : "Post and add another"}</Button>}
                   <Button
+                    className={!editing ? "sr-only" : undefined}
+                    tabIndex={!editing ? -1 : undefined}
                     data-operator-save
                     title="Save voucher (Ctrl+S)"
                     type="submit"
                     disabled={
                       saving ||
-                      accounts.length < 2
+                      accounts.length < 1
                     }
                   >
                     {saving
@@ -680,10 +712,10 @@ export function VoucherEntryPage({
         </DialogContent>
       </Dialog>
       <Dialog open={newChequeOpen} onOpenChange={setNewChequeOpen}>
-        <DialogContent className="w-[min(92vw,38rem)] sm:max-w-none">
+        <DialogContent className="flex max-h-[90vh] w-[min(92vw,38rem)] flex-col gap-0 overflow-y-auto p-0 sm:max-w-none">
           <form
             onSubmit={(event) => void saveNewCheque(event)}
-            className="space-y-5"
+            className="flex flex-col gap-0"
           >
             <DialogHeader>
               <DialogTitle>Add cheque to this voucher</DialogTitle>
@@ -692,6 +724,7 @@ export function VoucherEntryPage({
                 line.
               </DialogDescription>
             </DialogHeader>
+            <div className="bg-background px-5 py-4">
             <FieldGroup className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <Field label="Cheque ID" id="journal-new-cheque-id">
                 <Input
@@ -710,17 +743,17 @@ export function VoucherEntryPage({
                   placeholder="Optional bank check number"
                 />
               </Field>
-              <Field label="Bank" id="journal-new-cheque-bank" required>
+              <Field label="Cash or bank account" id="journal-new-cheque-bank" required>
                 <FormSelect
                   id="journal-new-cheque-bank"
                   value={newChequeBank}
                   onChange={setNewChequeBank}
-                  options={banks.map((bank) => ({
-                    value: bank.code,
-                    label: `${bank.name} — ${bank.code}`,
+                  options={bankAccounts.map((account) => ({
+                    value: account.code,
+                    label: `${account.description} — ${account.code}`,
                   }))}
-                  placeholder="Select bank"
-                  emptyHint="Add a bank in Banks first."
+                  placeholder="Select account"
+                  emptyHint="Add sub-accounts under Cash & Banks in Chart of Accounts."
                 />
               </Field>
               <Field label="Cheque date" id="journal-new-cheque-date" required>
@@ -749,18 +782,16 @@ export function VoucherEntryPage({
                 />
               </Field>
               <Field label="Amount" id="journal-new-cheque-amount" required>
-                <Input
+                <PakistaniNumberInput
                   id="journal-new-cheque-amount"
-                  type="number"
-                  min="0.01"
-                  step="any"
                   value={newChequeAmount}
-                  onChange={(event) => setNewChequeAmount(event.target.value)}
+                  onChange={setNewChequeAmount}
                   required
                 />
               </Field>
             </FieldGroup>
-            <DialogFooter>
+            </div>
+            <DialogFooter className="mt-0 mx-0 mb-0 rounded-b-md px-5 pt-4 pb-6">
               <Button
                 type="button"
                 variant="outline"
@@ -770,7 +801,7 @@ export function VoucherEntryPage({
               </Button>
               <Button
                 type="submit"
-                disabled={newChequeSaving || !banks.length || !accounts.length}
+                disabled={newChequeSaving || !bankAccounts.length || !accounts.length}
               >
                 {newChequeSaving ? "Saving…" : "Save and select cheque"}
               </Button>
@@ -816,16 +847,40 @@ export function VoucherEntryPage({
             </div>
           </div>
         </CardHeader>
-        <CardContent className="pt-0">
+        <CardContent className="grid gap-3 pt-0">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <TableSelectionToolbar count={selectedIds.length} onDelete={() => setDeleteVouchers(selectedIds)} onClear={() => setSelectedIds([])} />
+            <div className="flex items-center gap-2">
+              <Button type="button" variant="outline" size="sm" onClick={() => {
+                setExpandedVouchers(new Set(visible.map((voucher) => voucher.number)));
+                setExpandedPaymentGroups(new Set(visible.flatMap((voucher) => [
+                  `${voucher.number}:CASH`,
+                  `${voucher.number}:CHEQUE`,
+                  `${voucher.number}:OTHER`,
+                ])));
+                setExpandedPaymentLines(new Set(visible.flatMap((voucher) => voucher.lines.map((_, index) => `${voucher.number}:${index}`))));
+              }}>
+                <Plus data-icon="inline-start" />
+                Expand all
+              </Button>
+              <Button type="button" variant="outline" size="sm" onClick={() => {
+                setExpandedVouchers(new Set());
+                setExpandedPaymentGroups(new Set());
+                setExpandedPaymentLines(new Set());
+              }}>
+                <Minus data-icon="inline-start" />
+                Collapse all
+              </Button>
+            </div>
+          </div>
           <div className="overflow-x-auto">
-            <Table filterable={false}>
+            <Table filterable={false} className="min-w-[68rem] table-fixed">
               <TableHeader>
                 <TableRow>
+                  <TableHead className="w-10"><Checkbox aria-label="Select all vouchers" checked={visible.length > 0 && selectedIds.length === visible.length} indeterminate={selectedIds.length > 0 && selectedIds.length < visible.length} onCheckedChange={(checked) => toggleAll(checked === true)} /></TableHead>
                   <TableHead>Date</TableHead>
                   <TableHead>Number</TableHead>
-                  <TableHead>Type</TableHead>
-                  <TableHead>Cash / Cheque by line</TableHead>
-                  <TableHead>Narration</TableHead>
+                  <TableHead className="w-[28rem]">Cash / Cheque lines</TableHead>
                   <TableHead className="text-right">Debit</TableHead>
                   <TableHead className="text-right">Credit</TableHead>
                   <TableHead className="w-32 text-right">Actions</TableHead>
@@ -837,24 +892,37 @@ export function VoucherEntryPage({
                     (sum, line) => sum + line.debit,
                     0,
                   );
+                  const voucherLines = voucher.lines.filter((line) => !line.systemGenerated);
+                  const expanded = expandedVouchers.has(voucher.number);
                   return (
-                    <TableRow key={voucher.number}>
-                      <TableCell>{voucher.date}</TableCell>
+                    <Fragment key={voucher.number}>
+                    <TableRow data-state={selectedIds.includes(voucher.number) ? "selected" : undefined}>
+                      <TableCell><Checkbox aria-label={`Select voucher ${voucher.number}`} checked={selectedIds.includes(voucher.number)} onCheckedChange={() => toggle(voucher.number)} /></TableCell>
+                      <TableCell>{formatDate(voucher.date)}</TableCell>
                       <TableCell className="font-medium">
-                        {voucher.number}
+                        <div className="flex items-center gap-1">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-sm"
+                            className="size-7 shrink-0"
+                            aria-label={`${expanded ? "Collapse" : "Expand"} voucher ${voucher.number} lines`}
+                            aria-expanded={expanded}
+                            onClick={() => setExpandedVouchers((current) => {
+                              const next = new Set(current);
+                              if (next.has(voucher.number)) next.delete(voucher.number);
+                              else next.add(voucher.number);
+                              return next;
+                            })}
+                          >
+                            {expanded ? <Minus /> : <Plus />}
+                          </Button>
+                          {voucher.number}
+                        </div>
                       </TableCell>
-                      <TableCell>{voucher.type}</TableCell>
-                      <TableCell>
-                        {voucher.lines
-                          .map((line, index) =>
-                            line.paymentMethod
-                              ? `Line ${index + 1}: ${line.paymentMethod === "CASH" ? "Cash" : `Cheque${line.chequeNumber ? ` · ${line.chequeNumber}` : ""}`}`
-                              : "",
-                          )
-                          .filter(Boolean)
-                          .join(" · ") || "—"}
+                      <TableCell className="w-[28rem]">
+                        <span className="text-sm text-muted-foreground">{voucherLines.length} cash / cheque {voucherLines.length === 1 ? "line" : "lines"}</span>
                       </TableCell>
-                      <TableCell>{voucher.narration || "—"}</TableCell>
                       <TableCell className="text-right tabular-nums">
                         {money(total)}
                       </TableCell>
@@ -889,19 +957,129 @@ export function VoucherEntryPage({
                             variant="ghost"
                             title="Delete voucher"
                             aria-label="Delete voucher"
-                            onClick={() => setDeleteVoucher(voucher)}
+                            onClick={() => setDeleteVouchers([voucher.number])}
                           >
                             <Trash2 />
                           </Button>
                         </div>
                       </TableCell>
                     </TableRow>
+                    {expanded && (["CASH", "CHEQUE", "OTHER"] as const).map((groupMethod) => {
+                      const groupLines = voucher.lines.flatMap((line, index) => {
+                        if (line.systemGenerated) return [];
+                        const method = line.paymentMethod || voucher.paymentMethod || "";
+                        const group = method === "CASH" ? "CASH" : method === "CHEQUE" ? "CHEQUE" : "OTHER";
+                        return group === groupMethod ? [{ line, index }] : [];
+                      });
+                      if (groupMethod === "OTHER" && groupLines.length === 0) return null;
+                      const groupLabel = groupMethod === "OTHER" ? "Other" : groupMethod === "CASH" ? "Cash" : "Cheque";
+                      const groupKey = `${voucher.number}:${groupMethod}`;
+                      const groupExpanded = expandedPaymentGroups.has(groupKey);
+                      const groupDebit = groupLines.reduce((sum, { line }) => sum + line.debit, 0);
+                      const groupCredit = groupLines.reduce((sum, { line }) => sum + line.credit, 0);
+                      return (
+                        <Fragment key={groupKey}>
+                          <TableRow className="bg-muted/30">
+                            <TableCell />
+                            <TableCell />
+                            <TableCell />
+                            <TableCell className="w-[28rem]">
+                              <div className="flex items-center gap-2 pl-2 font-medium">
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon-sm"
+                                  className="size-7 shrink-0"
+                                  aria-label={`${groupExpanded ? "Collapse" : "Expand"} ${groupLabel} lines for voucher ${voucher.number}`}
+                                  aria-expanded={groupExpanded}
+                                  onClick={() => setExpandedPaymentGroups((current) => {
+                                    const next = new Set(current);
+                                    if (next.has(groupKey)) next.delete(groupKey);
+                                    else next.add(groupKey);
+                                    return next;
+                                  })}
+                                >
+                                  {groupExpanded ? <Minus /> : <Plus />}
+                                </Button>
+                                <CornerDownRight className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                                <span>{groupLabel}</span>
+                                <span className="text-sm font-normal text-muted-foreground">({groupLines.length} {groupLines.length === 1 ? "line" : "lines"})</span>
+                              </div>
+                            </TableCell>
+                            <TableCell className="text-right tabular-nums">{money(groupDebit)}</TableCell>
+                            <TableCell className="text-right tabular-nums">{money(groupCredit)}</TableCell>
+                            <TableCell />
+                          </TableRow>
+                          {groupExpanded && groupLines.map(({ line, index }) => {
+                            const account = accounts.find((candidate) => candidate.code === line.accountCode);
+                            const lineKey = `${voucher.number}:${index}`;
+                            const lineExpanded = expandedPaymentLines.has(lineKey);
+                            const method = line.paymentMethod || voucher.paymentMethod;
+                            const cheque = method === "CHEQUE" ? cheques.find((candidate) => candidate.number === line.chequeNumber) : undefined;
+                            return (
+                              <Fragment key={lineKey}>
+                                <TableRow className="bg-muted/10">
+                                  <TableCell />
+                                  <TableCell />
+                                  <TableCell />
+                                  <TableCell className="w-[28rem]">
+                                    <div className="flex min-w-0 items-center gap-1 pl-10 text-sm">
+                                      <Button
+                                        type="button"
+                                        variant="ghost"
+                                        size="icon-sm"
+                                        className="size-7 shrink-0"
+                                        aria-label={`${lineExpanded ? "Collapse" : "Expand"} ${groupLabel} line ${index + 1}`}
+                                        aria-expanded={lineExpanded}
+                                        onClick={() => setExpandedPaymentLines((current) => {
+                                          const next = new Set(current);
+                                          if (next.has(lineKey)) next.delete(lineKey);
+                                          else next.add(lineKey);
+                                          return next;
+                                        })}
+                                      >
+                                        {lineExpanded ? <Minus /> : <Plus />}
+                                      </Button>
+                                      <span className="min-w-0 truncate">{account?.description ?? line.accountCode}</span>
+                                      {method === "CHEQUE" && line.chequeNumber && <span className="shrink-0 text-muted-foreground">· {line.chequeNumber}</span>}
+                                    </div>
+                                  </TableCell>
+                                  <TableCell className="text-right tabular-nums">{money(line.debit)}</TableCell>
+                                  <TableCell className="text-right tabular-nums">{money(line.credit)}</TableCell>
+                                  <TableCell />
+                                </TableRow>
+                                {lineExpanded && (
+                                  <TableRow className="bg-muted/5">
+                                    <TableCell />
+                                    <TableCell />
+                                    <TableCell />
+                                    <TableCell className="w-[28rem]">
+                                      <dl className="grid gap-x-4 gap-y-1 pl-20 text-xs text-muted-foreground sm:grid-cols-2">
+                                        <div><dt className="inline font-medium">Account code: </dt><dd className="inline">{line.accountCode}</dd></div>
+                                        <div><dt className="inline font-medium">Method: </dt><dd className="inline">{groupLabel}</dd></div>
+                                        {method === "CHEQUE" && <>
+                                          <div><dt className="inline font-medium">Cheque ID: </dt><dd className="inline">{line.chequeNumber || "—"}</dd></div>
+                                          {cheque?.checkNumber && <div><dt className="inline font-medium">Cheque number: </dt><dd className="inline">{cheque.checkNumber}</dd></div>}
+                                        </>}
+                                        <div className="sm:col-span-2"><dt className="inline font-medium">Narration: </dt><dd className="inline">{line.narration || "—"}</dd></div>
+                                      </dl>
+                                    </TableCell>
+                                    <TableCell colSpan={3} />
+                                  </TableRow>
+                                )}
+                              </Fragment>
+                            );
+                          })}
+                        </Fragment>
+                      );
+                    })}
+                    </Fragment>
                   );
                 })}
                 {!visible.length && (
                   <TableRow>
                     <TableCell
-                      colSpan={9}
+                      colSpan={7}
                       className="h-20 text-center text-muted-foreground"
                     >
                       No entries have been posted.
@@ -913,34 +1091,21 @@ export function VoucherEntryPage({
           </div>
         </CardContent>
       </Card>
-      <ConfirmActionDialog
-        open={deleteVoucher !== null}
-        onOpenChange={(open) => {
-          if (!open) setDeleteVoucher(null);
-        }}
-        title={`Delete voucher ${deleteVoucher?.number ?? ""}?`}
-        description="This permanently removes the voucher from the saved entries."
-        confirmLabel="Delete voucher"
-        onConfirm={() => {
-          const target = deleteVoucher;
-          setDeleteVoucher(null);
-          if (target)
-            void onDelete(target.number).catch((error) =>
-              toast.error(
-                error instanceof Error
-                  ? error.message
-                  : "Could not delete voucher",
-              ),
-            );
-        }}
-      />
+      <BulkDeleteDialog ids={deleteVouchers} label="voucher" onOpenChange={(open) => { if (!open) setDeleteVouchers([]); }} onDelete={onDelete} onDeleted={(deleted) => setSelectedIds((current) => current.filter((number) => !deleted.includes(number)))} />
       {printVoucher && (
         <>
           <PrintDocument
             company={company}
             logo={logo}
             title={printVoucher.type}
-            subtitle={`Voucher ${printVoucher.number} · ${printVoucher.date}${printVoucher.type !== "JOURNAL VOUCHER" && printVoucher.chequeNumber ? ` · Cheque ID ${printVoucher.chequeNumber}` : ""}${printVoucher.reference ? ` · Reference ${printVoucher.reference}` : ""}${printVoucher.narration ? ` · ${printVoucher.narration}` : ""}`}
+            reportLayout
+            reportFilters={[
+              `Voucher No: ${printVoucher.number}`,
+              `Date: ${formatDate(printVoucher.date)}`,
+              ...(printVoucher.type !== "JOURNAL VOUCHER" && printVoucher.chequeNumber ? [`Cheque ID: ${printVoucher.chequeNumber}`] : []),
+              ...(printVoucher.reference ? [`Reference: ${printVoucher.reference}`] : []),
+              ...(printVoucher.narration ? [`Narration: ${printVoucher.narration}`] : []),
+            ]}
             columns={printColumns}
             rows={printRows}
             total={money(
@@ -954,7 +1119,14 @@ export function VoucherEntryPage({
             company={company}
             logo={logo}
             title={printVoucher.type}
-            subtitle={`Voucher ${printVoucher.number} · ${printVoucher.date}${printVoucher.type !== "JOURNAL VOUCHER" && printVoucher.chequeNumber ? ` · Cheque ID ${printVoucher.chequeNumber}` : ""}${printVoucher.reference ? ` · Reference ${printVoucher.reference}` : ""}${printVoucher.narration ? ` · ${printVoucher.narration}` : ""}`}
+            reportLayout
+            reportFilters={[
+              `Voucher No: ${printVoucher.number}`,
+              `Date: ${formatDate(printVoucher.date)}`,
+              ...(printVoucher.type !== "JOURNAL VOUCHER" && printVoucher.chequeNumber ? [`Cheque ID: ${printVoucher.chequeNumber}`] : []),
+              ...(printVoucher.reference ? [`Reference: ${printVoucher.reference}`] : []),
+              ...(printVoucher.narration ? [`Narration: ${printVoucher.narration}`] : []),
+            ]}
             columns={printColumns}
             rows={printRows}
             total={money(

@@ -1,3 +1,4 @@
+import { officeBridge } from "@/api/officeBridge";
 import { useMemo, useState } from "react";
 import { Download, FileSpreadsheet, FileText, Printer, SlidersHorizontal } from "lucide-react";
 import { toast } from "sonner";
@@ -9,9 +10,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
 import { FieldGroup } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
 import {
   Table,
   TableBody,
@@ -31,6 +30,7 @@ import type {
   StockMovement,
   Voucher,
 } from "@/types";
+import { cashAndBankAccountCodes, cashAndBankAccounts } from "@/lib/account-hierarchy";
 import {
   PrintDocument,
   PrintPreviewDialog,
@@ -38,7 +38,7 @@ import {
 } from "@/features/printing/PrintDocument";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Field, FormSelect } from "@/components/forms/Fields";
-import { formatMoney as money } from "@/lib/formatters";
+import { formatDate, formatMoney as money, formatQuantity } from "@/lib/formatters";
 import { createXlsx } from "@/lib/xlsx";
 import {
   Dialog,
@@ -50,6 +50,25 @@ import {
 } from "@/components/ui/dialog";
 
 type ReportRow = Record<string, string | number>;
+type ReportItemReference = { code: string; label: string; unit: string };
+
+function parseReportItemReferences(value: string | number | undefined): ReportItemReference[] {
+  if (typeof value !== "string") return [];
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return Array.isArray(parsed)
+      ? parsed.filter((entry): entry is ReportItemReference =>
+          typeof entry === "object" && entry !== null &&
+          "code" in entry && "label" in entry &&
+          "unit" in entry && typeof entry.code === "string" &&
+          typeof entry.label === "string" && typeof entry.unit === "string",
+        )
+      : [];
+  } catch {
+    return [];
+  }
+}
+
 type ReportCriteria = {
   from: string;
   to: string;
@@ -59,9 +78,10 @@ type ReportCriteria = {
   location: string;
   brand: string;
   category: string;
+  purchaseNumber: string;
 };
 
-type ReportDestination = "items" | "accounts" | "banks";
+type ReportDestination = "items" | "accounts";
 
 const AS_OF_REPORTS = [
   "Aging Report",
@@ -86,12 +106,12 @@ function partyCodesForFilter(accounts: Account[], account: Account) {
     if (/^(party|parties)$/i.test(parent.description.trim())) return true;
     parentCode = parent.parentCode;
   }
-  return account.partyType !== "";
+  return false;
 }
 const REPORT_COLUMNS: Record<string, string[]> = {
-  "Stock Report": ["Date", "Document", "Item", "Location", "Quantity In", "Quantity Out", "Balance"],
+  "Stock Report": ["Date", "Document No.", "Item", "Location", "Quantity In", "Quantity Out", "Final Quantity"],
   "Aging Report": ["Bill #", "Date", "Cheque ID", "Cheque #", "Cheque date", "Particulars", "Debit", "Credit", "Balance"],
-  Transit: ["Date", "Document", "Item", "Location", "Quantity", "Movement"],
+  Transit: ["Date", "Document No.", "Item", "Location", "Quantity", "Movement"],
   "Company Profitability Report": [
     "Date",
     "Purchase",
@@ -127,32 +147,33 @@ const REPORT_COLUMNS: Record<string, string[]> = {
   "Profit & Loss": ["Account", "Description", "Type", "Amount"],
   "Stock Ledger": [
     "Date",
-    "Document",
+    "Document No.",
     "Item",
     "Location",
     "Quantity In",
     "Quantity Out",
-    "Balance",
+    "Final Quantity",
   ],
   "Stock Summary": ["Item", "Location", "Quantity on hand"],
   "Party Ledger": [
     "Date",
-    "Document",
+    "Document No.",
     "Description",
-    "Reference / Date",
+    "Cheque number",
+    "Cheque date",
     "Debit",
     "Credit",
     "Balance",
   ],
   "Purchase Register": [
     "Date",
-    "Document",
+    "Document No.",
     "Party",
     "Location",
     "Lines",
     "Total",
   ],
-  "Sales Register": ["Date", "Document", "Party", "Location", "Lines", "Total"],
+  "Sales Register": ["Date", "Document No.", "Party", "Location", "Lines", "Total"],
   Receivables: ["Account", "Party", "Balance"],
   Payables: ["Account", "Party", "Balance"],
   "Cash Book": [
@@ -184,7 +205,7 @@ const REPORT_COLUMNS: Record<string, string[]> = {
   ],
   "Purchase Report Date Wise": [
     "Date",
-    "Document",
+    "Document No.",
     "Party",
     "Item",
     "Quantity",
@@ -205,7 +226,7 @@ const REPORT_COLUMNS: Record<string, string[]> = {
     "Location",
     "Quantity In",
     "Quantity Out",
-    "Balance",
+    "Final Quantity",
   ],
   "Stock Report Item Wise": [
     "Item",
@@ -213,24 +234,24 @@ const REPORT_COLUMNS: Record<string, string[]> = {
     "Location",
     "Quantity In",
     "Quantity Out",
-    "Balance",
+    "Final Quantity",
   ],
   "Post Dated Cheques": ["Number", "Date", "Party", "Bank", "Amount", "Status"],
   "Returned Cheques": ["Number", "Date", "Party", "Bank", "Amount", "Status"],
   "Item Ledger": [
     "Date",
-    "Document",
+    "Document No.",
     "Item",
     "Location",
     "Quantity In",
     "Quantity Out",
-    "Balance",
+    "Final Quantity",
   ],
   "Party Item Detail": [
     "Party",
     "Item",
     "Date",
-    "Document",
+    "Document No.",
     "Quantity",
     "Rate",
     "Amount",
@@ -255,6 +276,7 @@ const REPORT_COLUMNS: Record<string, string[]> = {
     "Party",
     "Activity",
     "Reference",
+    "Reference date",
     "Debit",
     "Credit",
     "Balance",
@@ -266,7 +288,6 @@ export function ReportsPage({
   challans,
   items,
   accounts,
-  banks,
   movements,
   cheques,
   vouchers,
@@ -275,13 +296,12 @@ export function ReportsPage({
   onOpenRecord,
   canOpenItems,
   canOpenAccounts,
-  canOpenBanks,
+  onExit,
 }: {
   reportName: string;
   challans: Challan[];
   items: Item[];
   accounts: Account[];
-  banks: Array<{ code: string; name: string }>;
   movements: StockMovement[];
   cheques: Cheque[];
   vouchers: Voucher[];
@@ -290,7 +310,7 @@ export function ReportsPage({
   onOpenRecord: (page: ReportDestination, code: string) => void;
   canOpenItems: boolean;
   canOpenAccounts: boolean;
-  canOpenBanks: boolean;
+  onExit: () => void;
 }) {
   const [filterDialogOpen, setFilterDialogOpen] = useState(true);
   const [from, setFrom] = useState("");
@@ -301,6 +321,7 @@ export function ReportsPage({
   const [locationFilter, setLocationFilter] = useState("");
   const [brandFilter, setBrandFilter] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("");
+  const [purchaseNumberFilter, setPurchaseNumberFilter] = useState("");
   const [appliedCriteria, setAppliedCriteria] = useState<ReportCriteria | null>(
     null,
   );
@@ -318,7 +339,7 @@ export function ReportsPage({
         ? []
         : buildReport(
             reportName,
-            { challans, items, accounts, banks, movements, cheques, vouchers },
+            { challans, items, accounts, movements, cheques, vouchers },
             fromDate,
             toDate,
             appliedCriteria.filter,
@@ -327,13 +348,12 @@ export function ReportsPage({
             appliedCriteria.location,
             appliedCriteria.brand,
             appliedCriteria.category,
-          ),
+          ).filter((row) => reportName !== "Aging Report" || !appliedCriteria.purchaseNumber || row["Bill #"] === appliedCriteria.purchaseNumber),
     [
       reportName,
       challans,
       items,
       accounts,
-      banks,
       movements,
       cheques,
       vouchers,
@@ -344,7 +364,7 @@ export function ReportsPage({
     ],
   );
   const columns = rows.length
-    ? Object.keys(rows[0])
+    ? Object.keys(rows[0]).filter((column) => !column.startsWith("__"))
     : (REPORT_COLUMNS[reportName] ?? ["Result"]);
   const isNumericColumn = (column: string) =>
     rows.some((row) => typeof row[column] === "number") ||
@@ -357,15 +377,123 @@ export function ReportsPage({
         "Stock Report Date Wise",
         "Stock Report Item Wise",
       ].includes(reportName) && column === "Balance";
-    if (/quantity|\blines\b|days outstanding/i.test(column) || stockBalance)
+    const isStockQuantityReport = [
+      "Stock Report",
+      "Stock Ledger",
+      "Item Ledger",
+      "Stock Report Date Wise",
+      "Stock Report Item Wise",
+    ].includes(reportName);
+    if (column === "Balance" && !isStockQuantityReport) {
+      if (Math.abs(value) < 1e-8) return "—";
+      return `${money(Math.abs(value))} ${value < 0 ? "Cr." : "Dr."}`;
+    }
+    if (/quantity|\blines\b|days outstanding/i.test(column) || stockBalance) {
+      if (/quantity|balance/i.test(column)) return formatQuantity(value);
       return new Intl.NumberFormat(undefined, {
-        maximumFractionDigits: /quantity|balance/i.test(column) ? 4 : 0,
+        maximumFractionDigits: 0,
       }).format(value);
+    }
     return money(value);
   };
-  const printRows = rows.length
+  const selectedParty = accounts.find(
+    (account) => account.code === appliedCriteria?.party,
+  );
+  const selectedItem = items.find(
+    (item) => item.code === appliedCriteria?.item,
+  );
+  const exactFilterValues = [
+    appliedCriteria?.party,
+    appliedCriteria?.party ? selectedParty?.description : "",
+    appliedCriteria?.party ? selectedParty?.code : "",
+    appliedCriteria?.party && selectedParty
+      ? `${selectedParty.description} (${selectedParty.code})`
+      : "",
+    appliedCriteria?.item,
+    appliedCriteria?.item ? selectedItem?.description : "",
+    appliedCriteria?.item ? selectedItem?.code : "",
+    appliedCriteria?.item && selectedItem
+      ? `${selectedItem.description} (${selectedItem.code})`
+      : "",
+    appliedCriteria?.location,
+    appliedCriteria?.brand,
+    appliedCriteria?.category,
+    isAsOfReport ? (appliedCriteria?.to ? toDate : "") : "",
+    appliedCriteria?.from && appliedCriteria.from === appliedCriteria.to
+      ? appliedCriteria.from
+      : "",
+  ]
+    .filter((value): value is string => Boolean(value?.trim()))
+    .map((value) => value.trim().toLocaleLowerCase());
+  const repeatedDescriptionColumns = new Set([
+    "Party",
+    "Item",
+    "Location",
+    "Brand",
+    "Category",
+    "Account",
+    "Bank",
+    "Type",
+    "Activity",
+    "Description",
+    "Particulars",
+  ]);
+  const repeatedColumnFilters = rows.length > 1
+    ? columns.flatMap((column) => {
+        if (!repeatedDescriptionColumns.has(column)) return [];
+        const values = rows.map((row) => String(row[column] ?? "").trim());
+        if (!values.every(Boolean) || new Set(values.map((value) => value.toLocaleLowerCase())).size !== 1) return [];
+        const normalized = values[0].toLocaleLowerCase();
+        if (exactFilterValues.includes(normalized)) return [];
+        return [`${column}: ${values[0]}`];
+      })
+    : [];
+  const printColumns = rows.length
+    ? columns.filter((column) => {
+        const exactlyFiltered = exactFilterValues.some((candidate) =>
+          rows.every((row) => {
+            const value = row[column];
+            return value !== null && value !== undefined &&
+              String(value).trim() !== "" &&
+              String(value).trim().toLocaleLowerCase() === candidate;
+          }),
+        );
+        const repeatedDescription = rows.length > 1 && repeatedDescriptionColumns.has(column) &&
+          rows.every((row) => row[column] !== null && row[column] !== undefined && String(row[column]).trim() !== "") &&
+          new Set(rows.map((row) => String(row[column]).trim().toLocaleLowerCase())).size === 1;
+        return !exactlyFiltered && !repeatedDescription;
+      })
+    : columns;
+  const printableColumns = printColumns.length ? printColumns : columns;
+  const reportFigures = (() => {
+    if (!["Stock Report", "Aging Report", "Party Ledger"].includes(reportName)) return null;
+    const sum = (key: string) => rows.reduce((total, row) => total + (typeof row[key] === "number" ? row[key] as number : 0), 0);
+    const endingBalances = new Map<string, number>();
+    for (const row of rows) {
+      const group = String(row.__partyCode ?? row.Party ?? "");
+      if (group && typeof row.Balance === "number") endingBalances.set(group, row.Balance);
+    }
+    if (reportName === "Stock Report") {
+      const endingQuantities = new Map<string, number>();
+      for (const row of rows) {
+        const group = `${row.Item ?? ""}\u0000${row.Location ?? ""}`;
+        if (typeof row["Final Quantity"] === "number") endingQuantities.set(group, row["Final Quantity"]);
+      }
+      return [
+        { label: "Quantity In", value: sum("Quantity In") },
+        { label: "Quantity Out", value: sum("Quantity Out") },
+        { label: "Final Quantity", value: [...endingQuantities.values()].reduce((total, value) => total + value, 0) },
+      ];
+    }
+    return [
+      { label: "Debit", value: sum("Debit") },
+      { label: "Credit", value: sum("Credit") },
+      { label: "Final Balance", value: [...endingBalances.values()].reduce((total, value) => total + value, 0) },
+    ];
+  })();
+  const basePrintRows = rows.length
     ? rows.map((row) =>
-        columns.map((column) => {
+        printableColumns.map((column) => {
           const value = row[column];
           return typeof value === "number"
             ? formatValue(column, value)
@@ -373,88 +501,71 @@ export function ReportsPage({
         }),
       )
     : [
-        columns.map((_, index) =>
+        printableColumns.map((_, index) =>
           index === 0 ? "No records match the selected report filters." : "",
         ),
       ];
-  const selectedParty = accounts.find(
-    (account) => account.code === appliedCriteria?.party,
-  );
-  const selectedItem = items.find(
-    (item) => item.code === appliedCriteria?.item,
-  );
+  const printRows = basePrintRows;
+  const printSummaryFigures = reportFigures?.map((figure) => ({
+    label: figure.label,
+    value: formatValue(figure.label === "Final Balance" ? "Balance" : figure.label, figure.value),
+  })) ?? [];
+  const reportFiguresRow = reportFigures
+    ? columns.reduce<ReportRow>((figureRow, column, index) => {
+        const figure = reportFigures.find((entry) => entry.label === column || (column === "Balance" && entry.label === "Final Balance"));
+        figureRow[column] = figure?.value ?? (index === 0 ? "Final figures" : "");
+        return figureRow;
+      }, {})
+    : null;
+  const exportRows = reportFiguresRow ? [...rows, reportFiguresRow] : rows;
   const selectedBrand = appliedCriteria?.brand ?? "";
   const selectedCategory = appliedCriteria?.category ?? "";
   const appliedFilters = [
     isAsOfReport
-      ? `As of ${toDate}`
-      : fromDate || appliedCriteria?.to
-        ? `${fromDate || "Any start"} to ${appliedCriteria?.to || "Any end"}`
-        : "All dates",
+      ? appliedCriteria?.to ? `As of ${toDate}` : ""
+      : appliedCriteria?.from ? `Date from: ${appliedCriteria.from}` : "",
+    !isAsOfReport && appliedCriteria?.to ? `Date to: ${appliedCriteria.to}` : "",
     appliedCriteria?.party
       ? `Party: ${selectedParty?.description ?? appliedCriteria?.party}`
-      : reportName === "Party Ledger" || reportName === "Aging Report"
-        ? "All parties"
-        : "",
+      : "",
     appliedCriteria?.item
       ? `Item: ${selectedItem ? `${selectedItem.description} (${selectedItem.code})` : appliedCriteria.item}`
-      : reportName === "Stock Report"
-        ? "All items"
-        : "",
-    appliedCriteria?.location
-      ? `Location: ${appliedCriteria.location}`
-      : reportName === "Stock Report"
-        ? "All locations"
-        : "",
-    reportName === "Stock Report"
-      ? `Brand: ${selectedBrand || "All brands"}`
       : "",
-    reportName === "Stock Report"
-      ? `Category: ${selectedCategory || "All categories"}`
-      : "",
+    appliedCriteria?.location ? `Location: ${appliedCriteria.location}` : "",
+    selectedBrand ? `Brand: ${selectedBrand}` : "",
+    selectedCategory ? `Category: ${selectedCategory}` : "",
     appliedCriteria?.filter.trim()
       ? `Text contains “${appliedCriteria.filter.trim()}”`
       : "",
+    appliedCriteria?.purchaseNumber ? `As of purchase number: ${appliedCriteria.purchaseNumber}` : "",
+    ...repeatedColumnFilters,
   ].filter(Boolean);
-  const visibleFilters = appliedFilters.filter(
-    (value) =>
-      ![
-        "All dates",
-        "All parties",
-        "All items",
-        "All locations",
-        "Brand: All brands",
-        "Category: All categories",
-      ].includes(value),
-  );
-  const defaultScope = [
-    isAsOfReport
-      ? !appliedCriteria?.to
-        ? `As of ${toDate}`
-        : ""
-      : !fromDate && !appliedCriteria?.to
-        ? "All dates"
-        : "",
-    (reportName === "Party Ledger" || reportName === "Aging Report") &&
-    !appliedCriteria?.party
-      ? "All parties"
-      : "",
-    reportName === "Stock Report" && !appliedCriteria?.item
-      ? "All items"
-      : "",
-    reportName === "Stock Report" && !appliedCriteria?.location
-      ? "All locations"
-      : "",
-    reportName === "Stock Report" && !appliedCriteria?.brand
-      ? "All brands"
-      : "",
-    reportName === "Stock Report" && !appliedCriteria?.category
-      ? "All categories"
-      : "",
-  ]
-    .filter(Boolean)
-    .join(" · ");
-  const printSubtitle = [...appliedFilters, `Records: ${rows.length}`].join("  |  ");
+  const visibleFilters = appliedFilters;
+  const stockReportPrintFilters = [
+    `Item: ${appliedCriteria?.item ? (selectedItem ? `${selectedItem.description} (${selectedItem.code})` : appliedCriteria.item) : "-"}`,
+    `Category: ${appliedCriteria?.category || "-"}`,
+    `Brand: ${appliedCriteria?.brand || "-"}`,
+    `Date from: ${appliedCriteria?.from || "-"}`,
+    `Date to: ${appliedCriteria?.to || "-"}`,
+  ];
+  const reportPrintFilters = reportName === "Stock Report"
+    ? stockReportPrintFilters
+    : [
+        isAsOfReport
+          ? appliedCriteria?.to ? `As of date: ${toDate}` : ""
+          : appliedCriteria?.from ? `Date from: ${appliedCriteria.from}` : "",
+        !isAsOfReport && appliedCriteria?.to ? `Date to: ${appliedCriteria.to}` : "",
+        appliedCriteria?.party ? `Party: ${selectedParty?.description ?? appliedCriteria.party}` : "",
+        appliedCriteria?.item ? `Item: ${selectedItem ? `${selectedItem.description} (${selectedItem.code})` : appliedCriteria.item}` : "",
+        appliedCriteria?.location ? `Location: ${appliedCriteria.location}` : "",
+        appliedCriteria?.brand ? `Brand: ${appliedCriteria.brand}` : "",
+        appliedCriteria?.category ? `Category: ${appliedCriteria.category}` : "",
+        appliedCriteria?.filter.trim() ? `Search: ${appliedCriteria.filter.trim()}` : "",
+        appliedCriteria?.purchaseNumber ? `As of purchase number: ${appliedCriteria.purchaseNumber}` : "",
+        ...repeatedColumnFilters,
+      ].filter(Boolean);
+  const printSubtitle = `Records: ${rows.length}`;
+  const exportSubtitle = [...appliedFilters, printSubtitle].join("  |  ");
   const caution =
     reportName === "Party Ledger"
       ? "Transactions include readable party and item details, references, and a running balance."
@@ -472,7 +583,7 @@ export function ReportsPage({
     };
     const csv = [
       columns,
-      ...rows.map((row) => columns.map((column) => row[column] ?? "")),
+      ...exportRows.map((row) => columns.map((column) => row[column] ?? "")),
     ]
       .map((cells) => cells.map(safeCell).join(","))
       .join("\r\n");
@@ -485,7 +596,7 @@ export function ReportsPage({
     window.setTimeout(() => URL.revokeObjectURL(link.href), 0);
   };
   const exportExcel = () => {
-    const blob = createXlsx(reportName, printSubtitle, columns, rows);
+    const blob = createXlsx(reportName, exportSubtitle, columns, exportRows);
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
@@ -494,7 +605,7 @@ export function ReportsPage({
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
   const exportPdf = async () => {
-    if (typeof window.office?.reports?.exportPdf !== "function") {
+    if (typeof officeBridge?.reports?.exportPdf !== "function") {
       toast.info("PDF export is unavailable in this app session. Use Print preview, then choose Save as PDF.");
       setPrintPreviewOpen(true);
       return;
@@ -503,7 +614,8 @@ export function ReportsPage({
     document.body.classList.add("printing-document");
     try {
       await new Promise((resolve) => window.setTimeout(resolve, 120));
-      const result = await window.office.reports.exportPdf(`${reportName.toLowerCase().replaceAll(/[^a-z0-9]+/g, "-")}${columns.length > 5 ? "-landscape" : ""}`, columns.length > 5);
+      const content = [reportName, exportSubtitle, columns.join(" | "), ...rows.map((row) => columns.map((column) => String(row[column] ?? "")).join(" | "))].join("\n");
+      const result = await officeBridge.reports.exportPdf(reportName.toLowerCase().replaceAll(/[^a-z0-9]+/g, "-"), false, content);
       if (!result.canceled && result.path) toast.success(`PDF saved · ${result.path}`);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not export report as PDF");
@@ -521,6 +633,7 @@ export function ReportsPage({
     setLocationFilter(criteria?.location ?? "");
     setBrandFilter(criteria?.brand ?? "");
     setCategoryFilter(criteria?.category ?? "");
+    setPurchaseNumberFilter(criteria?.purchaseNumber ?? "");
   };
   const openFilters = () => {
     restoreDraftFilters();
@@ -540,12 +653,14 @@ export function ReportsPage({
           } else if (appliedCriteria) {
             restoreDraftFilters();
             setFilterDialogOpen(false);
+          } else {
+            onExit();
           }
         }}
       >
         <DialogContent
-          className="w-[min(94vw,36rem)] max-w-none sm:max-w-none"
-          showCloseButton={Boolean(appliedCriteria)}
+          className="w-[min(94vw,36rem)] max-w-none overflow-hidden p-0 sm:max-w-none"
+          showCloseButton
         >
           <DialogHeader>
             <DialogTitle>Filter {reportName}</DialogTitle>
@@ -553,13 +668,14 @@ export function ReportsPage({
               Choose criteria for this report. Your results appear after you apply them.
             </DialogDescription>
           </DialogHeader>
-          <FormSectionHeading
-            title={reportName === "Stock Report" ? "Stock criteria" : "Report criteria"}
-            className="w-full"
-          />
-          <FieldGroup className="grid max-h-[60vh] grid-cols-1 gap-4 overflow-y-auto py-1 sm:grid-cols-2">
-            {reportName === "Party Ledger" || reportName === "Aging Report" ? (
-              <Field label="Party" id="dialog-report-party">
+          <div className="grid gap-4 p-5">
+            <FormSectionHeading
+              title={reportName === "Stock Report" ? "Stock criteria" : "Report criteria"}
+              className="w-full"
+            />
+            <FieldGroup className="grid max-h-[60vh] grid-cols-1 gap-4 overflow-y-auto sm:grid-cols-2">
+            {["Party Activity Report", "Party Ledger", "Aging Report"].includes(reportName) ? (
+              <Field label="Party" id="dialog-report-party" className="sm:col-span-2">
                 <FormSelect
                   id="dialog-report-party"
                   value={partyFilter}
@@ -569,7 +685,8 @@ export function ReportsPage({
                     ...accounts
                       .filter((account) =>
                         partyCodesForFilter(accounts, account) ||
-                        challans.some((challan) => challan.party === account.code),
+                        challans.some((challan) => challan.party === account.code) ||
+                        cheques.some((cheque) => cheque.party === account.code),
                       )
                       .map((account) => ({
                         value: account.code,
@@ -627,7 +744,6 @@ export function ReportsPage({
                       ...[
                         ...new Set(
                           [
-                            ...items.map((item) => item.brand?.trim() ?? ""),
                             ...challans.flatMap((challan) =>
                               challan.lines.map((line) => line.brand.trim()),
                             ),
@@ -652,7 +768,6 @@ export function ReportsPage({
                       ...[
                         ...new Set(
                           [
-                            ...items.map((item) => item.category?.trim() ?? ""),
                             ...challans.flatMap((challan) =>
                               challan.lines.map((line) => line.category.trim()),
                             ),
@@ -672,17 +787,32 @@ export function ReportsPage({
                 </Field>
               </>
             ) : null}
-            {!isAsOfReport ? (
-              <Field label="From date" id="dialog-report-from">
-                <DatePicker id="dialog-report-from" value={from} onChange={setFrom} placeholder="Start date" />
+            {reportName === "Aging Report" ? (
+              <Field label="As of purchase number" id="dialog-report-purchase-number" className="sm:col-span-2">
+                <FormSelect
+                  id="dialog-report-purchase-number"
+                  value={purchaseNumberFilter}
+                  onChange={setPurchaseNumberFilter}
+                  options={[
+                    { value: "", label: "All purchase numbers" },
+                    ...challans.filter((challan) => challan.type === "PURCHASE").map((challan) => ({ value: challan.number, label: challan.number })),
+                  ]}
+                  placeholder="All purchase numbers"
+                  clearable
+                  searchable
+                />
               </Field>
             ) : null}
-            <Field label={isAsOfReport ? "As of date" : "To date"} id="dialog-report-to">
+            {!isAsOfReport ? (
+              <Field label="Date from:" id="dialog-report-from" className="sm:col-span-2">
+                <DatePicker id="dialog-report-from" value={from} onChange={setFrom} />
+              </Field>
+            ) : null}
+            <Field label={isAsOfReport ? "As of date" : "Date to:"} id="dialog-report-to" className="sm:col-span-2">
               <DatePicker
                 id="dialog-report-to"
                 value={to}
                 onChange={setTo}
-                placeholder={isAsOfReport ? "Defaults to today" : "End date"}
               />
             </Field>
             {invalidDateRange ? (
@@ -690,8 +820,9 @@ export function ReportsPage({
                 Start date must be on or before the end date.
               </p>
             ) : null}
-          </FieldGroup>
-          <DialogFooter>
+            </FieldGroup>
+          </div>
+          <DialogFooter className="mx-0 mb-0 rounded-none border-t px-5 py-4">
             <Button
               variant="outline"
               onClick={() => {
@@ -700,6 +831,7 @@ export function ReportsPage({
                 setLocationFilter("");
                 setBrandFilter("");
                 setCategoryFilter("");
+                setPurchaseNumberFilter("");
                 setFrom("");
                 setTo("");
                 setFilter("");
@@ -719,6 +851,7 @@ export function ReportsPage({
                   location: locationFilter,
                   brand: brandFilter,
                   category: categoryFilter,
+                  purchaseNumber: purchaseNumberFilter,
                 });
                 setFilterDialogOpen(false);
               }}
@@ -737,55 +870,20 @@ export function ReportsPage({
                 {rows.length} result{rows.length === 1 ? "" : "s"}
               </CardTitle>
               <CardDescription className="mt-1">{caution}</CardDescription>
-              <div
-                className="mt-2 flex flex-wrap items-center gap-1.5"
-                aria-label="Applied report filters"
-              >
-                {defaultScope && (
-                  <span className="text-xs text-muted-foreground">
-                    {defaultScope}
-                  </span>
-                )}
-                {visibleFilters.length ? (
-                  <>
-                    <span className="ml-1 text-xs text-muted-foreground">
-                      Filters applied
-                    </span>
-                    {visibleFilters.map((appliedFilter) => (
-                      <Badge key={appliedFilter} variant="secondary">
-                        {appliedFilter}
-                      </Badge>
-                    ))}
-                  </>
-                ) : null}
-              </div>
             </div>
-            <Button
-              variant="outline"
-              size="sm"
-              className="w-fit shrink-0 self-start"
-              onClick={openFilters}
-            >
-              <SlidersHorizontal data-icon="inline-start" />
-              Edit filters
-            </Button>
+            <div className="flex max-w-full shrink-0 flex-col items-start gap-2 lg:items-end">
+              <Button variant="outline" size="sm" className="w-fit" onClick={openFilters}>
+                <SlidersHorizontal data-icon="inline-start" /> Edit filters
+              </Button>
+              {visibleFilters.length > 0 && (
+                <div className="flex w-full max-w-[min(48rem,80vw)] flex-col items-end gap-1 text-right" aria-label="Applied report filters">
+                  {visibleFilters.map((appliedFilter) => <span key={appliedFilter} className="text-right text-xs text-muted-foreground">{appliedFilter}</span>)}
+                </div>
+              )}
+            </div>
           </CardHeader>
           <CardContent className="flex flex-col gap-4 px-4 pb-4 pt-0">
             <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
-                <Field label="Search results" id="report-preview-filter" className="w-full lg:max-w-sm lg:flex-1">
-                  <Input
-                    id="report-preview-filter"
-                    value={filter}
-                    onChange={(event) => {
-                      const value = event.target.value;
-                      setFilter(value);
-                      setAppliedCriteria((current) =>
-                        current ? { ...current, filter: value } : current,
-                      );
-                    }}
-                    placeholder="Search names or document numbers"
-                  />
-                </Field>
                 <div
                   className="flex flex-wrap items-center gap-2"
                   role="group"
@@ -845,6 +943,9 @@ export function ReportsPage({
                     <TableRow key={index}>
                       {columns.map((column) => {
                         const value = row[column];
+                        const partyItemReferences = reportName === "Party Ledger" && column === "Description"
+                          ? parseReportItemReferences(row.__itemRefs)
+                          : [];
                         const reference =
                           typeof value === "string" && column === "Item"
                             ? (() => {
@@ -878,15 +979,15 @@ export function ReportsPage({
                                 })()
                               : typeof value === "string" && column === "Bank"
                                 ? (() => {
-                                    const record = banks.find(
-                                      (bank) => bank.code === value,
+                                    const record = accounts.find(
+                                      (account) => account.code === value,
                                     );
                                     return record
                                       ? {
                                           code: record.code,
-                                          description: record.name,
-                                          destination: "banks" as const,
-                                          enabled: canOpenBanks,
+                                          description: record.description,
+                                          destination: "accounts" as const,
+                                          enabled: canOpenAccounts,
                                         }
                                       : null;
                                   })()
@@ -896,7 +997,24 @@ export function ReportsPage({
                             className={`px-4 py-3 align-top ${isNumericColumn(column) ? "text-right tabular-nums" : ""}`}
                             key={column}
                           >
-                            {reference ? (
+                            {partyItemReferences.length ? (
+                              <div className="flex min-w-32 flex-col items-start gap-0.5">
+                                {partyItemReferences.map((itemReference, itemIndex) => (
+                                  <div key={`${itemReference.code}-${itemIndex}`} className="flex flex-col items-start gap-0.5">
+                                    {canOpenItems && itemReference.code ? (
+                                      <Button
+                                        variant="link"
+                                        className="h-auto p-0 text-left font-medium"
+                                        onClick={() => onOpenRecord("items", itemReference.code)}
+                                      >
+                                        {itemReference.label}{itemReference.unit ? ` · ${itemReference.unit}` : ""}
+                                      </Button>
+                                    ) : <span className="font-medium">{itemReference.label}{itemReference.unit ? ` · ${itemReference.unit}` : ""}</span>}
+                                    {itemReference.code && <span className="text-xs leading-relaxed text-muted-foreground">Code: {itemReference.code}</span>}
+                                  </div>
+                                ))}
+                              </div>
+                            ) : reference ? (
                               <div className="flex min-w-32 flex-col items-start gap-0.5">
                                 {reference.enabled ? (
                                   <Button
@@ -923,7 +1041,9 @@ export function ReportsPage({
                                 {formatValue(column, value)}
                               </span>
                             ) : (
-                              value
+                              typeof value === "string" && /date/i.test(column) && /^\d{4}-\d{2}-\d{2}/.test(value)
+                                ? formatDate(value)
+                                : value
                             )}
                           </TableCell>
                         );
@@ -943,6 +1063,21 @@ export function ReportsPage({
                 </TableBody>
               </Table>
             </div>
+            {reportFigures && (
+              <section className="border-t pt-4" aria-label="Final report figures">
+                <h3 className="mb-3 text-sm font-semibold">Final report figures</h3>
+                <dl className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  {reportFigures.map((figure) => (
+                    <div key={figure.label} className="min-w-0">
+                      <dt className="text-xs text-muted-foreground">{figure.label}</dt>
+                      <dd className="mt-1 font-semibold tabular-nums">
+                        {formatValue(figure.label === "Final Balance" ? "Balance" : figure.label, figure.value)}
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+              </section>
+            )}
           </CardContent>
         </Card>
         </div>
@@ -952,9 +1087,12 @@ export function ReportsPage({
         logo={logo}
         title={reportName}
         subtitle={printSubtitle}
-        columns={columns}
+        columns={printableColumns}
         rows={printRows}
-        numericColumns={columns.filter(isNumericColumn)}
+        numericColumns={printableColumns.filter(isNumericColumn)}
+        reportLayout
+        reportFilters={reportPrintFilters}
+        summaryFigures={printSummaryFigures}
       />
       <PrintPreviewDialog
         open={printPreviewOpen}
@@ -964,9 +1102,12 @@ export function ReportsPage({
         logo={logo}
         title={reportName}
         subtitle={printSubtitle}
-        columns={columns}
+        columns={printableColumns}
         rows={printRows}
-        numericColumns={columns.filter(isNumericColumn)}
+        numericColumns={printableColumns.filter(isNumericColumn)}
+        reportLayout
+        reportFilters={reportPrintFilters}
+        summaryFigures={printSummaryFigures}
       />
     </section>
   );
@@ -978,7 +1119,6 @@ function buildReport(
     challans: Challan[];
     items: Item[];
     accounts: Account[];
-    banks: Array<{ code: string; name: string }>;
     movements: StockMovement[];
     cheques: Cheque[];
     vouchers: Voucher[];
@@ -992,7 +1132,7 @@ function buildReport(
   brandFilter = "",
   categoryFilter = "",
 ): ReportRow[] {
-  const { challans, items, accounts, banks, movements, cheques, vouchers } =
+  const { challans, items, accounts, movements, cheques, vouchers } =
     data;
   const dated = (date: string) =>
     (!from || date >= from) && (!to || date <= to);
@@ -1109,13 +1249,21 @@ function buildReport(
     ...clearedChequeLines,
   ];
   const periodLines = financialLines.filter((line) => dated(line.date));
-  const accountType = (code: string) => {
+  const classifyFromAccountHierarchy = (code: string) => {
     let account = accounts.find((candidate) => candidate.code === code);
+    const path: string[] = [];
     while (account) {
-      if (account.accountType !== "UNCLASSIFIED") return account.accountType;
+      path.push(account.description.trim().toLowerCase());
       account = account.parentCode
         ? accounts.find((candidate) => candidate.code === account?.parentCode)
         : undefined;
+    }
+    for (const description of path.reverse()) {
+      if (/\bassets?\b/.test(description)) return "ASSET";
+      if (/\bliabilit(?:y|ies)\b/.test(description)) return "LIABILITY";
+      if (/\b(equity|capital)\b/.test(description)) return "EQUITY";
+      if (/\b(income|revenue|sales?)\b/.test(description)) return "INCOME";
+      if (/\b(expenses?|purchases?|costs?)\b/.test(description)) return "EXPENSE";
     }
     return "UNCLASSIFIED";
   };
@@ -1125,11 +1273,10 @@ function buildReport(
   ]);
   const partyCodes = new Set(
     accounts
-      .filter((account) =>
-        /^(parties|party)$/i.test(account.description.trim()),
-      )
+      .filter((account) => partyCodesForFilter(accounts, account))
       .map((account) => account.code),
   );
+  const cashBankCodes = cashAndBankAccountCodes(accounts);
   let addedPartyChild = true;
   while (addedPartyChild) {
     addedPartyChild = false;
@@ -1145,11 +1292,20 @@ function buildReport(
     }
   }
   for (const document of challans) {
-    if (!/cash|bank/i.test(accountDescription(document.party))) {
+    if (!cashBankCodes.has(document.party) && !/cash|bank/i.test(accountDescription(document.party))) {
       partyCodes.add(
         accounts.some((account) => account.code === document.party)
           ? document.party
           : `Party: ${document.party}`,
+      );
+    }
+  }
+  for (const cheque of cheques) {
+    if (!cashBankCodes.has(cheque.party) && !/cash|bank/i.test(accountDescription(cheque.party))) {
+      partyCodes.add(
+        accounts.some((account) => account.code === cheque.party)
+          ? cheque.party
+          : `Party: ${cheque.party}`,
       );
     }
   }
@@ -1231,9 +1387,12 @@ function buildReport(
         if (!balance || !has(`${accountDescription(code)} opening balance`)) continue;
         rows.push({
           Date: from,
-          Document: "",
-          Description: `${accountDescription(code)} · opening balance`,
-          "Reference / Date": "",
+          Party: accountDescription(code),
+          __partyCode: code,
+          "Document No.": "",
+          Description: "",
+          "Cheque number": "",
+          "Cheque date": "",
           Debit: 0,
           Credit: 0,
           Balance: balance,
@@ -1257,21 +1416,20 @@ function buildReport(
           Boolean(record.checkNumber && record.checkNumber === line.reference),
       );
       const party = accountDescription(line.accountCode);
-      const itemDetails = challan?.lines
-        .map((itemLine) => {
-          const item = items.find((record) => record.code === itemLine.itemCode);
-          const label = item
-            ? `${item.description} (${item.code})`
-            : itemLine.itemLabel || itemLine.itemCode;
-          return `${label} × ${itemLine.quantity}`;
-        })
-        .join(", ");
+      const itemReferences = (challan?.lines ?? []).reduce<ReportItemReference[]>((references, itemLine) => {
+        const item = items.find((record) => record.code === itemLine.itemCode);
+        const label = item?.description || itemLine.itemLabel || itemLine.itemCode;
+        if (label && !references.some((reference) => reference.label === label))
+          references.push({ code: itemLine.itemCode, label, unit: item?.unit ?? "" });
+        return references;
+      }, []);
+      const itemDetails = itemReferences.map((reference) => reference.label).join(", ");
       const kind = challan
         ? challan.type === "PURCHASE"
           ? "Purchase bill"
           : "Sales invoice"
         : line.type.replace("JOURNAL VOUCHER", "Journal voucher");
-      const particulars = [
+      const particulars = name === "Party Ledger" ? itemDetails || "" : [
         kind,
         party,
         challan?.description,
@@ -1281,20 +1439,20 @@ function buildReport(
       ]
         .filter(Boolean)
         .join(" · ");
-      const reference =
-        cheque
-          ? `${cheque.checkNumber} · ${cheque.date}`
-          : line.reference && line.reference !== line.voucher
-            ? line.reference
-            : "";
+      const reference = cheque
+        ? cheque.checkNumber
+        : line.reference && line.reference !== line.voucher
+          ? line.reference
+          : "";
       if (
         !has(
-          `${line.accountCode} ${party} ${line.voucher} ${particulars} ${reference} ${cheque?.number ?? ""} ${cheque?.checkNumber ?? ""}`,
+          `${line.accountCode} ${party} ${line.voucher} ${particulars} ${reference} ${cheque?.number ?? ""} ${cheque?.checkNumber ?? ""} ${cheque?.date ?? ""}`,
         )
       )
         continue;
       if (asOfOnly) {
         rows.push({
+          __partyCode: line.accountCode,
           "Bill #": challan?.number ?? "",
           Date: line.date,
           "Cheque ID": cheque?.number ?? "",
@@ -1307,10 +1465,14 @@ function buildReport(
         });
       } else {
         rows.push({
+          __partyCode: line.accountCode,
+          Party: party,
           Date: line.date,
-          Document: line.voucher,
+          "Document No.": line.voucher,
           Description: particulars,
-          "Reference / Date": reference,
+          ...(name === "Party Ledger" ? { __itemRefs: JSON.stringify(itemReferences) } : {}),
+          "Cheque number": reference,
+          "Cheque date": cheque?.date ?? "",
           Debit: line.debit,
           Credit: line.credit,
           Balance: balance,
@@ -1337,7 +1499,7 @@ function buildReport(
       return {
         code,
         description: accountDescription(code),
-        type: accountType(code),
+        type: classifyFromAccountHierarchy(code),
         opening,
         debit: movement.debit,
         credit: movement.credit,
@@ -1366,12 +1528,8 @@ function buildReport(
         (line) => line.itemCode === movement.itemCode,
       );
       const item = items.find((record) => record.code === movement.itemCode);
-      const brand = sourceLine
-        ? sourceLine.brand.trim()
-        : item?.brand?.trim() ?? "";
-      const category = sourceLine
-        ? sourceLine.category.trim()
-        : item?.category?.trim() ?? "";
+      const brand = sourceLine?.brand.trim() ?? "";
+      const category = sourceLine?.category.trim() ?? "";
       if (
         (brandFilter && brand !== brandFilter) ||
         (categoryFilter && category !== categoryFilter)
@@ -1394,7 +1552,7 @@ function buildReport(
       if (name === "Transit")
         rows.push({
           Date: movement.date,
-          Document: documentDescription,
+          "Document No.": movement.document,
           Item: `${itemDescription || movement.itemCode} (${movement.itemCode})`,
           Location: movement.location,
           Quantity: movement.quantity,
@@ -1407,7 +1565,7 @@ function buildReport(
           Location: movement.location,
           "Quantity In": Math.max(0, movement.quantity),
           "Quantity Out": Math.max(0, -movement.quantity),
-          Balance: current,
+          "Final Quantity": current,
         });
       else if (name === "Stock Report Date Wise")
         rows.push({
@@ -1416,17 +1574,19 @@ function buildReport(
           Location: movement.location,
           "Quantity In": Math.max(0, movement.quantity),
           "Quantity Out": Math.max(0, -movement.quantity),
-          Balance: current,
+          "Final Quantity": current,
         });
       else
         rows.push({
           Date: movement.date,
-          Document: documentDescription,
+          "Document No.": movement.document,
           Item: `${itemDescription || movement.itemCode} (${movement.itemCode})`,
           Location: movement.location,
           "Quantity In": Math.max(0, movement.quantity),
           "Quantity Out": Math.max(0, -movement.quantity),
-          Balance: current,
+          [["Stock Report", "Stock Ledger", "Item Ledger"].includes(name)
+            ? "Final Quantity"
+            : "Balance"]: current,
         });
       return rows;
     }, []);
@@ -1473,7 +1633,7 @@ function buildReport(
           ? row.lines.map(
               (line): ReportRow => ({
                 Date: row.date,
-                Document: row.number,
+                "Document No.": row.number,
                 Party: accountDescription(row.party),
                 Item: line.itemCode || line.itemLabel || "",
                 Quantity: line.quantity,
@@ -1483,7 +1643,7 @@ function buildReport(
           : [
               {
                 Date: row.date,
-                Document: row.number,
+                "Document No.": row.number,
                 Party: accountDescription(row.party),
                 Location: row.location,
                 Lines: row.lines.length,
@@ -1504,14 +1664,14 @@ function buildReport(
               ? row.status === "PENDING" && row.date > now
               : row.status === "PENDING" && row.date <= now) &&
           has(
-            `${row.number} ${row.checkNumber} ${row.party} ${row.bankCode} ${banks.find((bank) => bank.code === row.bankCode)?.name} ${row.status}`,
+            `${row.number} ${row.checkNumber} ${row.party} ${row.bankAccountCode} ${accounts.find((account) => account.code === row.bankAccountCode)?.description} ${row.status}`,
           ),
       )
       .map((row) => ({
         Number: row.number,
         Date: row.date,
         Party: row.party,
-        Bank: row.bankCode,
+        Bank: row.bankAccountCode,
         Amount: row.amount,
         Status: row.status,
         ...(name === "OS Cheques"
@@ -1560,10 +1720,11 @@ function buildReport(
     }));
   }
   if (name === "Cash Book" || name === "Bank Book") {
-    const marker = name === "Cash Book" ? "cash" : "bank";
+    const cashBankCodes = new Set(cashAndBankAccounts(accounts).map((account) => account.code));
     const selected = [...accountCodes].filter(
       (code) =>
-        accountDescription(code).toLowerCase().includes(marker) ||
+        (name === "Bank Book" && cashBankCodes.has(code)) ||
+        (name === "Cash Book" && accountDescription(code).toLowerCase().includes("cash")) ||
         (name === "Bank Book" &&
           cheques.some(
             (cheque) =>
@@ -1808,13 +1969,25 @@ function buildReport(
           Party: accountDescription(document.party),
           Item: line.itemCode || line.itemLabel || "",
           Date: document.date,
-          Document: document.number,
+          "Document No.": document.number,
           Quantity: line.quantity,
           Rate: line.rate,
           Amount: line.amount,
         })),
       );
-    return partyStatementRows(false);
+    const statementRows = partyStatementRows(false);
+    if (name === "Party Activity Report")
+      return statementRows.map((row) => ({
+        Date: row.Date,
+        Party: row.Party,
+        Activity: row.Description,
+        Reference: row.Reference,
+        "Reference date": row["Reference date"],
+        Debit: row.Debit,
+        Credit: row.Credit,
+        Balance: row.Balance,
+      }));
+    return statementRows;
   }
   if (name === "Aging Report") {
     return partyStatementRows(true);
