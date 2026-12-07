@@ -86,6 +86,18 @@ function Table({
     if (React.isValidElement(row) && row.key != null) return String(row.key)
     return rowText(row)
   }
+  // Some tables render each record as a keyed Fragment containing several
+  // related rows. Sort the record using the cells from its first row so the
+  // related rows stay together while the record order changes.
+  const cellsForRow = (row: React.ReactNode): React.ReactNode[] => {
+    if (!React.isValidElement<{ children?: React.ReactNode }>(row)) return []
+    if (row.type === TableRow) return React.Children.toArray(row.props.children)
+    for (const child of React.Children.toArray(row.props.children)) {
+      const cells = cellsForRow(child)
+      if (cells.length) return cells
+    }
+    return []
+  }
   const findHeaders = (): Array<{ key: string; index: number; sortable: boolean }> => {
     const headers: Array<{ key: string; index: number; sortable: boolean }> = []
     const visit = (node: React.ReactNode) => {
@@ -153,7 +165,13 @@ function Table({
     let result = 0
     if (an !== null && bn !== null) result = an - bn
     else {
-      const dateValue = (value: string) => /^\d{4}-\d{2}-\d{2}/.test(value) ? Date.parse(value) : Number.NaN
+      const dateValue = (value: string) => {
+        const iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(value)
+        if (iso) return Date.UTC(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]))
+        const display = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(value)
+        if (display) return Date.UTC(Number(display[3]), Number(display[2]) - 1, Number(display[1]))
+        return Number.NaN
+      }
       const ad = dateValue(av)
       const bd = dateValue(bv)
       result = Number.isFinite(ad) && Number.isFinite(bd)
@@ -174,8 +192,8 @@ function Table({
         const a = byKey.get(ak)
         const b = byKey.get(bk)
         if (!a || !b) return 0
-        const acells = React.Children.toArray(React.isValidElement<{ children?: React.ReactNode }>(a) ? a.props.children as React.ReactNode : [])
-        const bcells = React.Children.toArray(React.isValidElement<{ children?: React.ReactNode }>(b) ? b.props.children as React.ReactNode : [])
+        const acells = cellsForRow(a)
+        const bcells = cellsForRow(b)
         return compareCell(acells[header.index], bcells[header.index], sort.direction)
       })
     })
@@ -197,8 +215,8 @@ function Table({
         const a = byKey.get(ak)
         const b = byKey.get(bk)
         if (!a || !b) return 0
-        const acells = React.Children.toArray(React.isValidElement<{ children?: React.ReactNode }>(a) ? a.props.children as React.ReactNode : [])
-        const bcells = React.Children.toArray(React.isValidElement<{ children?: React.ReactNode }>(b) ? b.props.children as React.ReactNode : [])
+        const acells = cellsForRow(a)
+        const bcells = cellsForRow(b)
         return compareCell(acells[header.index], bcells[header.index], next.direction)
       })
     })

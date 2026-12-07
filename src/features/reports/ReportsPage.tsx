@@ -1,3 +1,4 @@
+import { officeBridge } from "@/api/officeBridge";
 import { useMemo, useState } from "react";
 import { Download, FileSpreadsheet, FileText, Printer, SlidersHorizontal } from "lucide-react";
 import { toast } from "sonner";
@@ -29,6 +30,7 @@ import type {
   StockMovement,
   Voucher,
 } from "@/types";
+import { cashAndBankAccountCodes, cashAndBankAccounts } from "@/lib/account-hierarchy";
 import {
   PrintDocument,
   PrintPreviewDialog,
@@ -36,7 +38,7 @@ import {
 } from "@/features/printing/PrintDocument";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Field, FormSelect } from "@/components/forms/Fields";
-import { formatMoney as money } from "@/lib/formatters";
+import { formatDate, formatMoney as money, formatQuantity } from "@/lib/formatters";
 import { createXlsx } from "@/lib/xlsx";
 import {
   Dialog,
@@ -79,7 +81,7 @@ type ReportCriteria = {
   purchaseNumber: string;
 };
 
-type ReportDestination = "items" | "accounts" | "banks";
+type ReportDestination = "items" | "accounts";
 
 const AS_OF_REPORTS = [
   "Aging Report",
@@ -104,7 +106,7 @@ function partyCodesForFilter(accounts: Account[], account: Account) {
     if (/^(party|parties)$/i.test(parent.description.trim())) return true;
     parentCode = parent.parentCode;
   }
-  return account.partyType !== "";
+  return false;
 }
 const REPORT_COLUMNS: Record<string, string[]> = {
   "Stock Report": ["Date", "Document No.", "Item", "Location", "Quantity In", "Quantity Out", "Final Quantity"],
@@ -286,7 +288,6 @@ export function ReportsPage({
   challans,
   items,
   accounts,
-  banks,
   movements,
   cheques,
   vouchers,
@@ -295,14 +296,12 @@ export function ReportsPage({
   onOpenRecord,
   canOpenItems,
   canOpenAccounts,
-  canOpenBanks,
   onExit,
 }: {
   reportName: string;
   challans: Challan[];
   items: Item[];
   accounts: Account[];
-  banks: Array<{ code: string; name: string }>;
   movements: StockMovement[];
   cheques: Cheque[];
   vouchers: Voucher[];
@@ -311,7 +310,6 @@ export function ReportsPage({
   onOpenRecord: (page: ReportDestination, code: string) => void;
   canOpenItems: boolean;
   canOpenAccounts: boolean;
-  canOpenBanks: boolean;
   onExit: () => void;
 }) {
   const [filterDialogOpen, setFilterDialogOpen] = useState(true);
@@ -341,7 +339,7 @@ export function ReportsPage({
         ? []
         : buildReport(
             reportName,
-            { challans, items, accounts, banks, movements, cheques, vouchers },
+            { challans, items, accounts, movements, cheques, vouchers },
             fromDate,
             toDate,
             appliedCriteria.filter,
@@ -356,7 +354,6 @@ export function ReportsPage({
       challans,
       items,
       accounts,
-      banks,
       movements,
       cheques,
       vouchers,
@@ -391,10 +388,12 @@ export function ReportsPage({
       if (Math.abs(value) < 1e-8) return "—";
       return `${money(Math.abs(value))} ${value < 0 ? "Cr." : "Dr."}`;
     }
-    if (/quantity|\blines\b|days outstanding/i.test(column) || stockBalance)
+    if (/quantity|\blines\b|days outstanding/i.test(column) || stockBalance) {
+      if (/quantity|balance/i.test(column)) return formatQuantity(value);
       return new Intl.NumberFormat(undefined, {
-        maximumFractionDigits: /quantity|balance/i.test(column) ? 4 : 0,
+        maximumFractionDigits: 0,
       }).format(value);
+    }
     return money(value);
   };
   const selectedParty = accounts.find(
@@ -606,7 +605,7 @@ export function ReportsPage({
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
   const exportPdf = async () => {
-    if (typeof window.office?.reports?.exportPdf !== "function") {
+    if (typeof officeBridge?.reports?.exportPdf !== "function") {
       toast.info("PDF export is unavailable in this app session. Use Print preview, then choose Save as PDF.");
       setPrintPreviewOpen(true);
       return;
@@ -615,7 +614,8 @@ export function ReportsPage({
     document.body.classList.add("printing-document");
     try {
       await new Promise((resolve) => window.setTimeout(resolve, 120));
-      const result = await window.office.reports.exportPdf(reportName.toLowerCase().replaceAll(/[^a-z0-9]+/g, "-"), false);
+      const content = [reportName, exportSubtitle, columns.join(" | "), ...rows.map((row) => columns.map((column) => String(row[column] ?? "")).join(" | "))].join("\n");
+      const result = await officeBridge.reports.exportPdf(reportName.toLowerCase().replaceAll(/[^a-z0-9]+/g, "-"), false, content);
       if (!result.canceled && result.path) toast.success(`PDF saved · ${result.path}`);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not export report as PDF");
@@ -659,7 +659,7 @@ export function ReportsPage({
         }}
       >
         <DialogContent
-          className="w-[min(94vw,36rem)] max-w-none sm:max-w-none"
+          className="w-[min(94vw,36rem)] max-w-none overflow-hidden p-0 sm:max-w-none"
           showCloseButton
         >
           <DialogHeader>
@@ -668,11 +668,12 @@ export function ReportsPage({
               Choose criteria for this report. Your results appear after you apply them.
             </DialogDescription>
           </DialogHeader>
-          <FormSectionHeading
-            title={reportName === "Stock Report" ? "Stock criteria" : "Report criteria"}
-            className="w-full"
-          />
-          <FieldGroup className="grid max-h-[60vh] grid-cols-1 gap-4 overflow-y-auto px-2 py-2 sm:grid-cols-2">
+          <div className="grid gap-4 p-5">
+            <FormSectionHeading
+              title={reportName === "Stock Report" ? "Stock criteria" : "Report criteria"}
+              className="w-full"
+            />
+            <FieldGroup className="grid max-h-[60vh] grid-cols-1 gap-4 overflow-y-auto sm:grid-cols-2">
             {["Party Activity Report", "Party Ledger", "Aging Report"].includes(reportName) ? (
               <Field label="Party" id="dialog-report-party" className="sm:col-span-2">
                 <FormSelect
@@ -684,7 +685,8 @@ export function ReportsPage({
                     ...accounts
                       .filter((account) =>
                         partyCodesForFilter(accounts, account) ||
-                        challans.some((challan) => challan.party === account.code),
+                        challans.some((challan) => challan.party === account.code) ||
+                        cheques.some((cheque) => cheque.party === account.code),
                       )
                       .map((account) => ({
                         value: account.code,
@@ -803,7 +805,7 @@ export function ReportsPage({
             ) : null}
             {!isAsOfReport ? (
               <Field label="Date from:" id="dialog-report-from" className="sm:col-span-2">
-                <DatePicker id="dialog-report-from" value={from} onChange={setFrom} placeholder="Start date" />
+                <DatePicker id="dialog-report-from" value={from} onChange={setFrom} />
               </Field>
             ) : null}
             <Field label={isAsOfReport ? "As of date" : "Date to:"} id="dialog-report-to" className="sm:col-span-2">
@@ -811,7 +813,6 @@ export function ReportsPage({
                 id="dialog-report-to"
                 value={to}
                 onChange={setTo}
-                placeholder={isAsOfReport ? "Defaults to today" : "End date"}
               />
             </Field>
             {invalidDateRange ? (
@@ -819,8 +820,9 @@ export function ReportsPage({
                 Start date must be on or before the end date.
               </p>
             ) : null}
-          </FieldGroup>
-          <DialogFooter>
+            </FieldGroup>
+          </div>
+          <DialogFooter className="mx-0 mb-0 rounded-none border-t px-5 py-4">
             <Button
               variant="outline"
               onClick={() => {
@@ -977,15 +979,15 @@ export function ReportsPage({
                                 })()
                               : typeof value === "string" && column === "Bank"
                                 ? (() => {
-                                    const record = banks.find(
-                                      (bank) => bank.code === value,
+                                    const record = accounts.find(
+                                      (account) => account.code === value,
                                     );
                                     return record
                                       ? {
                                           code: record.code,
-                                          description: record.name,
-                                          destination: "banks" as const,
-                                          enabled: canOpenBanks,
+                                          description: record.description,
+                                          destination: "accounts" as const,
+                                          enabled: canOpenAccounts,
                                         }
                                       : null;
                                   })()
@@ -1039,7 +1041,9 @@ export function ReportsPage({
                                 {formatValue(column, value)}
                               </span>
                             ) : (
-                              value
+                              typeof value === "string" && /date/i.test(column) && /^\d{4}-\d{2}-\d{2}/.test(value)
+                                ? formatDate(value)
+                                : value
                             )}
                           </TableCell>
                         );
@@ -1115,7 +1119,6 @@ function buildReport(
     challans: Challan[];
     items: Item[];
     accounts: Account[];
-    banks: Array<{ code: string; name: string }>;
     movements: StockMovement[];
     cheques: Cheque[];
     vouchers: Voucher[];
@@ -1129,7 +1132,7 @@ function buildReport(
   brandFilter = "",
   categoryFilter = "",
 ): ReportRow[] {
-  const { challans, items, accounts, banks, movements, cheques, vouchers } =
+  const { challans, items, accounts, movements, cheques, vouchers } =
     data;
   const dated = (date: string) =>
     (!from || date >= from) && (!to || date <= to);
@@ -1246,13 +1249,21 @@ function buildReport(
     ...clearedChequeLines,
   ];
   const periodLines = financialLines.filter((line) => dated(line.date));
-  const accountType = (code: string) => {
+  const classifyFromAccountHierarchy = (code: string) => {
     let account = accounts.find((candidate) => candidate.code === code);
+    const path: string[] = [];
     while (account) {
-      if (account.accountType !== "UNCLASSIFIED") return account.accountType;
+      path.push(account.description.trim().toLowerCase());
       account = account.parentCode
         ? accounts.find((candidate) => candidate.code === account?.parentCode)
         : undefined;
+    }
+    for (const description of path.reverse()) {
+      if (/\bassets?\b/.test(description)) return "ASSET";
+      if (/\bliabilit(?:y|ies)\b/.test(description)) return "LIABILITY";
+      if (/\b(equity|capital)\b/.test(description)) return "EQUITY";
+      if (/\b(income|revenue|sales?)\b/.test(description)) return "INCOME";
+      if (/\b(expenses?|purchases?|costs?)\b/.test(description)) return "EXPENSE";
     }
     return "UNCLASSIFIED";
   };
@@ -1265,6 +1276,7 @@ function buildReport(
       .filter((account) => partyCodesForFilter(accounts, account))
       .map((account) => account.code),
   );
+  const cashBankCodes = cashAndBankAccountCodes(accounts);
   let addedPartyChild = true;
   while (addedPartyChild) {
     addedPartyChild = false;
@@ -1280,11 +1292,20 @@ function buildReport(
     }
   }
   for (const document of challans) {
-    if (!/cash|bank/i.test(accountDescription(document.party))) {
+    if (!cashBankCodes.has(document.party) && !/cash|bank/i.test(accountDescription(document.party))) {
       partyCodes.add(
         accounts.some((account) => account.code === document.party)
           ? document.party
           : `Party: ${document.party}`,
+      );
+    }
+  }
+  for (const cheque of cheques) {
+    if (!cashBankCodes.has(cheque.party) && !/cash|bank/i.test(accountDescription(cheque.party))) {
+      partyCodes.add(
+        accounts.some((account) => account.code === cheque.party)
+          ? cheque.party
+          : `Party: ${cheque.party}`,
       );
     }
   }
@@ -1478,7 +1499,7 @@ function buildReport(
       return {
         code,
         description: accountDescription(code),
-        type: accountType(code),
+        type: classifyFromAccountHierarchy(code),
         opening,
         debit: movement.debit,
         credit: movement.credit,
@@ -1643,14 +1664,14 @@ function buildReport(
               ? row.status === "PENDING" && row.date > now
               : row.status === "PENDING" && row.date <= now) &&
           has(
-            `${row.number} ${row.checkNumber} ${row.party} ${row.bankCode} ${banks.find((bank) => bank.code === row.bankCode)?.name} ${row.status}`,
+            `${row.number} ${row.checkNumber} ${row.party} ${row.bankAccountCode} ${accounts.find((account) => account.code === row.bankAccountCode)?.description} ${row.status}`,
           ),
       )
       .map((row) => ({
         Number: row.number,
         Date: row.date,
         Party: row.party,
-        Bank: row.bankCode,
+        Bank: row.bankAccountCode,
         Amount: row.amount,
         Status: row.status,
         ...(name === "OS Cheques"
@@ -1699,10 +1720,11 @@ function buildReport(
     }));
   }
   if (name === "Cash Book" || name === "Bank Book") {
-    const marker = name === "Cash Book" ? "cash" : "bank";
+    const cashBankCodes = new Set(cashAndBankAccounts(accounts).map((account) => account.code));
     const selected = [...accountCodes].filter(
       (code) =>
-        accountDescription(code).toLowerCase().includes(marker) ||
+        (name === "Bank Book" && cashBankCodes.has(code)) ||
+        (name === "Cash Book" && accountDescription(code).toLowerCase().includes("cash")) ||
         (name === "Bank Book" &&
           cheques.some(
             (cheque) =>

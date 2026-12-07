@@ -1,4 +1,5 @@
 import * as React from "react";
+import { defaultFilter } from "cmdk";
 import {
   Field as UiField,
   FieldDescription,
@@ -13,7 +14,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Button } from "@/components/ui/button";
-import { ChevronDown, Plus, Trash2, X } from "lucide-react";
+import { ChevronDown, Pencil, Plus, Trash2, X } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
 import {
@@ -39,6 +40,64 @@ import {
 } from "@/components/ui/command";
 import type { Item } from "@/types";
 import { focusNextFormControlAfterSelection } from "@/lib/form-navigation";
+import { formatPakistaniNumberInput } from "@/lib/formatters";
+
+type PakistaniNumberInputProps = Omit<
+  React.ComponentProps<typeof Input>,
+  "type" | "value" | "onChange"
+> & {
+  value: string;
+  onChange: (value: string) => void;
+};
+
+export function PakistaniNumberInput({
+  value,
+  onChange,
+  onFocus,
+  onBlur,
+  ...props
+}: PakistaniNumberInputProps) {
+  const sanitize = (draft: string) => {
+    const filtered = draft.replace(/,/g, "").replace(/[^\d.-]/g, "");
+    const negative = filtered.startsWith("-");
+    const unsigned = filtered.replace(/-/g, "");
+    const decimalIndex = unsigned.indexOf(".");
+    const normalized = decimalIndex < 0
+      ? unsigned
+      : `${unsigned.slice(0, decimalIndex)}.${unsigned.slice(decimalIndex + 1).replace(/\./g, "")}`;
+    return `${negative ? "-" : ""}${normalized}`;
+  };
+  return (
+    <Input
+      {...props}
+      type="text"
+      inputMode="decimal"
+      value={formatPakistaniNumberInput(value)}
+      onFocus={onFocus}
+      onChange={(event) => {
+        const input = event.currentTarget;
+        const selectionStart = input.selectionStart ?? input.value.length;
+        const nextValue = sanitize(input.value);
+        const rawCaret = sanitize(input.value.slice(0, selectionStart)).length;
+        onChange(nextValue);
+        window.requestAnimationFrame(() => {
+          if (document.activeElement !== input) return;
+          const formatted = formatPakistaniNumberInput(nextValue);
+          let formattedCaret = 0;
+          let rawCharacters = 0;
+          while (formattedCaret < formatted.length && rawCharacters < rawCaret) {
+            if (formatted[formattedCaret] !== ",") rawCharacters += 1;
+            formattedCaret += 1;
+          }
+          input.setSelectionRange(formattedCaret, formattedCaret);
+        });
+      }}
+      onBlur={(event) => {
+        onBlur?.(event);
+      }}
+    />
+  );
+}
 
 export function SearchableItemSelect({
   id,
@@ -50,6 +109,7 @@ export function SearchableItemSelect({
   disabled = false,
   clearable = false,
   nextFocusId,
+  showStock = false,
 }: {
   id?: string;
   value: string;
@@ -60,6 +120,7 @@ export function SearchableItemSelect({
   disabled?: boolean;
   clearable?: boolean;
   nextFocusId?: string;
+  showStock?: boolean;
 }) {
   const [open, setOpen] = React.useState(false);
   const selected = items.find((item) => item.code === value);
@@ -89,7 +150,7 @@ export function SearchableItemSelect({
               }
             >
               {selected
-                ? `${selected.code} — ${selected.description}`
+                ? selected.description
                 : hasItems
                   ? placeholder
                   : "No catalog items available"}
@@ -122,18 +183,23 @@ export function SearchableItemSelect({
                   {items.map((item) => (
                     <CommandItem
                       key={item.code}
-                      value={`${item.code} ${item.description}`}
+                      value={`${item.code} ${item.description} ${showStock ? item.stockQuantity : ""}`}
                       data-active={value === item.code ? "true" : "false"}
-                      className="data-[active=true]:bg-accent data-[active=true]:text-accent-foreground"
+                      className="w-full justify-between data-[active=true]:bg-accent data-[active=true]:text-accent-foreground [&>svg:last-child]:hidden"
                       onSelect={() => {
                         onChange(item.code);
                         setOpen(false);
                         focusNextFormControlAfterSelection(id, nextFocusId);
                       }}
                     >
-                      <span className="truncate">
-                        {item.code} — {item.description}
+                      <span className="min-w-0 flex-1 truncate">
+                        {item.description}
                       </span>
+                      {showStock && (
+                        <span className="shrink-0 whitespace-nowrap text-right text-xs text-muted-foreground">
+                          Stock: {item.stockQuantity}
+                        </span>
+                      )}
                     </CommandItem>
                   ))}
                 </CommandGroup>
@@ -187,6 +253,7 @@ export function FormSelect({
   showEmptyHint = true,
   disableWhenEmpty = true,
   searchable = false,
+  saveOnLast = false,
 }: {
   id?: string;
   value: string;
@@ -202,6 +269,7 @@ export function FormSelect({
   showEmptyHint?: boolean;
   disableWhenEmpty?: boolean;
   searchable?: boolean;
+  saveOnLast?: boolean;
 }) {
   const [open, setOpen] = React.useState(false);
   const selectableOptions = options.filter((option) => option.value !== "");
@@ -279,7 +347,7 @@ export function FormSelect({
                   onSelect={() => {
                     onChange(option.value);
                     setOpen(false);
-                    focusNextFormControlAfterSelection(id);
+                    focusNextFormControlAfterSelection(id, undefined, saveOnLast);
                   }}
                 >
                   <span className="truncate">{option.label}</span>
@@ -296,7 +364,11 @@ export function FormSelect({
       value={value || null}
       onValueChange={(next) => {
         onChange(next === clearValue ? "" : (next ?? ""));
-        focusNextFormControlAfterSelection(id);
+        focusNextFormControlAfterSelection(
+          id,
+          undefined,
+          saveOnLast && next !== clearValue,
+        );
       }}
       disabled={isDisabled}
     >
@@ -377,12 +449,14 @@ function containsRequiredControl(node: React.ReactNode): boolean {
 
 export function Field({
   label,
+  labelSuffix,
   id,
   children,
   required = false,
   className,
 }: {
-  label?: string;
+  label?: React.ReactNode;
+  labelSuffix?: React.ReactNode;
   id: string;
   children: React.ReactNode;
   required?: boolean;
@@ -392,13 +466,17 @@ export function Field({
   return (
     <UiField className={className}>
       {label !== undefined && (
-        <FieldLabel htmlFor={id} className={isRequired ? "gap-0" : undefined}>
+        <FieldLabel
+          htmlFor={id}
+          className={isRequired ? "gap-0" : undefined}
+        >
           {label}
           {isRequired && (
             <span aria-hidden="true" className="ml-px text-destructive">
               *
             </span>
           )}
+          {labelSuffix}
         </FieldLabel>
       )}
       {children}
@@ -413,7 +491,10 @@ export function PersistentSelectField({
   onChange,
   options,
   onAdd,
+  addDescription,
+  showField = true,
   onDeleteOption,
+  onRenameOption,
   required = true,
   emptyHint,
   triggerClassName,
@@ -421,10 +502,14 @@ export function PersistentSelectField({
   showEmptyHint = true,
   disableWhenEmpty = true,
   searchable = false,
+  showNoValueOption = false,
+  openOnFocus = false,
   multiple = false,
   values,
   onChangeValues,
   nextFocusId,
+  saveOnLast = false,
+  optionLabel,
 }: {
   label?: string;
   id: string;
@@ -432,7 +517,10 @@ export function PersistentSelectField({
   onChange: (value: string) => void;
   options: string[];
   onAdd?: (value: string) => Promise<void>;
-  onDeleteOption?: (value: string) => Promise<void>;
+  addDescription?: string;
+  showField?: boolean;
+  onDeleteOption?: (value: string) => Promise<void | boolean>;
+  onRenameOption?: (oldValue: string, newValue: string) => Promise<void | boolean>;
   required?: boolean;
   emptyHint?: string;
   triggerClassName?: string;
@@ -440,15 +528,38 @@ export function PersistentSelectField({
   showEmptyHint?: boolean;
   disableWhenEmpty?: boolean;
   searchable?: boolean;
+  showNoValueOption?: boolean;
+  openOnFocus?: boolean;
   multiple?: boolean;
   values?: string[];
   onChangeValues?: (values: string[]) => void;
   nextFocusId?: string;
+  saveOnLast?: boolean;
+  optionLabel?: (option: string) => string;
 }) {
   const [saving, setSaving] = React.useState(false);
   const [open, setOpen] = React.useState(false);
   const [pickerOpen, setPickerOpen] = React.useState(false);
   const [draft, setDraft] = React.useState("");
+  const [editingOption, setEditingOption] = React.useState("");
+  const [editDraft, setEditDraft] = React.useState("");
+  const [editOpen, setEditOpen] = React.useState(false);
+  const [searchQuery, setSearchQuery] = React.useState("");
+  const skipFocusOpen = React.useRef(false);
+  const closePicker = () => {
+    skipFocusOpen.current = true;
+    window.setTimeout(() => {
+      skipFocusOpen.current = false;
+    }, 150);
+    setPickerOpen(false);
+  };
+  const handlePickerTriggerFocus = () => {
+    if (skipFocusOpen.current) {
+      skipFocusOpen.current = false;
+      return;
+    }
+    if (openOnFocus) setPickerOpen(true);
+  };
   const selectedValues = multiple ? (values ?? []) : value ? [value] : [];
   const commitOption = (option: string, toggleSelected = false) => {
     if (multiple) {
@@ -464,20 +575,21 @@ export function PersistentSelectField({
   const selectedIsSaved = options.some(
     (option) => option.toLocaleLowerCase() === value.trim().toLocaleLowerCase(),
   );
-  async function addOption(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const next = draft.trim();
+  async function saveOption(input: string, fromSearch = false) {
+    const next = input.trim();
     if (!next || saving || !onAdd) return;
-    if (
-      options.some(
-        (option) => option.toLocaleLowerCase() === next.toLocaleLowerCase(),
-      )
-    ) {
-      const existing = options.find(
-        (option) => option.toLocaleLowerCase() === next.toLocaleLowerCase(),
-      )!;
+    const existing = options.find(
+      (option) => option.trim().toLocaleLowerCase() === next.toLocaleLowerCase(),
+    );
+    if (existing) {
       commitOption(existing);
-      setOpen(false);
+      if (fromSearch) {
+        closePicker();
+        setSearchQuery("");
+        focusNextFormControlAfterSelection(id, nextFocusId, saveOnLast);
+      } else {
+        setOpen(false);
+      }
       return;
     }
     setSaving(true);
@@ -485,20 +597,87 @@ export function PersistentSelectField({
       await onAdd(next);
       commitOption(next);
       setDraft("");
-      setOpen(false);
+      if (fromSearch) {
+        closePicker();
+        setSearchQuery("");
+        focusNextFormControlAfterSelection(id, nextFocusId, saveOnLast);
+      } else {
+        setOpen(false);
+      }
     } catch (error) {
       toast.error(
         error instanceof Error
           ? error.message
-          : `Could not save ${label?.toLowerCase() || "option"}`,
+          : typeof error === "string" && error.trim()
+            ? error
+            : `Could not save ${label?.toLowerCase() || "option"}`,
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
+  function addOption(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    void saveOption(draft);
+  }
+  async function renameOption(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const next = editDraft.trim();
+    if (!next || saving || !onRenameOption) return;
+    setSaving(true);
+    try {
+      const renamed = await onRenameOption(editingOption, next);
+      if (renamed === false) {
+        setEditOpen(false);
+        return;
+      }
+      if (multiple) {
+        const renamedValues = selectedValues.map((selected) =>
+          selected.toLocaleLowerCase() === editingOption.toLocaleLowerCase()
+            ? next
+            : selected,
+        );
+        onChangeValues?.([...new Set(renamedValues)]);
+      } else if (
+        value.toLocaleLowerCase() === editingOption.toLocaleLowerCase()
+      ) {
+        onChange(next);
+      }
+      setEditOpen(false);
+      toast.success(`${label || "Option"} updated`);
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : `Could not update ${label?.toLowerCase() || "option"}`,
       );
     } finally {
       setSaving(false);
     }
   }
   const shouldSearch = searchable || options.length >= 8;
+  const normalizedSearch = searchQuery.trim().toLocaleLowerCase();
+  const canAddSearchValue = Boolean(
+    onAdd &&
+      normalizedSearch &&
+      !options.some(
+        (option) => defaultFilter(option, searchQuery.trim()) > 0,
+      ),
+  );
   const selectControl = shouldSearch ? (
-    <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
+    <Popover
+      open={pickerOpen}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) {
+          skipFocusOpen.current = true;
+          window.setTimeout(() => {
+            skipFocusOpen.current = false;
+          }, 150);
+        }
+        setPickerOpen(nextOpen);
+        if (!nextOpen) setSearchQuery("");
+      }}
+    >
       <PopoverTrigger
         render={
           multiple ? (
@@ -508,6 +687,14 @@ export function PersistentSelectField({
               aria-expanded={pickerOpen}
               aria-haspopup="listbox"
               tabIndex={0}
+              onFocus={handlePickerTriggerFocus}
+              onKeyDown={(event) => {
+                if (multiple && event.key === "Enter" && !pickerOpen) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setPickerOpen(true);
+                }
+              }}
               className={`flex min-h-9 h-auto w-full min-w-0 items-center justify-between gap-2 rounded-lg border border-input bg-transparent px-2.5 py-1 text-sm transition-colors outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30 ${triggerClassName ?? ""}`}
             />
           ) : (
@@ -517,6 +704,7 @@ export function PersistentSelectField({
               variant="outline"
               role="combobox"
               aria-expanded={pickerOpen}
+              onFocus={handlePickerTriggerFocus}
               className={`min-h-9 h-auto w-full min-w-0 justify-between px-3 py-1.5 font-normal ${triggerClassName ?? ""}`}
             />
           )
@@ -534,12 +722,12 @@ export function PersistentSelectField({
           {multiple
             ? selectedValues.length
               ? selectedValues.map((selected) => (
-                  <span key={selected} className="inline-flex max-w-full items-center gap-1 truncate rounded-md border bg-muted/60 py-0.5 pl-1.5 pr-1 text-xs leading-4">
+                  <span key={selected} className="inline-flex max-w-full items-center gap-1 truncate rounded-md border bg-secondary py-0.5 pl-1.5 pr-1 text-xs leading-4 text-secondary-foreground">
                     {selected}
                     <button
                       type="button"
                       aria-label={`Remove ${selected} from ${label?.toLowerCase() || "selection"}`}
-                      className="inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      className="inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-secondary-foreground hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       onClick={(event) => {
                         event.preventDefault();
                         event.stopPropagation();
@@ -553,7 +741,7 @@ export function PersistentSelectField({
                   </span>
                 ))
               : `Select ${label?.toLowerCase() || "options"}`
-            : value || `Select ${label?.toLowerCase() || "option"}`}
+            : (value ? optionLabel?.(value) ?? value : `Select ${label?.toLowerCase() || "option"}`)}
         </span>
         <ChevronDown data-icon="inline-end" />
       </PopoverTrigger>
@@ -564,18 +752,61 @@ export function PersistentSelectField({
         <Command>
           <CommandInput
             placeholder={`Search ${label?.toLowerCase() || "options"}…`}
+            value={searchQuery}
+            onValueChange={setSearchQuery}
+            onKeyDown={(event) => {
+              if (
+                event.key === "Enter" &&
+                canAddSearchValue &&
+                !event.nativeEvent.isComposing
+              ) {
+                event.preventDefault();
+                event.stopPropagation();
+                void saveOption(searchQuery, true);
+                return;
+              }
+              if (
+                !multiple ||
+                event.key !== "Enter" ||
+                event.nativeEvent.isComposing
+              )
+                return;
+              const activeId = event.currentTarget.getAttribute(
+                "aria-activedescendant",
+              );
+              const activeOption = activeId
+                ? document.getElementById(activeId)
+                : null;
+              if (activeOption?.dataset.valueSelected !== "true") return;
+              event.preventDefault();
+              event.stopPropagation();
+              closePicker();
+              focusNextFormControlAfterSelection(id, nextFocusId);
+            }}
           />
           <CommandList>
             <CommandEmpty>
               {emptyHint ?? `No ${label?.toLowerCase() || "options"} found.`}
             </CommandEmpty>
             <CommandGroup>
-              {!multiple && value && (
+              {showNoValueOption && !searchQuery.trim() && (
+                <CommandItem
+                  value="__no_value_entry__"
+                  onSelect={() => {
+                    onChange("");
+                    closePicker();
+                    focusNextFormControlAfterSelection(id, nextFocusId, saveOnLast);
+                  }}
+                >
+                  No value
+                </CommandItem>
+              )}
+              {!showNoValueOption && !multiple && value && (
                 <CommandItem
                   value="clear selection"
                   onSelect={() => {
                     onChange("");
-                    setPickerOpen(false);
+                    closePicker();
                     focusNextFormControlAfterSelection(id, nextFocusId);
                   }}
                 >
@@ -594,37 +825,94 @@ export function PersistentSelectField({
                   value={option}
                   data-checked={!multiple && isSelected}
                   data-value-selected={multiple && isSelected ? "true" : undefined}
-                  className={`${selectedRounding} ${onDeleteOption ? "[&>svg:last-child]:hidden" : ""} data-[value-selected=true]:bg-input/30 data-[value-selected=true]:text-foreground data-selected:bg-input/50`}
+                  className={`${selectedRounding} ${onDeleteOption || onRenameOption ? "[&>svg:last-child]:hidden" : ""} data-[value-selected=true]:bg-input/30 data-[value-selected=true]:text-foreground data-selected:bg-input/50`}
                   onSelect={() => {
                     commitOption(option, true);
                     if (!multiple) {
-                      setPickerOpen(false);
-                      focusNextFormControlAfterSelection(id, nextFocusId);
+                      closePicker();
+                      focusNextFormControlAfterSelection(id, nextFocusId, saveOnLast);
                     }
                   }}
                 >
-                  <span className="min-w-0 flex-1 truncate">{option}</span>
-                  {onDeleteOption && (
+                  <span className="min-w-0 flex-1 truncate">{optionLabel?.(option) ?? option}</span>
+                  {(onDeleteOption || onRenameOption) && (
+                    <span className="ml-auto inline-flex shrink-0 items-center gap-1">
+                  {onRenameOption && (
                     <button
                       type="button"
-                      aria-label={`Delete ${option}`}
-                      title={`Delete ${option} from saved brand names`}
-                      className="ml-auto inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      aria-label={`Rename ${option}`}
+                      title={`Rename ${option}`}
+                      className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       onPointerDown={(event) => event.stopPropagation()}
                       onClick={(event) => {
                         event.preventDefault();
                         event.stopPropagation();
-                        void onDeleteOption(option).catch((error) => toast.error(error instanceof Error ? error.message : "Could not delete brand"));
+                        setEditingOption(option);
+                        setEditDraft(option);
+                        closePicker();
+                        setEditOpen(true);
+                      }}
+                    >
+                      <Pencil className="size-3.5" />
+                    </button>
+                  )}
+                  {onDeleteOption && (
+                    <button
+                      type="button"
+                      aria-label={`Delete ${option}`}
+                      title={`Delete ${option} from saved ${label?.toLowerCase() || "options"}`}
+                      className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onClick={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        void onDeleteOption(option)
+                          .then((deleted) => {
+                            if (deleted === false) return;
+                            if (multiple) {
+                              onChangeValues?.(
+                                selectedValues.filter((value) => value !== option),
+                              );
+                            } else if (
+                              value.toLocaleLowerCase() ===
+                              option.toLocaleLowerCase()
+                            ) {
+                              onChange("");
+                            }
+                          })
+                          .catch((error) =>
+                            toast.error(
+                              error instanceof Error
+                                ? error.message
+                                : `Could not delete ${label?.toLowerCase() || "option"}`,
+                            ),
+                          );
                       }}
                     >
                       <Trash2 className="size-3.5" />
                     </button>
+                  )}
+                    </span>
                   )}
                 </CommandItem>
               })}
             </CommandGroup>
           </CommandList>
         </Command>
+        {canAddSearchValue && (
+          <button
+            type="button"
+            disabled={saving}
+            className="mx-1 mb-1 flex min-h-9 items-center gap-2 rounded-lg border-t border-border px-3 pt-2 text-left font-medium text-primary hover:bg-accent hover:text-accent-foreground disabled:cursor-not-allowed disabled:opacity-50"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => void saveOption(searchQuery, true)}
+          >
+            <Plus className="size-4 shrink-0" />
+            <span className="min-w-0 truncate">
+              Add “{searchQuery.trim()}” to list
+            </span>
+          </button>
+        )}
       </PopoverContent>
     </Popover>
   ) : (
@@ -639,13 +927,14 @@ export function PersistentSelectField({
       emptyLabel={emptyLabel}
       showEmptyHint={showEmptyHint}
       disableWhenEmpty={disableWhenEmpty}
+      saveOnLast={saveOnLast}
       emptyHint={
         emptyHint ?? `Add a ${label?.toLowerCase() || "option"} to begin.`
       }
     />
   );
-  return (
-    <Field label={label!} id={id} required={required} className="min-w-0">
+  const fieldContent = (
+    <>
       <div className="flex min-w-0 gap-2">
         <div className="min-w-0 flex-1">{selectControl}</div>
         {onAdd && (
@@ -671,32 +960,34 @@ export function PersistentSelectField({
       )}
       {onAdd && (
         <Dialog open={open} onOpenChange={setOpen}>
-          <DialogContent>
+          <DialogContent className="w-[min(26rem,calc(100vw-2rem))] p-0 sm:max-w-[26rem]">
             <form
               onSubmit={(event) => void addOption(event)}
               className="contents"
             >
-              <DialogHeader>
+              <DialogHeader className="border-b px-5 py-4">
                 <DialogTitle>
                   Add {label?.toLowerCase() || "option"}
                 </DialogTitle>
                 <DialogDescription>
-                  Save a reusable {label?.toLowerCase() || "option"} for future
-                  items.
+                  {addDescription ??
+                    `Save a reusable ${label?.toLowerCase() || "option"} for future items.`}
                 </DialogDescription>
               </DialogHeader>
-              <Field label={label!} id={`${id}-new`} required>
-                <Input
-                  id={`${id}-new`}
-                  autoFocus
-                  maxLength={100}
-                  required
-                  value={draft}
-                  onChange={(event) => setDraft(event.target.value)}
-                  placeholder={`Enter ${label?.toLowerCase() || "option"}`}
-                />
-              </Field>
-              <DialogFooter>
+              <div className="px-5 py-4">
+                <Field label={label!} id={`${id}-new`} required>
+                  <Input
+                    id={`${id}-new`}
+                    autoFocus
+                    maxLength={100}
+                    required
+                    value={draft}
+                    onChange={(event) => setDraft(event.target.value)}
+                    placeholder={`Enter ${label?.toLowerCase() || "option"}`}
+                  />
+                </Field>
+              </div>
+              <DialogFooter className="mx-0 mb-0 rounded-none px-5 py-4">
                 <Button
                   type="button"
                   variant="outline"
@@ -719,6 +1010,45 @@ export function PersistentSelectField({
           </DialogContent>
         </Dialog>
       )}
-    </Field>
+      {onRenameOption && (
+        <Dialog open={editOpen} onOpenChange={setEditOpen}>
+          <DialogContent className="w-[min(26rem,calc(100vw-2rem))] p-0 sm:max-w-[26rem]">
+            <form onSubmit={(event) => void renameOption(event)} className="contents">
+              <DialogHeader className="border-b px-5 py-4">
+                <DialogTitle>Rename {label?.toLowerCase() || "option"}</DialogTitle>
+                <DialogDescription>
+                  Update this saved value wherever it is used.
+                </DialogDescription>
+              </DialogHeader>
+              <div className="px-5 py-4">
+                <Field label={label!} id={`${id}-rename`} required>
+                  <Input
+                    id={`${id}-rename`}
+                    autoFocus
+                    maxLength={100}
+                    required
+                    value={editDraft}
+                    onChange={(event) => setEditDraft(event.target.value)}
+                  />
+                </Field>
+              </div>
+              <DialogFooter className="mx-0 mb-0 rounded-none px-5 py-4">
+                <Button type="button" variant="outline" onClick={() => setEditOpen(false)}>
+                  Cancel
+                </Button>
+                <Button type="submit" disabled={!editDraft.trim() || saving}>
+                  {saving ? "Saving…" : "Save name"}
+                </Button>
+              </DialogFooter>
+            </form>
+          </DialogContent>
+        </Dialog>
+      )}
+    </>
   );
+  return showField ? (
+    <Field label={label!} id={id} required={required} className="min-w-0">
+      {fieldContent}
+    </Field>
+  ) : fieldContent;
 }

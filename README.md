@@ -1,13 +1,13 @@
 # TradeLedger Office
 
-TradeLedger Office is a desktop application for keeping company accounts, inventory, challans, vouchers, cheques, and reports together. It is an active development project being prepared for a controlled office pilot.
+TradeLedger Office is a desktop application for keeping company accounts, inventory, challans, vouchers, cheques, and reports together. Cash and bank accounts are maintained in the Chart of Accounts. It is an active development project being prepared for a controlled office pilot.
 
-The current app uses Electron, React, TypeScript, Vite, Tailwind CSS, and SQLite. A legacy Java Swing implementation is kept under [`java-app/`](java-app/).
+The current desktop runtime is Tauri 2. The interface uses React, TypeScript, Vite, and Tailwind CSS, with a Rust and SQLite backend. The previous Electron runtime remains available as a compatibility path while existing installations move to Tauri. A legacy Java Swing implementation is kept under [`java-app/`](java-app/).
 
 ## What it includes
 
 - Company profile and printable company branding
-- Accounts, items, banks, stock locations, and opening balances
+- Chart of Accounts, including cash and bank sub-accounts, items, stock locations, and opening balances
 - Purchase and sales challans, stock transfers, vouchers, payments, and cheque tracking
 - Ledgers, trial balance, inventory, and other reports with CSV export where available
 - User accounts, page permissions, and an audit log
@@ -19,12 +19,14 @@ The current app uses Electron, React, TypeScript, Vite, Tailwind CSS, and SQLite
 
 ## Development
 
-Requirements: Node.js 24 and pnpm.
+Requirements: Node.js 24, pnpm, Rust 1.90 or newer, and the native dependencies required by [Tauri 2](https://v2.tauri.app/start/prerequisites/).
 
 ```sh
 pnpm install
 pnpm dev
 ```
+
+This starts the Tauri desktop app. To run the legacy Electron app during transition, use `pnpm dev:electron`.
 
 Run the automated checks and production build with:
 
@@ -33,7 +35,7 @@ pnpm test
 pnpm build
 ```
 
-To create a fictional showcase database and launch the app against it:
+To create a fictional showcase database and launch the Tauri app against it:
 
 ```sh
 pnpm seed
@@ -56,7 +58,7 @@ Before a local installation can create its first administrator or sign in, the c
 
 4. Return the approval file to the company computer and import it. The signature is valid for that installation and administrator name, and expires after 72 hours.
 
-The app package contains the matching public key at `electron/bootstrap-owner-public.pem`. Do not commit, package, or share the private key. Losing that private key means existing builds cannot accept grants signed by a replacement key.
+The app package contains the matching public key at `electron/bootstrap-owner-public.pem`. Do not commit, package, or share the private key. Losing that private key means existing builds cannot accept grants signed by a replacement key. On first Tauri launch, the app can import the existing Electron SQLite database and compatible configuration files when the Tauri database does not yet exist; it leaves the source files untouched.
 
 ## Shared office
 
@@ -66,7 +68,7 @@ The host must remain powered on, signed in, running the app, and connected to th
 
 ## Build packages
 
-Build Windows packages on a supported Windows computer:
+Build Tauri packages on the target operating system:
 
 ```sh
 pnpm package:win
@@ -78,7 +80,7 @@ Build an AppImage on Linux:
 pnpm package:linux
 ```
 
-Packages are written to `build-electron/`, which is intentionally excluded from Git. Test the installer and data persistence on the target operating system before using it with office records.
+Tauri packages are written under `src-tauri/target/release/bundle/`. Electron compatibility packages can still be built with `pnpm package:electron:win` or `pnpm package:electron:linux`; those are written to `build-electron/`. Verify data persistence on the target operating system before using the app with office records.
 
 ## Project status and limits
 
@@ -88,4 +90,4 @@ Database Tools can restore a separate SQLite file after checking its schema vers
 
 The existing audit log display is unchanged. Edits and deletes of accounts, items, vouchers, challans, cheques, voucher/challan lines, and stock movement/transfer records also create before/after JSON snapshots in a separate SQLite table. Possible manual-voucher duplicates and challan amount differences are logged as warnings; they do not block saves or alter saved amounts.
 
-The Java Swing application is retained for reference. Its source, tests, and scripts are under `java-app/`; it is not used by the Electron package. Run its tests with `./java-app/scripts/test.sh` or launch it with `./java-app/scripts/run.sh`.
+The Java Swing application is retained for reference. Its source, tests, and scripts are under `java-app/`; it is not used by the desktop package. Run its tests with `./java-app/scripts/test.sh` or launch it with `./java-app/scripts/run.sh`.

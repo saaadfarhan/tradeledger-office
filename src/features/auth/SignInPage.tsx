@@ -1,3 +1,4 @@
+import { officeBridge } from "@/api/officeBridge";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -62,7 +63,7 @@ export function SignInPage({
 
   useEffect(() => {
     let active = true;
-    void window.office.auth
+    void officeBridge.auth
       .status()
       .then((status) => {
         if (!active) return;
@@ -99,11 +100,11 @@ export function SignInPage({
         : username.trim();
       onSuccess(
         setup
-          ? await window.office.auth.setup({
+          ? await officeBridge.auth.setup({
               username: accountUsername,
               password,
             })
-          : await window.office.auth.login({
+          : await officeBridge.auth.login({
               username: accountUsername,
               password,
             }),
@@ -127,7 +128,7 @@ export function SignInPage({
     setError("");
     setApprovalRequestPath("");
     try {
-      const result = await window.office.auth.downloadBootstrapRequest({
+      const result = await officeBridge.auth.downloadBootstrapRequest({
         firstAdminUsername: setup ? username.trim() : null,
       });
       if (!result.canceled && result.path) setApprovalRequestPath(result.path);
@@ -169,11 +170,11 @@ export function SignInPage({
           "Enter the administrator name or choose the approval file from your company owner",
         );
       const request = { ...installation.request, firstAdminUsername };
-      await window.office.auth.authorizeBootstrap({
+      await officeBridge.auth.authorizeBootstrap({
         request,
         grant: grantText,
       });
-      const status = await window.office.auth.status();
+      const status = await officeBridge.auth.status();
       setInstallation(status.localInstallation || null);
       if (status.hasCompanyProfile) setCompany(status.companyProfile || null);
       if (setup && status.localInstallation?.authorizedFirstAdminUsername)
@@ -438,7 +439,7 @@ export function SignInPage({
                         if (!file) return;
                         setDeviceImporting(true);
                         try {
-                          await window.office.device.importCredential({
+                          await officeBridge.device.importCredential({
                             bundle: await file.text(),
                             passphrase: devicePassphrase,
                           });
@@ -490,7 +491,7 @@ export function SignInPage({
                     variant="outline"
                     onClick={async () => {
                       try {
-                        await window.office.connection.configureRemote({
+                        await officeBridge.connection.configureRemote({
                           url: serverUrl,
                           fingerprint,
                         });
@@ -512,7 +513,7 @@ export function SignInPage({
                       type="button"
                       variant="ghost"
                       onClick={async () => {
-                        await window.office.connection.useLocal();
+                        await officeBridge.connection.useLocal();
                         window.location.reload();
                       }}
                     >

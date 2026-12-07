@@ -24,7 +24,7 @@ import {
 } from "@/components/ui/table";
 import type { Challan, CompanyProfile, Dashboard, Item } from "@/types";
 import type { Page } from "@/app/navigation";
-import { formatMoney as money } from "@/lib/formatters";
+import { formatDate, formatMoney as money } from "@/lib/formatters";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 export function DashboardPage({
@@ -51,11 +51,10 @@ export function DashboardPage({
     const timer = window.setInterval(() => setNow(new Date()), 30_000);
     return () => window.clearInterval(timer);
   }, []);
-  const localDate = new Intl.DateTimeFormat(undefined, {
-    weekday: "long",
+  const localDate = new Intl.DateTimeFormat("en-GB", {
+    day: "2-digit",
+    month: "2-digit",
     year: "numeric",
-    month: "long",
-    day: "numeric",
   }).format(now);
   const localTime = new Intl.DateTimeFormat(undefined, {
     hour: "2-digit",
@@ -193,7 +192,7 @@ export function DashboardPage({
                           {row.type}
                         </div>
                       </TableCell>
-                      <TableCell>{row.date}</TableCell>
+                      <TableCell>{formatDate(row.date)}</TableCell>
                       <TableCell>{row.party}</TableCell>
                       <TableCell className="text-right tabular-nums">
                         {money(row.total)}
@@ -277,7 +276,6 @@ export function DashboardPage({
         [
           { page: "accounts" as const, label: "Create your account structure", count: dashboard.counts.accounts },
           { page: "items" as const, label: "Add the items you handle", count: dashboard.counts.items },
-          { page: "banks" as const, label: "Add a bank (if used)", count: dashboard.counts.banks },
         ].some((task) => task.count === 0 && allowedPages.includes(task.page)) && (
           <Card>
             <CardHeader>
@@ -288,7 +286,6 @@ export function DashboardPage({
               {[
                 { page: "accounts" as const, label: "Create your account structure", count: dashboard.counts.accounts },
                 { page: "items" as const, label: "Add the items you handle", count: dashboard.counts.items },
-                { page: "banks" as const, label: "Add a bank (if used)", count: dashboard.counts.banks },
               ].filter((task) => task.count === 0 && allowedPages.includes(task.page)).map((task) => (
                 <Button key={task.page} variant="outline" onClick={() => onNavigate(task.page)}>{task.label}</Button>
               ))}

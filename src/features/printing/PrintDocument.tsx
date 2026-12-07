@@ -1,6 +1,7 @@
 import { createPortal } from "react-dom";
 import { Printer } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { formatDate } from "@/lib/formatters";
 import {
   Dialog,
   DialogContent,
@@ -35,6 +36,7 @@ export function PrintDocument({
   columns,
   rows,
   total,
+  totalDetails,
   challan,
   numericColumns = [],
   landscape = false,
@@ -49,6 +51,7 @@ export function PrintDocument({
   columns: string[];
   rows: string[][];
   total?: string;
+  totalDetails?: Array<{ label: string; value: string }>;
   challan?: {
     number: string;
     date: string;
@@ -72,6 +75,7 @@ export function PrintDocument({
         columns={columns}
         rows={rows}
         total={total}
+        totalDetails={totalDetails}
         challan={challan}
         numericColumns={numericColumns}
         landscape={landscape}
@@ -95,6 +99,7 @@ export function PrintPreviewDialog({
   columns,
   rows,
   total,
+  totalDetails,
   challan,
   numericColumns = [],
   landscape = false,
@@ -112,6 +117,7 @@ export function PrintPreviewDialog({
   columns: string[];
   rows: string[][];
   total?: string;
+  totalDetails?: Array<{ label: string; value: string }>;
   challan?: {
     number: string;
     date: string;
@@ -149,6 +155,7 @@ export function PrintPreviewDialog({
             columns={columns}
             rows={rows}
             total={total}
+            totalDetails={totalDetails}
             challan={challan}
             numericColumns={numericColumns}
             landscape={landscape}
@@ -160,9 +167,12 @@ export function PrintPreviewDialog({
         <DialogFooter className="shrink-0 items-center justify-between border-t p-6">
           <p className="mr-auto text-xs text-muted-foreground">
             A4 page · Printed{" "}
-            {new Intl.DateTimeFormat(undefined, {
-              dateStyle: "medium",
-              timeStyle: "short",
+            {new Intl.DateTimeFormat("en-GB", {
+              day: "2-digit",
+              month: "2-digit",
+              year: "numeric",
+              hour: "2-digit",
+              minute: "2-digit",
             }).format(new Date())}
           </p>
           <Button variant="outline" onClick={() => onOpenChange(false)}>
@@ -186,6 +196,7 @@ function PrintSheet({
   columns,
   rows,
   total,
+  totalDetails,
   challan,
   numericColumns = [],
   preview = false,
@@ -201,6 +212,7 @@ function PrintSheet({
   columns: string[];
   rows: string[][];
   total?: string;
+  totalDetails?: Array<{ label: string; value: string }>;
   challan?: {
     number: string;
     date: string;
@@ -223,24 +235,11 @@ function PrintSheet({
       ? `Fiscal year: ${company.fiscalYear.trim()}`
       : "",
   ].filter((detail): detail is string => Boolean(detail));
-  const challanDate = challan
-    ? (() => {
-        const [year, month, day] = challan.date.split("-").map(Number);
-        const parsed = new Date(Date.UTC(year, month - 1, day, 12));
-        return Number.isNaN(parsed.getTime())
-          ? challan.date
-          : new Intl.DateTimeFormat("en-PK", {
-              timeZone: "UTC",
-              day: "numeric",
-              month: "short",
-              year: "numeric",
-            }).format(parsed);
-      })()
-    : "";
+  const challanDate = challan ? formatDate(challan.date) : "";
 
   return (
     <article
-      className={`print-sheet${preview ? " print-preview-sheet" : ""}${challan ? " print-challan" : ""}${landscape && !challan ? " print-landscape" : ""}${reportLayout && !challan ? " print-report" : ""}`}
+      className={`print-sheet${preview ? " print-preview-sheet" : ""}${challan ? " print-challan" : ""}${landscape && !challan ? " print-landscape" : ""}${reportLayout ? " print-report" : ""}`}
     >
       <header className="print-company">
         <div className={reportLayout ? "print-report-brand" : "print-brand"}>
@@ -269,10 +268,13 @@ function PrintSheet({
           !reportLayout && (
             <p className="print-date">
               Printed{" "}
-              {new Intl.DateTimeFormat("en-PK", {
+              {new Intl.DateTimeFormat("en-GB", {
                 timeZone: "Asia/Karachi",
-                dateStyle: "medium",
-                timeStyle: "short",
+                day: "2-digit",
+                month: "2-digit",
+                year: "numeric",
+                hour: "2-digit",
+                minute: "2-digit",
               }).format(new Date())}{" "}
               PKT
             </p>
@@ -283,12 +285,16 @@ function PrintSheet({
             className="print-report-filter-section"
             aria-label="Applied filters"
           >
-            {!(["Stock Report", "Aging Report", "Party Ledger"].includes(title)) && <h3>Filters</h3>}
+            {!["Stock Report", "Aging Report", "Party Ledger", "PAYMENT", "RECEIPT", "VOUCHER", "JOURNAL VOUCHER", "Purchase Challan", "Sale Challan"].includes(
+              title,
+            ) && <h3>Filters</h3>}
             <dl className="print-report-filters">
               {reportFilters.map((filter) => {
                 const separator = filter.indexOf(":");
-                const label = separator > -1 ? filter.slice(0, separator) : "Filter";
-                const value = separator > -1 ? filter.slice(separator + 1).trim() : filter;
+                const label =
+                  separator > -1 ? filter.slice(0, separator) : "Filter";
+                const value =
+                  separator > -1 ? filter.slice(separator + 1).trim() : filter;
                 return (
                   <div key={filter}>
                     <dt>{label}</dt>
@@ -298,9 +304,11 @@ function PrintSheet({
               })}
             </dl>
           </section>
-        ) : reportLayout ? <div aria-hidden="true" /> : null}
+        ) : reportLayout ? (
+          <div aria-hidden="true" />
+        ) : null}
       </header>
-      {challan && (
+      {challan && !reportLayout && (
         <dl className="print-challan-meta">
           <div>
             <dt>Challan No.</dt>
@@ -354,7 +362,9 @@ function PrintSheet({
                   }
                   key={cell}
                 >
-                  {value || "—"}
+                  {/date/i.test(columns[cell] || "") && typeof value === "string" && /^\d{4}-\d{2}-\d{2}/.test(value)
+                    ? formatDate(value)
+                    : value || "—"}
                 </td>
               ))}
             </tr>
@@ -362,7 +372,10 @@ function PrintSheet({
         </tbody>
       </table>
       {reportLayout && summaryFigures.length > 0 && (
-        <section className="print-report-summary" aria-label="Final report figures">
+        <section
+          className="print-report-summary"
+          aria-label="Final report figures"
+        >
           <h3>Final report figures</h3>
           <dl>
             {summaryFigures.map((figure) => (
@@ -373,6 +386,16 @@ function PrintSheet({
             ))}
           </dl>
         </section>
+      )}
+      {totalDetails && totalDetails.length > 0 && (
+        <dl className="print-total-details">
+          {totalDetails.map((detail) => (
+            <div key={detail.label}>
+              <dt>{detail.label}</dt>
+              <dd>{detail.value}</dd>
+            </div>
+          ))}
+        </dl>
       )}
       {total && (
         <p className={`print-total${challan ? " print-challan-total" : ""}`}>

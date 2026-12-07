@@ -27,7 +27,22 @@ function Input({
       )
     )
       return;
-    if (focusNextFormControl(event.currentTarget)) event.preventDefault();
+    if (focusNextFormControl(event.currentTarget)) {
+      event.preventDefault();
+      return;
+    }
+    const dialog = event.currentTarget.closest<HTMLElement>('[role="dialog"]');
+    const saveButton =
+      dialog?.querySelector<HTMLButtonElement>(
+        "button[data-operator-save-and-add]:not(:disabled)",
+      ) ??
+      dialog?.querySelector<HTMLButtonElement>(
+        "button[data-operator-save]:not(:disabled)",
+      );
+    if (saveButton) {
+      event.preventDefault();
+      saveButton.click();
+    }
   }
   const input = <InputPrimitive
       type={isPassword && showPassword ? 'text' : type}

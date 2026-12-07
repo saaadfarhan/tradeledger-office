@@ -111,11 +111,6 @@ contextBridge.exposeInMainWorld('office', Object.freeze({
     save: (value) => invoke('items:save', value),
     remove: (code) => invoke('items:remove', code),
   },
-  banks: {
-    list: () => invoke('banks:list'),
-    save: (value) => invoke('banks:save', value),
-    remove: (code) => invoke('banks:remove', code),
-  },
   challans: {
     list: (type) => invoke('challans:list', type),
     post: (value) => invoke('challans:post', value),
@@ -141,6 +136,8 @@ contextBridge.exposeInMainWorld('office', Object.freeze({
     updateOpening: (value) => invoke('stock:opening:update', value),
     removeOpening: (id) => invoke('stock:opening:remove', id),
     transfer: (value) => invoke('stock:transfer', value),
+    updateTransfer: (value) => invoke('stock:transfer:update', value),
+    removeTransfer: (transferId) => invoke('stock:transfer:remove', transferId),
   },
   locations: {
     save: (name) => invoke('locations:save', name),

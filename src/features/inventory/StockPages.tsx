@@ -1,3 +1,4 @@
+import { officeBridge } from "@/api/officeBridge";
 import { useEffect, useState } from "react";
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
@@ -30,17 +31,19 @@ import {
 } from "@/components/ui/dialog";
 import type {
   Item,
+  ItemAttributes,
   OpeningBalance,
   StockMovement,
 } from "@/types";
 import { PageHeader } from "@/components/layout/PageHeader";
-import { formatMoney as money, todayIsoDate as today } from "@/lib/formatters";
+import { formatDate, formatMoney as money, formatQuantity, todayIsoDate as today } from "@/lib/formatters";
 import { BulkDeleteDialog, TableSelectionToolbar, useRowSelection, useTableActionShortcuts } from "@/components/tables/RowSelection";
 import { FormSectionHeading } from "@/components/forms/FormSectionHeading";
 import { DatePicker } from "@/components/forms/DatePicker";
 import {
-  FormSelect,
   Field,
+  PakistaniNumberInput,
+  PersistentSelectField,
   SearchableItemSelect,
 } from "@/components/forms/Fields";
 
@@ -148,7 +151,7 @@ export function LocationsPage({
                       {row.movements}
                     </TableCell>
                     <TableCell className="tabular-nums">
-                      {row.balance}
+                      {formatQuantity(row.balance)}
                     </TableCell>
                     <TableCell>
                       <div className="flex justify-end gap-1">
@@ -269,6 +272,9 @@ export function OpeningBalancesPage({
   rows,
   items,
   locations,
+  onCreateLocation,
+  onDeleteLocation,
+  onRenameLocation,
   onAdd,
   onUpdate,
   onDelete,
@@ -276,6 +282,9 @@ export function OpeningBalancesPage({
   rows: OpeningBalance[];
   items: Item[];
   locations: string[];
+  onCreateLocation?: (name: string) => Promise<void>;
+  onDeleteLocation?: (name: string) => Promise<void>;
+  onRenameLocation?: (oldName: string, newName: string) => Promise<void>;
   onAdd: (value: {
     itemCode: string;
     location: string;
@@ -352,10 +361,10 @@ export function OpeningBalancesPage({
         await onAdd(value);
       }
       if (addAnother && editingOpeningId === null) {
-        setEditingOpeningId(null);
-        setQuantity("");
-        setRate("");
-        setDate(today());
+        resetEditor();
+        window.requestAnimationFrame(() =>
+          document.getElementById("opening-item")?.focus(),
+        );
       } else {
         setEditorOpen(false);
       }
@@ -418,12 +427,12 @@ export function OpeningBalancesPage({
               {rows.map((row) => (
                 <TableRow key={row.id} data-state={selectedIds.includes(String(row.id)) ? "selected" : undefined}>
                   <TableCell><Checkbox aria-label={`Select opening balance ${row.id}`} checked={selectedIds.includes(String(row.id))} onCheckedChange={() => toggle(String(row.id))} /></TableCell>
-                  <TableCell>{row.date}</TableCell>
+                  <TableCell>{formatDate(row.date)}</TableCell>
                   <TableCell>
                     {row.itemCode} — {row.itemDescription ?? "Unknown item"}
                   </TableCell>
                   <TableCell>{row.location}</TableCell>
-                  <TableCell className="tabular-nums">{row.quantity}</TableCell>
+                  <TableCell className="tabular-nums">{formatQuantity(row.quantity)}</TableCell>
                   <TableCell className="tabular-nums">
                     {money(row.rate)}
                   </TableCell>
@@ -507,20 +516,19 @@ export function OpeningBalancesPage({
                   emptyHint="Add the product first on the Items page, then return here."
                 />
               </Field>
-              <Field label="Location" id="opening-location" required>
-                <FormSelect
-                  id="opening-location"
-                  value={location}
-                  onChange={setLocation}
-                  searchable
-                  placeholder="Select a location"
-                  emptyHint="Add a location on the Locations page, then return here."
-                  options={locations.map((place) => ({
-                    value: place,
-                    label: place,
-                  }))}
-                />
-              </Field>
+              <PersistentSelectField
+                label="Location"
+                id="opening-location"
+                value={location}
+                onChange={setLocation}
+                searchable
+                emptyHint={onCreateLocation ? "Add a location to continue." : "Ask an administrator with Locations access to create a location."}
+                options={locations}
+                onAdd={onCreateLocation}
+                onDeleteOption={onDeleteLocation}
+                onRenameOption={onRenameLocation}
+                addDescription="Save this location for future stock records and challans."
+              />
               <FormSectionHeading title="Opening balance details" />
               <Field label="Opening quantity" id="opening-quantity">
                 <Input
@@ -542,15 +550,12 @@ export function OpeningBalancesPage({
                 />
               </Field>
               <Field label="Opening rate" id="opening-rate">
-                <Input
+                <PakistaniNumberInput
                   id="opening-rate"
-                  type="number"
-                  min="0"
-                  step="1"
                   disabled={editingOpeningId === null}
                   required
                   value={rate}
-                  onChange={(event) => setRate(event.target.value)}
+                  onChange={setRate}
                   placeholder="Selected item rate"
                 />
               </Field>
@@ -566,6 +571,8 @@ export function OpeningBalancesPage({
                 Cancel
               </Button>
               <Button
+                className={editingOpeningId === null ? "sr-only" : undefined}
+                tabIndex={editingOpeningId === null ? -1 : undefined}
                 data-operator-save
                 title="Save opening balance (Ctrl+S)"
                 type="submit"
@@ -585,7 +592,7 @@ export function OpeningBalancesPage({
                     : "Save changes"}
               </Button>
               {editingOpeningId === null && (
-                <Button type="button" variant="secondary" onClick={() => void submit(true)} disabled={saving || !itemCode || !location || !date || rate === ""}>
+                <Button type="button" variant="secondary" data-operator-save-and-add onClick={() => void submit(true)} disabled={saving || !itemCode || !location || !date || rate === ""}>
                   {saving ? "Saving…" : "Save and add another"}
                 </Button>
               )}
@@ -601,23 +608,39 @@ export function OpeningBalancesPage({
 export function TransferPage({
   items,
   locations,
+  onCreateLocation,
+  onDeleteLocation,
+  onRenameLocation,
   movements,
   onTransfer,
+  onUpdateTransfer,
+  onDeleteTransfer,
 }: {
   items: Item[];
   locations: string[];
+  onCreateLocation?: (name: string) => Promise<void>;
+  onDeleteLocation?: (name: string) => Promise<void>;
+  onRenameLocation?: (oldName: string, newName: string) => Promise<void>;
   movements: StockMovement[];
   onTransfer: (value: {
     itemCode: string;
     fromLocation: string;
     toLocation: string;
     quantity: number;
+    brand: string;
+    category: string;
   }) => Promise<void>;
+  onUpdateTransfer: (value: { transferId: string; itemCode: string; fromLocation: string; toLocation: string; quantity: number; brand: string; category: string }) => Promise<void>;
+  onDeleteTransfer: (transferId: string) => Promise<void>;
 }) {
   const [itemCode, setItemCode] = useState("");
   const [fromLocation, setFromLocation] = useState("");
   const [toLocation, setToLocation] = useState("");
   const [quantity, setQuantity] = useState("");
+  const [brand, setBrand] = useState("");
+  const [category, setCategory] = useState("");
+  const [attributes, setAttributes] = useState<ItemAttributes>({ brands: [], categories: [] });
+  const [editingTransferId, setEditingTransferId] = useState<string | null>(null);
   const [available, setAvailable] = useState<number | null>(null);
   const [destinationAvailable, setDestinationAvailable] = useState<
     number | null
@@ -625,6 +648,7 @@ export function TransferPage({
   const [destinationLoading, setDestinationLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [editorOpen, setEditorOpen] = useState(false);
+  useEffect(() => { void officeBridge.items.attributes().then(setAttributes).catch(() => setAttributes({ brands: [], categories: [] })); }, []);
   useEffect(() => {
     if (!editorOpen) return;
     const frame = window.requestAnimationFrame(() =>
@@ -635,7 +659,7 @@ export function TransferPage({
   useEffect(() => {
     let active = true;
     if (itemCode && fromLocation)
-      void window.office.stock
+      void officeBridge.stock
         .quantity(itemCode, fromLocation)
         .then((value) => {
           if (active) setAvailable(value);
@@ -652,7 +676,7 @@ export function TransferPage({
     let active = true;
     if (itemCode && toLocation) {
       setDestinationLoading(true);
-      void window.office.stock
+      void officeBridge.stock
         .quantity(itemCode, toLocation)
         .then((value) => {
           if (active) setDestinationAvailable(value);
@@ -678,21 +702,17 @@ export function TransferPage({
       active = false;
     };
   }, [itemCode, toLocation]);
-  const transferRows = movements.filter((movement) =>
-    movement.type.startsWith("TRANSFER"),
-  );
+  const transferRows = movements.filter((movement) => movement.type === "TRANSFER OUT");
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     setSaving(true);
     try {
-      await onTransfer({
-        itemCode,
-        fromLocation,
-        toLocation,
-        quantity: Number(quantity),
-      });
+      const value = { itemCode, fromLocation, toLocation, quantity: Number(quantity), brand: brand.trim(), category: category.trim() };
+      if (editingTransferId) await onUpdateTransfer({ ...value, transferId: editingTransferId });
+      else await onTransfer(value);
       setQuantity("");
       setItemCode("");
+      setFromLocation(""); setToLocation(""); setBrand(""); setCategory(""); setEditingTransferId(null);
       setEditorOpen(false);
     } catch (error) {
       toast.error(
@@ -701,6 +721,19 @@ export function TransferPage({
     } finally {
       setSaving(false);
     }
+  }
+  function beginEdit(row: StockMovement) {
+    const destination = movements.find(
+      (movement) => movement.document === row.document && movement.type === "TRANSFER IN",
+    )?.location ?? "";
+    setEditingTransferId(row.document);
+    setItemCode(row.itemCode);
+    setFromLocation(row.location);
+    setToLocation(destination);
+    setQuantity(String(Math.abs(row.quantity)));
+    setBrand(row.brand ?? "");
+    setCategory(row.category ?? "");
+    setEditorOpen(true);
   }
   return (
     <section className="flex flex-col gap-4">
@@ -711,7 +744,16 @@ export function TransferPage({
           <Button
             data-operator-new
             title="Transfer stock (Ctrl+N)"
-            onClick={() => setEditorOpen(true)}
+            onClick={() => {
+              setEditingTransferId(null);
+              setItemCode("");
+              setFromLocation("");
+              setToLocation("");
+              setQuantity("");
+              setBrand("");
+              setCategory("");
+              setEditorOpen(true);
+            }}
             disabled={!items.length || locations.length < 2}
           >
             <Plus data-icon="inline-start" />
@@ -735,28 +777,51 @@ export function TransferPage({
                   <TableHead>Date</TableHead>
                   <TableHead>Transfer ID</TableHead>
                   <TableHead>Item</TableHead>
-                  <TableHead>Location</TableHead>
-                  <TableHead>Movement</TableHead>
+                  <TableHead>Brand</TableHead>
+                  <TableHead>Category</TableHead>
+                  <TableHead>From</TableHead>
+                  <TableHead>To</TableHead>
                   <TableHead className="text-right">Quantity</TableHead>
+                  <TableHead className="w-20" />
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {transferRows.map((row) => (
-                  <TableRow key={row.id}>
-                    <TableCell>{row.date}</TableCell>
+                  <TableRow key={row.document}>
+                    <TableCell>{formatDate(row.date)}</TableCell>
                     <TableCell>{row.document}</TableCell>
                     <TableCell>{row.itemCode}</TableCell>
+                    <TableCell>{row.brand || "—"}</TableCell>
+                    <TableCell>{row.category || "—"}</TableCell>
                     <TableCell>{row.location}</TableCell>
-                    <TableCell>{row.type}</TableCell>
+                    <TableCell>{movements.find((movement) => movement.document === row.document && movement.type === "TRANSFER IN")?.location ?? "—"}</TableCell>
                     <TableCell className="text-right tabular-nums">
-                      {row.quantity}
+                      {formatQuantity(Math.abs(row.quantity))}
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex justify-end gap-1">
+                        <Button variant="ghost" size="icon-sm" aria-label={`Edit ${row.document}`} onClick={() => beginEdit(row)}>
+                          <Pencil />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label={`Delete ${row.document}`}
+                          onClick={() => {
+                            if (window.confirm(`Delete transfer ${row.document}?`))
+                              void onDeleteTransfer(row.document).catch((error) => toast.error(error instanceof Error ? error.message : "Could not delete transfer"));
+                          }}
+                        >
+                          <Trash2 />
+                        </Button>
+                      </div>
                     </TableCell>
                   </TableRow>
                 ))}
                 {!transferRows.length && (
                   <TableRow>
                     <TableCell
-                      colSpan={6}
+                      colSpan={9}
                       className="h-20 text-center text-muted-foreground"
                     >
                       No transfers have been recorded.
@@ -771,29 +836,54 @@ export function TransferPage({
       <Dialog open={editorOpen} onOpenChange={setEditorOpen}>
         <DialogContent className="flex max-h-[90vh] w-[min(92vw,48rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-none">
           <DialogHeader className="border-b px-6 py-5">
-            <DialogTitle>Transfer item stock</DialogTitle>
+            <DialogTitle>{editingTransferId ? `Edit transfer ${editingTransferId}` : "Transfer item stock"}</DialogTitle>
             <DialogDescription>
-              Both location movements save together. The destination must differ
-              from the source.
+              Both location movements save together. Source stock can go below
+              zero. The destination must differ from the source.
             </DialogDescription>
           </DialogHeader>
           <form
             onSubmit={(event) => void submit(event)}
             className="flex min-h-0 flex-1 flex-col"
           >
-            <FieldGroup className="min-h-0 flex-1 content-start gap-4 overflow-y-auto p-6">
-              <Field label="Item" id="transfer-item" required>
-                <SearchableItemSelect
-                  id="transfer-item"
-                  value={itemCode}
-                  onChange={setItemCode}
-                  items={items}
-                  placeholder="Select an item"
-                  emptyHint="Add the product first on the Items page, then return here."
+            <FieldGroup className="grid min-h-0 flex-1 grid-cols-1 content-start gap-4 overflow-y-auto p-6 sm:grid-cols-2">
+              <div className="grid gap-4 sm:col-span-2 sm:grid-cols-3">
+                <PersistentSelectField
+                  label="Brand"
+                  id="transfer-brand"
+                  value={brand}
+                  onChange={setBrand}
+                  options={attributes.brands}
+                  onAdd={async (value) => setAttributes(await officeBridge.items.addAttribute({ kind: "brand", value }))}
+                  required={false}
+                  searchable
+                  emptyLabel="No brand"
                 />
-              </Field>
-              <Field label="From location" id="transfer-from" required>
-                <FormSelect
+                <PersistentSelectField
+                  label="Category"
+                  id="transfer-category"
+                  value={category}
+                  onChange={setCategory}
+                  options={attributes.categories}
+                  onAdd={async (value) => setAttributes(await officeBridge.items.addAttribute({ kind: "category", value }))}
+                  required={false}
+                  searchable
+                  emptyLabel="No category"
+                />
+                <Field label="Item" id="transfer-item" required>
+                  <SearchableItemSelect
+                    id="transfer-item"
+                    value={itemCode}
+                    onChange={setItemCode}
+                    items={items}
+                    placeholder="Select an item"
+                    emptyHint="Add the product first on the Items page, then return here."
+                  />
+                </Field>
+              </div>
+              <div className="grid gap-2">
+                <PersistentSelectField
+                  label="From location"
                   id="transfer-from"
                   value={fromLocation}
                   onChange={(value) => {
@@ -801,27 +891,36 @@ export function TransferPage({
                     if (toLocation === value) setToLocation("");
                   }}
                   searchable
-                  placeholder="Select source"
-                  emptyHint="Add locations on the Locations page, then return here."
-                  options={locations.map((place) => ({
-                    value: place,
-                    label: place,
-                  }))}
+                  emptyHint={onCreateLocation ? "Add a location to continue." : "Ask an administrator with Locations access to create a location."}
+                  options={locations}
+                  onAdd={onCreateLocation}
+                  onDeleteOption={onDeleteLocation}
+                  onRenameOption={onRenameLocation}
+                  addDescription="Save this location for future stock records and challans."
                 />
-              </Field>
-              <Field label="To location" id="transfer-to" required>
-                <FormSelect
+                <p className="text-sm text-muted-foreground">
+                  Available at source: <strong className="text-foreground tabular-nums">{available === null ? "Select item and location" : formatQuantity(available)}</strong>
+                </p>
+              </div>
+              <div className="grid gap-2">
+                <PersistentSelectField
+                  label="To location"
                   id="transfer-to"
                   value={toLocation}
                   onChange={setToLocation}
                   searchable
-                  placeholder="Select destination"
-                  options={locations
-                    .filter((place) => place !== fromLocation)
-                    .map((place) => ({ value: place, label: place }))}
+                  emptyHint={locations.length < 2 ? "Add a second location to transfer stock." : "Choose a different destination location."}
+                  options={locations.filter((place) => place !== fromLocation)}
+                  onAdd={onCreateLocation}
+                  onDeleteOption={onDeleteLocation}
+                  onRenameOption={onRenameLocation}
+                  addDescription="Save this location for future stock records and challans."
                 />
-              </Field>
-              <Field label="Quantity" id="transfer-quantity">
+                <p className="text-sm text-muted-foreground">
+                  Available at destination: <strong className="text-foreground tabular-nums">{destinationLoading ? "Loading…" : destinationAvailable === null ? "Select item and destination" : formatQuantity(destinationAvailable)}</strong>
+                </p>
+              </div>
+              <Field label="Quantity" id="transfer-quantity" className="sm:col-span-2">
                 <Input
                   id="transfer-quantity"
                   type="number"
@@ -832,28 +931,12 @@ export function TransferPage({
                   onChange={(event) => setQuantity(event.target.value)}
                 />
               </Field>
-              <p className="text-sm text-muted-foreground">
-                Available at source:{" "}
-                <strong className="text-foreground tabular-nums">
-                  {available === null ? "Select item and location" : available}
-                </strong>
-              </p>
-              <p className="text-sm text-muted-foreground">
-                Available at destination:{" "}
-                <strong className="text-foreground tabular-nums">
-                  {destinationLoading
-                    ? "Loading…"
-                    : destinationAvailable === null
-                      ? "Select item and destination"
-                      : destinationAvailable}
-                </strong>
-              </p>
             </FieldGroup>
             <DialogFooter className="mt-0 flex-row justify-end border-t px-6 py-5 pb-6">
               <Button
                 type="button"
                 variant="outline"
-                onClick={() => setEditorOpen(false)}
+                onClick={() => { setEditorOpen(false); setEditingTransferId(null); }}
               >
                 Cancel
               </Button>
@@ -870,7 +953,7 @@ export function TransferPage({
                   !quantity
                 }
               >
-                {saving ? "Transferring…" : "Transfer stock"}
+                {saving ? "Saving…" : editingTransferId ? "Save changes" : "Transfer stock"}
               </Button>
             </DialogFooter>
           </form>

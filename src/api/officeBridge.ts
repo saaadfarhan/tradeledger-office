@@ -1,0 +1,281 @@
+import type { OfficeBridge } from "@/types";
+import { invoke as invokeNative } from "@tauri-apps/api/core";
+import { emit, listen } from "@tauri-apps/api/event";
+
+type BridgeMethod = (...args: unknown[]) => unknown;
+
+let connectionMode: "local" | "remote" | undefined;
+const LOCAL_TAURI_COMMANDS = new Set([
+  "connection:get", "connection:configure-remote", "connection:use-local",
+  "connection:invoke-remote", "device:import-credential", "company:path-for-file",
+  "app:quit", "app:can-open-devtools", "app:menu-action",
+  "auth:download-bootstrap-request", "auth:authorize-bootstrap",
+]);
+
+function rpcArguments(command: string, args?: Record<string, unknown>) {
+  if (!args) return [];
+  const keys: Record<string, string[]> = {
+    "stock:quantity": ["itemCode", "location"],
+    "reports:export-pdf": ["fileName", "landscape", "content"],
+    "ids:next": ["entity"],
+    "security:unlock": ["password"],
+    "server:set-autostart": ["enabled"],
+    "stock:opening:remove": ["id"],
+    "stock:transfer:update": ["value"],
+    "stock:transfer:remove": ["transferId"],
+    "items:brand:usage": ["name"],
+    "items:brand:rename": ["oldName", "newName"],
+    "items:brand:delete": ["name"],
+    "items:category:delete": ["name"],
+    "items:category:rename": ["oldName", "newName"],
+    "locations:remove": ["name"],
+    "accounts:remove": ["code"],
+    "items:remove": ["code"],
+    "challans:remove": ["number"],
+    "cheques:remove": ["number"],
+    "vouchers:remove": ["number"],
+    "users:remove": ["username"],
+    "devices:revoke": ["deviceId"],
+    "presets:remove": ["name"],
+  };
+  const orderedKeys = keys[command];
+  if (orderedKeys) return orderedKeys.map((key) => args[key]);
+  if (Object.hasOwn(args, "value")) return [args.value];
+  if (command === "challans:list") return [args.kind];
+  if (Object.keys(args).length === 0) return [];
+  return [Object.values(args)[0]];
+}
+
+function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  if (!isTauriRuntime()) return invokeNative<T>(command, args);
+  if (LOCAL_TAURI_COMMANDS.has(command)) {
+    return invokeNative<T>(command, args).then((result) => {
+      if (command === "connection:get") connectionMode = (result as { mode?: "local" | "remote" }).mode ?? "local";
+      if (command === "connection:configure-remote") connectionMode = "remote";
+      if (command === "connection:use-local") connectionMode = "local";
+      return result;
+    });
+  }
+  const route = (mode: "local" | "remote") => mode === "remote"
+    ? invokeNative<T>("connection:invoke-remote", { request: { channel: command, args: rpcArguments(command, args) } })
+    : invokeNative<T>(command, args);
+  if (connectionMode) return route(connectionMode);
+  return invokeNative<{ mode?: "local" | "remote" }>("connection:get").then((connection) => {
+    connectionMode = connection.mode ?? "local";
+    return route(connectionMode);
+  });
+}
+
+function invokeMutation<T>(command: string, args?: Record<string, unknown>) {
+  return invoke<T>(command, args).then(async (result) => {
+    await emit("sync:data-changed");
+    return result;
+  });
+}
+
+function isTauriRuntime() {
+  return "__TAURI_INTERNALS__" in window;
+}
+
+function makeForwarder(methodName: string): BridgeMethod {
+  return (...args) => {
+    if (isTauriRuntime()) {
+      if (methodName === "app.quit") {
+        return invoke<void>("app:quit");
+      }
+      if (methodName === "app.canOpenDevTools") {
+        return invoke<boolean>("app:can-open-devtools");
+      }
+      if (methodName === "app.menuAction") return invoke<void>("app:menu-action", { action: args[0] });
+      if (methodName === "company.pathForFile") {
+        return invoke<string | null>("company:path-for-file");
+      }
+      if (methodName === "reports.exportPdf") return invoke("reports:export-pdf", { fileName: args[0], landscape: args[1], content: args[2] });
+      if (methodName === "auth.login") return invoke("auth:login", { value: args[0] });
+      if (methodName === "auth.status") return invoke("auth:status");
+      if (methodName === "auth.downloadBootstrapRequest") return invoke("auth:download-bootstrap-request", { value: args[0] });
+      if (methodName === "auth.authorizeBootstrap") return invoke("auth:authorize-bootstrap", { value: args[0] });
+      if (methodName === "auth.setup") return invoke("auth:setup", { value: args[0] });
+      if (methodName === "auth.logout") return invoke<void>("auth:logout");
+      if (methodName === "security.unlockAdminTools") return invoke("security:unlock", { password: args[0] });
+      if (methodName === "security.configureAdminToolsPassword") return invokeMutation<void>("security:configure-admin-tools-password", { value: args[0] });
+      if (methodName === "device.importCredential") return invoke("device:import-credential", { value: args[0] });
+      if (methodName === "connection.get") return invoke("connection:get");
+      if (methodName === "connection.configureRemote") return invoke("connection:configure-remote", { value: args[0] });
+      if (methodName === "connection.useLocal") return invoke("connection:use-local");
+      if (methodName === "server.start") return invoke("server:start");
+      if (methodName === "server.stop") return invoke<void>("server:stop");
+      if (methodName === "server.status") return invoke("server:status");
+      if (methodName === "server.getAutostart") return invoke<boolean>("server:get-autostart");
+      if (methodName === "server.setAutostart") return invoke<boolean>("server:set-autostart", { enabled: args[0] });
+      if (methodName === "presets.list") {
+        return invoke("presets:list");
+      }
+      if (methodName === "audit.list") {
+        return invoke("audit:list");
+      }
+      if (methodName === "audit.dependencies") {
+        return invoke("audit:dependencies");
+      }
+      if (methodName === "stock.locations") {
+        return invoke<string[]>("stock:locations");
+      }
+      if (methodName === "stock.quantity") {
+        return invoke<number>("stock:quantity", { itemCode: args[0], location: args[1] });
+      }
+      if (methodName === "stock.movements") {
+        return invoke("stock:movements");
+      }
+      if (methodName === "stock.openings") {
+        return invoke("stock:openings");
+      }
+      if (methodName === "items.attributes") {
+        return invoke("items:attributes");
+      }
+      if (methodName === "items.categories") {
+        return invoke("items:categories");
+      }
+      if (methodName === "items.brandUsage") {
+        return invoke("items:brand:usage", { name: args[0] });
+      }
+      if (methodName === "users.list") {
+        return invoke("users:list");
+      }
+      if (methodName === "users.save") return invokeMutation("users:save", { value: args[0] });
+      if (methodName === "users.remove") return invokeMutation<void>("users:remove", { username: args[0] });
+      if (methodName === "presets.save") return invokeMutation("presets:save", { value: args[0] });
+      if (methodName === "presets.remove") return invokeMutation("presets:remove", { name: args[0] });
+      if (methodName === "devices.list") {
+        return invoke("devices:list");
+      }
+      if (methodName === "devices.create") return invokeMutation("devices:create", { value: args[0] });
+      if (methodName === "devices.revoke") return invokeMutation<void>("devices:revoke", { deviceId: args[0] });
+      if (methodName === "dashboard") {
+        return invoke("dashboard:get");
+      }
+      if (methodName === "company.get") {
+        return invoke("company:get");
+      }
+      if (methodName === "ids.next") return invoke<string>("ids:next", { entity: args[0] });
+      if (methodName === "company.save") return invokeMutation("company:save", { value: args[0] });
+      if (methodName === "locations.save") return invoke<string>("locations:save", { value: args[0] });
+      if (methodName === "locations.remove") return invokeMutation<void>("locations:remove", { name: args[0] });
+      if (methodName === "stock.addOpening") return invokeMutation("stock:opening:add", { value: args[0] });
+      if (methodName === "stock.updateOpening") return invokeMutation<void>("stock:opening:update", { value: args[0] });
+      if (methodName === "stock.removeOpening") return invokeMutation<void>("stock:opening:remove", { id: args[0] });
+      if (methodName === "stock.transfer") return invokeMutation("stock:transfer", { value: args[0] });
+      if (methodName === "stock.updateTransfer") return invokeMutation<void>("stock:transfer:update", { value: args[0] });
+      if (methodName === "stock.removeTransfer") return invokeMutation<void>("stock:transfer:remove", { transferId: args[0] });
+      if (methodName === "company.logo") {
+        return invoke("company:logo");
+      }
+      if (methodName === "accounts.list") return invoke("accounts:list");
+      if (methodName === "accounts.save") return invokeMutation("accounts:save", { value: args[0] });
+      if (methodName === "accounts.remove") return invokeMutation<void>("accounts:remove", { code: args[0] });
+      if (methodName === "items.list") return invoke("items:list");
+      if (methodName === "items.saveCategory") return invokeMutation("items:category:save", { value: args[0] });
+      if (methodName === "items.addAttribute") return invokeMutation("items:attribute:add", { value: args[0] });
+      if (methodName === "items.renameBrand") return invokeMutation("items:brand:rename", { oldName: args[0], newName: args[1] });
+      if (methodName === "items.deleteBrand") return invokeMutation("items:brand:delete", { name: args[0] });
+      if (methodName === "items.renameCategory") return invokeMutation("items:category:rename", { oldName: args[0], newName: args[1] });
+      if (methodName === "items.deleteCategory") return invokeMutation("items:category:delete", { name: args[0] });
+      if (methodName === "items.save") return invokeMutation("items:save", { value: args[0] });
+      if (methodName === "items.remove") return invokeMutation<void>("items:remove", { code: args[0] });
+      if (methodName === "challans.list") return invoke("challans:list", { kind: args[0] });
+      if (methodName === "challans.post") return invokeMutation("challans:post", { value: args[0] });
+      if (methodName === "challans.update") return invokeMutation("challans:update", { value: args[0] });
+      if (methodName === "challans.remove") return invokeMutation<void>("challans:remove", { number: args[0] });
+      if (methodName === "cheques.list") return invoke("cheques:list");
+      if (methodName === "cheques.save") return invokeMutation("cheques:save", { value: args[0] });
+      if (methodName === "cheques.remove") return invokeMutation<void>("cheques:remove", { number: args[0] });
+      if (methodName === "vouchers.list") return invoke("vouchers:list");
+      if (methodName === "vouchers.save") return invokeMutation("vouchers:save", { value: args[0] });
+      if (methodName === "vouchers.remove") return invokeMutation<void>("vouchers:remove", { number: args[0] });
+      if (methodName === "database.backup") return invoke("database:backup");
+      if (methodName === "database.chooseBackupDirectory") return invoke("database:choose-backup-directory");
+      if (methodName === "database.exportData") return invoke("database:export");
+      if (methodName === "database.openBackups") return invoke<void>("database:open-backups");
+      if (methodName === "database.restore") return invoke("database:restore");
+      if (methodName === "database.backupDirectory") return invoke("database:backup-directory");
+      if (methodName === "database.verify") return invoke("database:verify");
+      throw new Error(`Tauri handler not yet implemented: ${methodName}`);
+    }
+
+    const [namespace, method] = methodName.includes(".")
+      ? methodName.split(/\.(?=[^.]*$)/)
+      : [null, methodName];
+    const owner = namespace
+      ? (window.office as unknown as Record<string, Record<string, unknown>> | undefined)?.[
+          namespace
+        ]
+      : (window.office as unknown as Record<string, unknown> | undefined);
+    const implementation = owner?.[method!];
+
+    if (typeof implementation !== "function") {
+      throw new Error(`Electron office method is unavailable: ${methodName}`);
+    }
+
+    return implementation.apply(owner, args);
+  };
+}
+
+const namespaces = [
+  "auth",
+  "sync",
+  "app",
+  "connection",
+  "device",
+  "security",
+  "server",
+  "users",
+  "presets",
+  "devices",
+  "audit",
+  "database",
+  "reports",
+  "ids",
+  "company",
+  "accounts",
+  "items",
+  "challans",
+  "cheques",
+  "vouchers",
+  "stock",
+  "locations",
+] as const;
+
+const namespaceSet = new Set<string>(namespaces);
+
+function makeNamespace(namespace: string) {
+  return new Proxy(
+    {} as Record<string, BridgeMethod>,
+    {
+      get(_target, property) {
+        if (typeof property !== "string") return undefined;
+        const eventMethod = `${namespace}.${property}`;
+        if (isTauriRuntime() && ["auth.onSessionExpired", "sync.onDataChanged", "app.onScreenshotDownloadComplete"].includes(eventMethod)) {
+          return (callback: (event?: any) => void) => {
+            let active = true;
+            let unlisten: (() => void) | undefined;
+            const eventName = eventMethod === "auth.onSessionExpired" ? "auth:session-expired" : eventMethod === "sync.onDataChanged" ? "sync:data-changed" : "app:screenshot-download-complete";
+            void listen(eventName, (event) => { if (active) callback(event.payload); }).then((dispose) => { if (active) unlisten = dispose; else dispose(); });
+            return () => { active = false; unlisten?.(); };
+          };
+        }
+        return makeForwarder(`${namespace}.${property}`);
+      },
+    },
+  );
+}
+
+/**
+ * Typed compatibility seam for the Electron preload contract. Electron calls
+ * are forwarded unchanged; Tauri methods fail explicitly until ported.
+ */
+export const officeBridge = new Proxy({} as OfficeBridge, {
+  get(_target, property) {
+    if (typeof property !== "string") return undefined;
+    if (namespaceSet.has(property)) return makeNamespace(property);
+    return makeForwarder(property);
+  },
+});

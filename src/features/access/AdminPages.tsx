@@ -1,3 +1,4 @@
+import { officeBridge } from "@/api/officeBridge";
 import { useEffect, useState } from "react";
 import {
   Download,
@@ -51,6 +52,7 @@ import { pageNames, permissionPageNames, permissionPages } from "@/app/navigatio
 import { Field } from "@/components/forms/Fields";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { focusNextFormControlAfterSelection } from "@/lib/form-navigation";
+import { formatDate, formatDateTime } from "@/lib/formatters";
 import { BulkDeleteDialog, TableSelectionToolbar, useRowSelection, useTableActionShortcuts } from "@/components/tables/RowSelection";
 
 export function UserRightsPage({
@@ -98,7 +100,7 @@ export function UserRightsPage({
   const [presetToDelete, setPresetToDelete] = useState("");
   useEffect(() => {
     if (isAdministrator)
-      void window.office.devices
+      void officeBridge.devices
         .list()
         .then(setDevices)
         .catch((error) =>
@@ -111,7 +113,7 @@ export function UserRightsPage({
   }, [isAdministrator]);
   useEffect(() => {
     if (isAdministrator)
-      void window.office.presets
+      void officeBridge.presets
         .list()
         .then(setPresets)
         .catch((error) =>
@@ -124,12 +126,12 @@ export function UserRightsPage({
   }, [isAdministrator]);
   useEffect(() => {
     if (!isAdministrator) return;
-    return window.office.sync.onDataChanged(() => {
-      void window.office.devices
+    return officeBridge.sync.onDataChanged(() => {
+      void officeBridge.devices
         .list()
         .then(setDevices)
         .catch(() => {});
-      void window.office.presets
+      void officeBridge.presets
         .list()
         .then(setPresets)
         .catch(() => {});
@@ -192,11 +194,11 @@ export function UserRightsPage({
     if (!isAdministrator || !deviceUser || !deviceName.trim()) return;
     setIssuingDevice(true);
     try {
-      const issued = await window.office.devices.create({
+      const issued = await officeBridge.devices.create({
         username: deviceUser,
         name: deviceName.trim(),
       });
-      setDevices(await window.office.devices.list());
+      setDevices(await officeBridge.devices.list());
       const file = new Blob([JSON.stringify(issued.bundle, null, 2)], {
         type: "application/json",
       });
@@ -223,8 +225,8 @@ export function UserRightsPage({
   }
   async function revokeDevice(deviceId: string) {
     try {
-      await window.office.devices.revoke(deviceId);
-      setDevices(await window.office.devices.list());
+      await officeBridge.devices.revoke(deviceId);
+      setDevices(await officeBridge.devices.list());
       toast.success("Device access revoked");
     } catch (error) {
       toast.error(
@@ -243,7 +245,7 @@ export function UserRightsPage({
     event.preventDefault();
     try {
       setPresets(
-        await window.office.presets.save({
+        await officeBridge.presets.save({
           name: presetName,
           originalName: presetEditingName || undefined,
           description: presetDescription,
@@ -262,7 +264,7 @@ export function UserRightsPage({
   }
   async function deletePreset() {
     try {
-      setPresets(await window.office.presets.remove(presetToDelete));
+      setPresets(await officeBridge.presets.remove(presetToDelete));
       setPresetToDelete("");
       toast.success("Permission preset removed");
     } catch (error) {
@@ -559,7 +561,7 @@ export function UserRightsPage({
                         </p>
                         <p className="mt-1 text-sm text-muted-foreground">
                           For {device.username} · issued{" "}
-                          {new Date(device.createdAt).toLocaleDateString()}
+                          {formatDate(device.createdAt)}
                         </p>
                       </div>
                       <Badge
@@ -612,7 +614,7 @@ export function UserRightsPage({
                         </TableCell>
                         <TableCell>{device.username}</TableCell>
                         <TableCell className="whitespace-nowrap">
-                          {new Date(device.createdAt).toLocaleDateString()}
+                          {formatDate(device.createdAt)}
                         </TableCell>
                         <TableCell>
                           <Badge
@@ -1002,7 +1004,7 @@ export function AuditLogPage({
 }) {
   const [filter, setFilter] = useState("");
   const [dependencies, setDependencies] = useState<DataDependency[]>([]);
-  const refreshDependencies = () => void window.office.audit.dependencies().then(setDependencies).catch((error) => toast.error(error instanceof Error ? error.message : "Could not load data dependencies"));
+  const refreshDependencies = () => void officeBridge.audit.dependencies().then(setDependencies).catch((error) => toast.error(error instanceof Error ? error.message : "Could not load data dependencies"));
   useEffect(() => {
     refreshDependencies();
   }, []);
@@ -1047,7 +1049,7 @@ export function AuditLogPage({
                 {visible.map((event, index) => (
                   <TableRow key={`${event.eventTime}-${event.action}-${index}`}>
                     <TableCell className="whitespace-nowrap tabular-nums">
-                      {new Date(event.eventTime).toLocaleString()}
+                      {formatDateTime(event.eventTime)}
                     </TableCell>
                     <TableCell>{event.username}</TableCell>
                     <TableCell>

@@ -39,12 +39,16 @@ function initializeSchema(db) {
     CREATE TABLE IF NOT EXISTS user_permission_presets (
       name TEXT PRIMARY KEY, description TEXT NOT NULL, permissions TEXT NOT NULL
     );
+    -- Legacy classification columns stay in SQLite for compatibility with
+    -- existing files; active account and report behavior must not depend on them.
     CREATE TABLE IF NOT EXISTS accounts (
       code TEXT PRIMARY KEY, description TEXT NOT NULL, parent_code TEXT,
       opening_balance NUMERIC NOT NULL DEFAULT 0, opening_balance_side TEXT NOT NULL DEFAULT 'DEBIT',
       account_type TEXT NOT NULL DEFAULT 'UNCLASSIFIED', phone_no TEXT NOT NULL DEFAULT '',
       ntn_number TEXT NOT NULL DEFAULT '', mobile_no TEXT NOT NULL DEFAULT '', gst_no TEXT NOT NULL DEFAULT '',
       address TEXT NOT NULL DEFAULT '', party_type TEXT NOT NULL DEFAULT '', cash_bank TEXT NOT NULL DEFAULT '',
+      bank_name TEXT NOT NULL DEFAULT '', bank_branch TEXT NOT NULL DEFAULT '',
+      system_managed INTEGER NOT NULL DEFAULT 0,
       FOREIGN KEY (parent_code) REFERENCES accounts(code)
     );
     CREATE TABLE IF NOT EXISTS items (
@@ -65,8 +69,7 @@ function initializeSchema(db) {
     CREATE TABLE IF NOT EXISTS cheques (
       number TEXT PRIMARY KEY, bank_code TEXT NOT NULL, cheque_date TEXT NOT NULL,
       party TEXT NOT NULL, amount NUMERIC NOT NULL, status TEXT NOT NULL, manual_id TEXT,
-      direction TEXT NOT NULL DEFAULT '', bank_account_code TEXT NOT NULL DEFAULT '', cleared_date TEXT NOT NULL DEFAULT '',
-      FOREIGN KEY (bank_code) REFERENCES banks(code)
+      direction TEXT NOT NULL DEFAULT '', bank_account_code TEXT NOT NULL DEFAULT '', bank_account_number TEXT NOT NULL DEFAULT '', cleared_date TEXT NOT NULL DEFAULT ''
     );
     CREATE TABLE IF NOT EXISTS cheque_status_history (
       id INTEGER PRIMARY KEY AUTOINCREMENT, cheque_number TEXT NOT NULL,
@@ -84,7 +87,8 @@ function initializeSchema(db) {
     );
     CREATE TABLE IF NOT EXISTS challans (
       number TEXT PRIMARY KEY, type TEXT NOT NULL, date TEXT NOT NULL, party TEXT NOT NULL,
-      location TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', total NUMERIC NOT NULL
+      location TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', total NUMERIC NOT NULL,
+      add_on NUMERIC NOT NULL DEFAULT 0, reduction NUMERIC NOT NULL DEFAULT 0
     );
     CREATE TABLE IF NOT EXISTS challan_lines (
       challan_number TEXT NOT NULL, line_number INTEGER NOT NULL, item_code TEXT, item_label TEXT,
@@ -105,6 +109,8 @@ function initializeSchema(db) {
     CREATE TABLE IF NOT EXISTS voucher_lines (
       voucher_number TEXT NOT NULL, line_number INTEGER NOT NULL, account_code TEXT NOT NULL,
       debit NUMERIC NOT NULL, credit NUMERIC NOT NULL,
+      narration TEXT NOT NULL DEFAULT '',
+      system_generated INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (voucher_number, line_number),
       FOREIGN KEY (voucher_number) REFERENCES vouchers(number),
       FOREIGN KEY (account_code) REFERENCES accounts(code)
@@ -138,6 +144,9 @@ function initializeSchema(db) {
     db.exec('ALTER TABLE items DROP COLUMN stock_type')
   }
   db.exec('DROP TABLE IF EXISTS stock_types')
+  const transferColumns = db.prepare('PRAGMA table_info(stock_transfers)').all().map((column) => column.name)
+  if (!transferColumns.includes('brand')) db.exec("ALTER TABLE stock_transfers ADD COLUMN brand TEXT NOT NULL DEFAULT ''")
+  if (!transferColumns.includes('category')) db.exec("ALTER TABLE stock_transfers ADD COLUMN category TEXT NOT NULL DEFAULT ''")
   for (const table of ['users', 'user_permission_presets']) {
     const rows = db.prepare(`SELECT rowid, permissions FROM ${table}`).all()
     const update = db.prepare(`UPDATE ${table} SET permissions=? WHERE rowid=?`)
@@ -159,7 +168,7 @@ function initializeSchema(db) {
     for (const preset of [
       ['Sales operator', 'Enter sale challans and review related records.', ['Chart of Accounts', 'Items', 'Sale Challans', 'Payment / Receipt (view only)', 'Reports']],
       ['Purchase operator', 'Enter purchase challans and review related records.', ['Chart of Accounts', 'Items', 'Purchase Challans', 'Payment / Receipt (view only)', 'Reports']],
-      ['Cashier / payments', 'Record payments, receipts, and cheque details.', ['Chart of Accounts', 'Banks', 'Cheque Detail', 'Payment / Receipt', 'Reports']],
+      ['Cashier / payments', 'Record payments, receipts, and cheque details.', ['Chart of Accounts', 'Cheque Detail', 'Payment / Receipt', 'Reports']],
       ['Inventory operator', 'Maintain stock setup, opening stock, and transfers.', ['Items', 'Categories', 'Locations', 'Item Opening Balances', 'Transfer', 'Reports']],
     ]) insertPreset.run(preset[0], preset[1], preset[2].join('\u001f'))
   }
@@ -179,11 +188,27 @@ function initializeSchema(db) {
   if (!columns.includes('manual_id')) db.exec('ALTER TABLE cheques ADD COLUMN manual_id TEXT')
   if (!columns.includes('direction')) db.exec("ALTER TABLE cheques ADD COLUMN direction TEXT NOT NULL DEFAULT ''")
   if (!columns.includes('bank_account_code')) db.exec("ALTER TABLE cheques ADD COLUMN bank_account_code TEXT NOT NULL DEFAULT ''")
+  if (!columns.includes('bank_account_number')) db.exec("ALTER TABLE cheques ADD COLUMN bank_account_number TEXT NOT NULL DEFAULT ''")
   if (!columns.includes('cleared_date')) db.exec("ALTER TABLE cheques ADD COLUMN cleared_date TEXT NOT NULL DEFAULT ''")
   const userColumns = db.prepare('PRAGMA table_info(users)').all().map((column) => column.name)
   if (!userColumns.includes('mac_address')) db.exec("ALTER TABLE users ADD COLUMN mac_address TEXT NOT NULL DEFAULT ''")
   const bankColumns = db.prepare('PRAGMA table_info(banks)').all().map((column) => column.name)
   if (!bankColumns.includes('ledger_account_code')) db.exec("ALTER TABLE banks ADD COLUMN ledger_account_code TEXT NOT NULL DEFAULT ''")
+  db.exec("UPDATE cheques SET bank_account_code=(SELECT ledger_account_code FROM banks WHERE banks.code=cheques.bank_code) WHERE bank_account_code='' AND EXISTS(SELECT 1 FROM banks WHERE banks.code=cheques.bank_code AND ledger_account_code<>'')")
+  if (db.prepare('PRAGMA foreign_key_list(cheques)').all().some((row) => row.table === 'banks')) {
+    db.pragma('foreign_keys = OFF')
+    db.exec(`BEGIN IMMEDIATE;
+      ALTER TABLE cheque_status_history RENAME TO cheque_status_history_legacy;
+      ALTER TABLE cheques RENAME TO cheques_legacy;
+      CREATE TABLE cheques (number TEXT PRIMARY KEY, bank_code TEXT NOT NULL DEFAULT '', cheque_date TEXT NOT NULL, party TEXT NOT NULL, amount NUMERIC NOT NULL, status TEXT NOT NULL, manual_id TEXT, direction TEXT NOT NULL DEFAULT '', bank_account_code TEXT NOT NULL DEFAULT '', bank_account_number TEXT NOT NULL DEFAULT '', cleared_date TEXT NOT NULL DEFAULT '');
+      INSERT INTO cheques SELECT number,bank_code,cheque_date,party,amount,status,manual_id,direction,bank_account_code,bank_account_number,cleared_date FROM cheques_legacy;
+      CREATE TABLE cheque_status_history (id INTEGER PRIMARY KEY AUTOINCREMENT, cheque_number TEXT NOT NULL, status TEXT NOT NULL, changed_at TEXT NOT NULL, FOREIGN KEY (cheque_number) REFERENCES cheques(number));
+      INSERT INTO cheque_status_history SELECT id,cheque_number,status,changed_at FROM cheque_status_history_legacy;
+      DROP TABLE cheque_status_history_legacy;
+      DROP TABLE cheques_legacy;
+      COMMIT;`)
+    db.pragma('foreign_keys = ON')
+  }
   const voucherColumns = db.prepare('PRAGMA table_info(vouchers)').all().map((column) => column.name)
   if (!voucherColumns.includes('voucher_type')) db.exec("ALTER TABLE vouchers ADD COLUMN voucher_type TEXT NOT NULL DEFAULT 'VOUCHER'")
   if (!voucherColumns.includes('payment_method')) db.exec("ALTER TABLE vouchers ADD COLUMN payment_method TEXT NOT NULL DEFAULT ''")
@@ -192,17 +217,19 @@ function initializeSchema(db) {
   const legacyVoucherLineMethods = !voucherLineColumns.includes('payment_method')
   if (legacyVoucherLineMethods) db.exec("ALTER TABLE voucher_lines ADD COLUMN payment_method TEXT NOT NULL DEFAULT ''")
   if (!voucherLineColumns.includes('cheque_number')) db.exec("ALTER TABLE voucher_lines ADD COLUMN cheque_number TEXT NOT NULL DEFAULT ''")
+  if (!voucherLineColumns.includes('narration')) db.exec("ALTER TABLE voucher_lines ADD COLUMN narration TEXT NOT NULL DEFAULT ''")
+  if (!voucherLineColumns.includes('system_generated')) db.exec("ALTER TABLE voucher_lines ADD COLUMN system_generated INTEGER NOT NULL DEFAULT 0")
   const accountColumns = db.prepare('PRAGMA table_info(accounts)').all().map((column) => column.name)
   if (!accountColumns.includes('opening_balance_side')) db.exec("ALTER TABLE accounts ADD COLUMN opening_balance_side TEXT NOT NULL DEFAULT 'DEBIT'")
   if (!accountColumns.includes('account_type')) db.exec("ALTER TABLE accounts ADD COLUMN account_type TEXT NOT NULL DEFAULT 'UNCLASSIFIED'")
-  for (const [column, definition] of [['phone_no', "TEXT NOT NULL DEFAULT ''"], ['ntn_number', "TEXT NOT NULL DEFAULT ''"], ['mobile_no', "TEXT NOT NULL DEFAULT ''"], ['gst_no', "TEXT NOT NULL DEFAULT ''"], ['address', "TEXT NOT NULL DEFAULT ''"], ['party_type', "TEXT NOT NULL DEFAULT ''"], ['cash_bank', "TEXT NOT NULL DEFAULT ''"]]) {
+  for (const [column, definition] of [['phone_no', "TEXT NOT NULL DEFAULT ''"], ['ntn_number', "TEXT NOT NULL DEFAULT ''"], ['mobile_no', "TEXT NOT NULL DEFAULT ''"], ['gst_no', "TEXT NOT NULL DEFAULT ''"], ['address', "TEXT NOT NULL DEFAULT ''"], ['party_type', "TEXT NOT NULL DEFAULT ''"], ['cash_bank', "TEXT NOT NULL DEFAULT ''"], ['bank_name', "TEXT NOT NULL DEFAULT ''"], ['bank_branch', "TEXT NOT NULL DEFAULT ''"], ['system_managed', "INTEGER NOT NULL DEFAULT 0"]]) {
     if (!accountColumns.includes(column)) db.exec(`ALTER TABLE accounts ADD COLUMN ${column} ${definition}`)
   }
   if (legacyVoucherLineMethods) {
     const legacyJournalVouchers = db.prepare("SELECT number, payment_method AS paymentMethod, cheque_number AS chequeNumber FROM vouchers WHERE voucher_type='JOURNAL VOUCHER' AND payment_method IN ('CASH','CHEQUE')").all()
     const linesForVoucher = db.prepare('SELECT line_number AS lineNumber, account_code AS accountCode FROM voucher_lines WHERE voucher_number=? ORDER BY line_number')
     const chequeBankAccount = db.prepare('SELECT bank_account_code AS accountCode FROM cheques WHERE number=?')
-    const cashAccountLine = db.prepare("SELECT vl.line_number AS lineNumber FROM voucher_lines vl JOIN accounts a ON a.code=vl.account_code WHERE vl.voucher_number=? AND (a.cash_bank='CASH' OR lower(a.description) LIKE '%cash%') ORDER BY vl.line_number LIMIT 1")
+    const cashAccountLine = db.prepare("SELECT vl.line_number AS lineNumber FROM voucher_lines vl JOIN accounts a ON a.code=vl.account_code WHERE vl.voucher_number=? AND lower(a.description) LIKE '%cash%' ORDER BY vl.line_number LIMIT 1")
     const assignLegacyMethod = db.prepare('UPDATE voucher_lines SET payment_method=?, cheque_number=? WHERE voucher_number=? AND line_number=?')
     for (const voucher of legacyJournalVouchers) {
       const lines = linesForVoucher.all(voucher.number)
@@ -245,10 +272,9 @@ function initializeSchema(db) {
     db.pragma('foreign_keys = ON')
   })
   migrateLegacyAccountCodes()
-  db.exec(`INSERT OR IGNORE INTO accounts(code, description, account_type) VALUES
-    ('1', 'Assets', 'ASSET'), ('2', 'Liabilities', 'LIABILITY'),
-    ('3', 'Revenue', 'INCOME'), ('4', 'Purchase Goods', 'EXPENSE'),
-    ('5', 'Sales', 'INCOME'), ('6', 'Expenses', 'EXPENSE')`)
+  db.exec(`INSERT OR IGNORE INTO accounts(code, description) VALUES
+    ('1', 'Assets'), ('2', 'Liabilities'), ('3', 'Revenue'),
+    ('4', 'Purchase Goods'), ('5', 'Sales'), ('6', 'Expenses')`)
   const itemColumns = db.prepare('PRAGMA table_info(items)').all().map((column) => column.name)
   if (!itemColumns.includes('item_rate')) {
     db.exec('ALTER TABLE items ADD COLUMN item_rate NUMERIC NOT NULL DEFAULT 0')
@@ -285,6 +311,8 @@ function initializeSchema(db) {
   const currentChallanLineColumns = db.prepare('PRAGMA table_info(challan_lines)').all().map((column) => column.name)
   const challanColumns = db.prepare('PRAGMA table_info(challans)').all().map((column) => column.name)
   if (!challanColumns.includes('description')) db.exec("ALTER TABLE challans ADD COLUMN description TEXT NOT NULL DEFAULT ''")
+  if (!challanColumns.includes('add_on')) db.exec('ALTER TABLE challans ADD COLUMN add_on NUMERIC NOT NULL DEFAULT 0')
+  if (!challanColumns.includes('reduction')) db.exec('ALTER TABLE challans ADD COLUMN reduction NUMERIC NOT NULL DEFAULT 0')
   if (!currentChallanLineColumns.includes('discount_percent')) db.exec('ALTER TABLE challan_lines ADD COLUMN discount_percent NUMERIC NOT NULL DEFAULT 0')
   if (!currentChallanLineColumns.includes('discount_amount')) db.exec('ALTER TABLE challan_lines ADD COLUMN discount_amount NUMERIC NOT NULL DEFAULT 0')
   if (!currentChallanLineColumns.includes('brand')) db.exec("ALTER TABLE challan_lines ADD COLUMN brand TEXT NOT NULL DEFAULT ''")
@@ -387,8 +415,9 @@ function replaceDatabaseFileAtomically(activePath, candidatePath, afterReplace =
 function createOfficeStore(db, setSqlAuditActor) {
   const findAccount = db.prepare(`SELECT code, description, parent_code AS parentCode,
     opening_balance AS openingBalance, opening_balance_side AS openingBalanceSide,
-    account_type AS accountType, phone_no AS phoneNo, ntn_number AS ntnNumber, mobile_no AS mobileNo,
-    gst_no AS gstNo, address, party_type AS partyType, cash_bank AS cashBank FROM accounts WHERE code = ?`)
+    phone_no AS phoneNo, ntn_number AS ntnNumber, mobile_no AS mobileNo,
+    gst_no AS gstNo, address, bank_name AS bankName, bank_branch AS bankBranch,
+    system_managed AS systemManaged FROM accounts WHERE code = ?`)
   const audit = db.prepare('INSERT INTO audit_events(event_time, username, action, details) VALUES (?, ?, ?, ?)')
   const now = () => new Date().toISOString()
   let currentUser = 'system'
@@ -581,7 +610,7 @@ function createOfficeStore(db, setSqlAuditActor) {
     const username = required(input.username, 'User name')
     const password = String(input.password || '')
     if (password.length < 8) throw new Error('Password must be at least 8 characters')
-    const permissions = ['Overview', 'Company Profile', 'Chart of Accounts', 'Items', 'Categories', 'Banks', 'Locations', 'Item Opening Balances', 'Transfer', 'Cheque Detail', 'Purchase Challans', 'Sale Challans', 'Journal Voucher', 'Payment / Receipt', 'Reports', 'User Rights', 'Audit Log', 'Database Tools', 'Manual']
+    const permissions = ['Overview', 'Company Profile', 'Chart of Accounts', 'Items', 'Categories', 'Locations', 'Item Opening Balances', 'Transfer', 'Cheque Detail', 'Purchase Challans', 'Sale Challans', 'Journal Voucher', 'Payment / Receipt', 'Reports', 'User Rights', 'Audit Log', 'Database Tools', 'Manual']
     db.prepare('INSERT INTO users(username, password_hash, permissions, is_admin) VALUES (?, ?, ?, 1)').run(username, hashPassword(password), permissions.join('\u001f'))
     currentUser = username
     setSqlAuditActor(currentUser)
@@ -728,7 +757,6 @@ function createOfficeStore(db, setSqlAuditActor) {
   const idDefinitions = {
     account: { table: 'accounts', column: 'code', prefix: 'ACC' },
     item: { table: 'items', column: 'code', prefix: 'ITM' },
-    bank: { table: 'banks', column: 'code', prefix: 'BNK' },
     purchaseChallan: { table: 'challans', column: 'number', prefix: 'PUR', type: 'PURCHASE' },
     saleChallan: { table: 'challans', column: 'number', prefix: 'SAL', type: 'SALE' },
     cheque: { table: 'cheques', column: 'number', prefix: 'CHQ' },
@@ -751,10 +779,26 @@ function createOfficeStore(db, setSqlAuditActor) {
   const nextOfficeId = db.transaction(allocateOfficeId)
 
   function listAccounts() {
-    return db.prepare(`SELECT code, description, parent_code AS parentCode,
+    const accounts = db.prepare(`SELECT code, description, parent_code AS parentCode,
       opening_balance AS openingBalance, opening_balance_side AS openingBalanceSide,
-      account_type AS accountType, phone_no AS phoneNo, ntn_number AS ntnNumber, mobile_no AS mobileNo,
-      gst_no AS gstNo, address, party_type AS partyType, cash_bank AS cashBank FROM accounts ORDER BY rowid`).all()
+      phone_no AS phoneNo, ntn_number AS ntnNumber, mobile_no AS mobileNo,
+      gst_no AS gstNo, address, bank_name AS bankName, bank_branch AS bankBranch,
+      system_managed AS systemManaged FROM accounts ORDER BY rowid`).all()
+    const balances = new Map(accounts.map((account) => [account.code, (account.openingBalanceSide === 'CREDIT' ? -1 : 1) * account.openingBalance]))
+    const apply = (code, amount) => { if (balances.has(code)) balances.set(code, balances.get(code) + amount) }
+    for (const line of db.prepare('SELECT account_code AS code, debit, credit FROM voucher_lines').all()) apply(line.code, line.debit - line.credit)
+    const purchase = db.prepare("SELECT code FROM accounts WHERE description LIKE '%purchase%' ORDER BY rowid LIMIT 1").get()?.code ?? 'Purchases'
+    const sales = db.prepare("SELECT code FROM accounts WHERE description LIKE '%sales%' ORDER BY rowid LIMIT 1").get()?.code ?? 'Sales Revenue'
+    for (const row of db.prepare(`SELECT c.type, c.party, c.total FROM challans c`).all()) {
+      const partyCode = accounts.some((account) => account.code === row.party) ? row.party : ''
+      if (row.type === 'PURCHASE') { apply(purchase, row.total); if (partyCode) apply(partyCode, -row.total) }
+      if (row.type === 'SALE') { if (partyCode) apply(partyCode, row.total); apply(sales, -row.total) }
+    }
+    for (const cheque of db.prepare("SELECT party, bank_account_code AS accountCode, amount, direction FROM cheques WHERE status='CLEARED' AND direction IN ('PAYMENT','RECEIPT') AND cleared_date<>''").all()) {
+      if (cheque.direction === 'PAYMENT') { apply(cheque.party, cheque.amount); apply(cheque.accountCode, -cheque.amount) }
+      else { apply(cheque.accountCode, cheque.amount); apply(cheque.party, -cheque.amount) }
+    }
+    return accounts.map((account) => ({ ...account, closingBalance: balances.get(account.code) ?? 0 }))
   }
 
   function nextAccountCode(parentCode = '') {
@@ -821,22 +865,19 @@ function createOfficeStore(db, setSqlAuditActor) {
       parentCode: input.parentCode ? String(input.parentCode).trim() : null,
       openingBalance: nonNegative(input.openingBalance ?? 0, 'Opening balance'),
       openingBalanceSide: String(input.openingBalanceSide || 'DEBIT').toUpperCase(),
-      accountType: String(input.accountType || 'UNCLASSIFIED').toUpperCase(),
       phoneNo: String(input.phoneNo || ''), ntnNumber: String(input.ntnNumber || ''), mobileNo: String(input.mobileNo || ''),
       gstNo: String(input.gstNo || ''), address: String(input.address || ''),
-      partyType: String(input.partyType || '').toUpperCase(), cashBank: String(input.cashBank || '').toUpperCase(),
+      bankName: String(input.bankName ?? existsBeforeMerge?.bankName ?? ''),
+      bankBranch: String(input.bankBranch ?? existsBeforeMerge?.bankBranch ?? ''),
     }
     const merged = input.__baseline
-      ? mergeConcurrentFields(existsBeforeMerge, input.__baseline, proposed, [['description'], ['parentCode', 'nullable'], ['openingBalance', 'number'], ['openingBalanceSide'], ['accountType'], ['phoneNo'], ['ntnNumber'], ['mobileNo'], ['gstNo'], ['address'], ['partyType'], ['cashBank']], 'account')
+      ? mergeConcurrentFields(existsBeforeMerge, input.__baseline, proposed, [['description'], ['parentCode', 'nullable'], ['openingBalance', 'number'], ['openingBalanceSide'], ['phoneNo'], ['ntnNumber'], ['mobileNo'], ['gstNo'], ['address'], ['bankName'], ['bankBranch']], 'account')
       : proposed
     const description = required(merged.description, 'Description')
     const parentCode = merged.parentCode ? String(merged.parentCode).trim() : null
     const code = requestedCode || nextAccountCode(parentCode || '')
     const exists = findAccount.get(code)
     if (!['DEBIT', 'CREDIT'].includes(merged.openingBalanceSide)) throw new Error('Opening balance side must be debit or credit')
-    if (!['ASSET', 'LIABILITY', 'EQUITY', 'INCOME', 'EXPENSE', 'UNCLASSIFIED'].includes(merged.accountType)) throw new Error('Account type is not supported')
-    if (!['', 'SUPPLIER', 'BANK ACCOUNT'].includes(merged.partyType)) throw new Error('Account Type is not supported')
-    if (!['', 'CASH', 'BANK'].includes(merged.cashBank)) throw new Error('Cash / Bank value is not supported')
     if (parentCode === code) throw new Error('An account cannot be its own parent')
     if (parentCode && !findAccount.get(parentCode)) throw new Error('Parent account does not exist')
     let ancestorCode = parentCode
@@ -846,10 +887,10 @@ function createOfficeStore(db, setSqlAuditActor) {
     }
     const balance = nonNegative(merged.openingBalance, 'Opening balance')
     if (exists) {
-      db.prepare('UPDATE accounts SET description=?, parent_code=?, opening_balance=?, opening_balance_side=?, account_type=?, phone_no=?, ntn_number=?, mobile_no=?, gst_no=?, address=?, party_type=?, cash_bank=? WHERE code=?').run(description, parentCode, balance, merged.openingBalanceSide, merged.accountType, merged.phoneNo, merged.ntnNumber, merged.mobileNo, merged.gstNo, merged.address, merged.partyType, merged.cashBank, code)
+      db.prepare('UPDATE accounts SET description=?, parent_code=?, opening_balance=?, opening_balance_side=?, phone_no=?, ntn_number=?, mobile_no=?, gst_no=?, address=?, bank_name=?, bank_branch=? WHERE code=?').run(description, parentCode, balance, merged.openingBalanceSide, merged.phoneNo, merged.ntnNumber, merged.mobileNo, merged.gstNo, merged.address, merged.bankName, merged.bankBranch, code)
       recordAudit('ACCOUNT_UPDATE', code)
     } else {
-      db.prepare('INSERT INTO accounts(code, description, parent_code, opening_balance, opening_balance_side, account_type, phone_no, ntn_number, mobile_no, gst_no, address, party_type, cash_bank) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(code, description, parentCode, balance, merged.openingBalanceSide, merged.accountType, merged.phoneNo, merged.ntnNumber, merged.mobileNo, merged.gstNo, merged.address, merged.partyType, merged.cashBank)
+      db.prepare('INSERT INTO accounts(code, description, parent_code, opening_balance, opening_balance_side, phone_no, ntn_number, mobile_no, gst_no, address, bank_name, bank_branch) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(code, description, parentCode, balance, merged.openingBalanceSide, merged.phoneNo, merged.ntnNumber, merged.mobileNo, merged.gstNo, merged.address, merged.bankName, merged.bankBranch)
       recordAudit('ACCOUNT_SAVE', code)
     }
     return findAccount.get(code)
@@ -858,8 +899,8 @@ function createOfficeStore(db, setSqlAuditActor) {
   function deleteAccount(code) {
     const child = db.prepare('SELECT 1 FROM accounts WHERE parent_code = ? LIMIT 1').get(code)
     if (child) throw new Error('Delete child accounts first')
-    if (db.prepare('SELECT 1 FROM cheques WHERE party=? OR bank_account_code=? UNION ALL SELECT 1 FROM banks WHERE ledger_account_code=? LIMIT 1').get(code, code, code)) {
-      throw new Error('This account is assigned to a cheque or bank and cannot be deleted')
+    if (db.prepare('SELECT 1 FROM cheques WHERE party=? OR bank_account_code=? LIMIT 1').get(code, code)) {
+      throw new Error('This account is assigned to a cheque and cannot be deleted')
     }
     const result = db.prepare('DELETE FROM accounts WHERE code = ?').run(code)
     if (!result.changes) throw new Error('Account does not exist')
@@ -937,6 +978,23 @@ function createOfficeStore(db, setSqlAuditActor) {
     return { attributes: listItemAttributes(), usage }
   }
 
+  function renameItemBrand(oldName, newName) {
+    const oldValue = required(oldName, 'Brand').trim()
+    const nextValue = required(newName, 'Brand').trim()
+    if (oldValue.toLowerCase() === nextValue.toLowerCase()) return listItemAttributes()
+    if (nextValue.length > 100) throw new Error('Brand names must be 100 characters or fewer')
+    if (!db.prepare('SELECT 1 FROM item_brands WHERE name=?').get(oldValue)) throw new Error('Brand does not exist')
+    db.transaction(() => {
+      db.prepare('INSERT OR IGNORE INTO item_brands(name) VALUES (?)').run(nextValue)
+      db.prepare('UPDATE items SET brand=? WHERE brand=?').run(nextValue, oldValue)
+      db.prepare('INSERT OR IGNORE INTO item_brand_assignments(item_code, brand) SELECT item_code, ? FROM item_brand_assignments WHERE brand=?').run(nextValue, oldValue)
+      db.prepare('DELETE FROM item_brand_assignments WHERE brand=?').run(oldValue)
+      db.prepare('DELETE FROM item_brands WHERE name=?').run(oldValue)
+    })()
+    recordAudit('ITEM_BRAND_RENAME', `${oldValue} → ${nextValue}`)
+    return listItemAttributes()
+  }
+
   function renameItemCategory(oldName, newName) {
     const oldValue = required(oldName, 'Category').trim()
     const nextValue = required(newName, 'Category').trim()
@@ -1011,6 +1069,15 @@ function createOfficeStore(db, setSqlAuditActor) {
   }
 
   function deleteItem(code) {
+    const references = [
+      ['challan line', db.prepare('SELECT COUNT(*) AS count FROM challan_lines WHERE item_code=?').get(code).count],
+      ['stock movement', db.prepare('SELECT COUNT(*) AS count FROM stock_movements WHERE item_code=?').get(code).count],
+      ['stock transfer', db.prepare('SELECT COUNT(*) AS count FROM stock_transfers WHERE item_code=?').get(code).count],
+    ].filter(([, count]) => count > 0)
+    if (references.length) {
+      const summary = references.map(([label, count]) => `${count} ${label}${count === 1 ? '' : 's'}`).join(', ')
+      throw new Error(`Cannot delete item ${code}: it is still referenced by ${summary}. Remove or reassign those records first; linked transaction history must be cleared before the item can be deleted.`)
+    }
     const result = db.prepare('DELETE FROM items WHERE code = ?').run(code)
     if (!result.changes) throw new Error('Item does not exist')
     recordAudit('ITEM_DELETE', code)
@@ -1048,10 +1115,9 @@ function createOfficeStore(db, setSqlAuditActor) {
   }
 
   function getDashboard(userPermissions) {
-    const permissions = new Set(userPermissions || ['Chart of Accounts', 'Items', 'Banks', 'Purchase Challans', 'Sale Challans', 'Reports', 'Transfer', 'Item Opening Balances'])
+    const permissions = new Set(userPermissions || ['Chart of Accounts', 'Items', 'Purchase Challans', 'Sale Challans', 'Reports', 'Transfer', 'Item Opening Balances'])
     const canSeeAccounts = ['Chart of Accounts', 'Purchase Challans', 'Sale Challans', 'Journal Voucher', 'Payment / Receipt', 'Reports'].some((permission) => permissions.has(permission))
     const canSeeItems = ['Items', 'Purchase Challans', 'Sale Challans', 'Reports'].some((permission) => permissions.has(permission))
-    const canSeeBanks = ['Banks', 'Cheque Detail', 'Reports'].some((permission) => permissions.has(permission))
     const canSeePurchases = permissions.has('Purchase Challans') || permissions.has('Reports')
     const canSeeSales = permissions.has('Sale Challans') || permissions.has('Reports')
     const canSeeStock = ['Items', 'Purchase Challans', 'Sale Challans', 'Reports', 'Transfer', 'Item Opening Balances'].some((permission) => permissions.has(permission))
@@ -1059,7 +1125,6 @@ function createOfficeStore(db, setSqlAuditActor) {
     const counts = {
       accounts: canSeeAccounts ? db.prepare('SELECT COUNT(*) AS count FROM accounts').get().count : null,
       items: canSeeItems ? db.prepare('SELECT COUNT(*) AS count FROM items').get().count : null,
-      banks: canSeeBanks ? db.prepare('SELECT COUNT(*) AS count FROM banks').get().count : null,
       purchasesToday: canSeePurchases ? db.prepare("SELECT COALESCE(SUM(total), 0) AS total FROM challans WHERE type='PURCHASE' AND date=?").get(today).total : null,
       salesToday: canSeeSales ? db.prepare("SELECT COALESCE(SUM(total), 0) AS total FROM challans WHERE type='SALE' AND date=?").get(today).total : null,
       challansToday: canSeePurchases || canSeeSales ? db.prepare(`SELECT COUNT(*) AS count FROM challans WHERE date=? AND type IN (${[canSeePurchases && 'PURCHASE', canSeeSales && 'SALE'].filter(Boolean).map(() => '?').join(',')})`).get(today, ...[canSeePurchases && 'PURCHASE', canSeeSales && 'SALE'].filter(Boolean)).count : null,
@@ -1083,8 +1148,8 @@ function createOfficeStore(db, setSqlAuditActor) {
 
   function listChallans(type) {
     const documents = type
-      ? db.prepare('SELECT number, type, date, description, party, location, total FROM challans WHERE type=? ORDER BY date DESC, number DESC').all(type)
-      : db.prepare('SELECT number, type, date, description, party, location, total FROM challans ORDER BY date DESC, number DESC').all()
+      ? db.prepare('SELECT number, type, date, description, party, location, total, add_on AS addOn, reduction FROM challans WHERE type=? ORDER BY date DESC, number DESC').all(type)
+      : db.prepare('SELECT number, type, date, description, party, location, total, add_on AS addOn, reduction FROM challans ORDER BY date DESC, number DESC').all()
     const getLines = db.prepare(`SELECT cl.line_number AS lineNumber, cl.item_code AS itemCode, cl.item_label AS itemLabel,
       cl.quantity, cl.rate, cl.purchase_rate AS purchaseRate,
       CASE WHEN c.type='PURCHASE' THEN CASE WHEN cl.rate>0 THEN cl.purchase_rate*100.0/cl.rate-100 ELSE 0 END
@@ -1140,8 +1205,9 @@ function createOfficeStore(db, setSqlAuditActor) {
   }
 
   function listStockMovements() {
-    return db.prepare(`SELECT id, date, document, type, item_code AS itemCode, location,
-      quantity, rate, amount FROM stock_movements ORDER BY date DESC, id DESC`).all()
+    return db.prepare(`SELECT m.id, m.date, m.document, m.type, m.item_code AS itemCode, m.location,
+      m.quantity, m.rate, m.amount, COALESCE(t.brand, '') AS brand, COALESCE(t.category, '') AS category
+      FROM stock_movements m LEFT JOIN stock_transfers t ON t.transfer_id=m.document ORDER BY m.date DESC, m.id DESC`).all()
   }
 
   function listOpeningBalances() {
@@ -1227,20 +1293,55 @@ function createOfficeStore(db, setSqlAuditActor) {
     const toLocation = knownLocation(input.toLocation, 'Destination location')
     if (fromLocation === toLocation) throw new Error('Source and destination locations must differ')
     const quantity = positive(input.quantity, 'Transfer quantity')
-    const available = getStock(itemCode, fromLocation)
-    if (available < quantity) throw new Error(`Insufficient stock for transfer: ${itemCode} has ${available} at ${fromLocation}`)
     // This transaction already owns the write lock; allocate within it without
     // attempting to start a nested better-sqlite3 transaction.
     const transferId = allocateOfficeId('transfer')
     const date = new Date().toISOString().slice(0, 10)
-    db.prepare(`INSERT INTO stock_transfers(transfer_id, transfer_date, item_code, from_location, to_location, quantity)
-      VALUES (?, ?, ?, ?, ?, ?)`).run(transferId, date, itemCode, fromLocation, toLocation, quantity)
+    db.prepare(`INSERT INTO stock_transfers(transfer_id, transfer_date, item_code, from_location, to_location, quantity, brand, category)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(transferId, date, itemCode, fromLocation, toLocation, quantity, String(input.brand || '').trim(), String(input.category || '').trim())
     const insert = db.prepare(`INSERT INTO stock_movements(date, document, type, item_code, location, quantity, rate, amount)
       VALUES (?, ?, ?, ?, ?, ?, 0, 0)`)
     insert.run(date, transferId, 'TRANSFER OUT', itemCode, fromLocation, -quantity)
     insert.run(date, transferId, 'TRANSFER IN', itemCode, toLocation, quantity)
     recordAudit('STOCK_TRANSFER', `${transferId} · ${itemCode} · ${quantity} · ${fromLocation} → ${toLocation}`)
-    return { transferId, date, itemCode, fromLocation, toLocation, quantity }
+    return { transferId, date, itemCode, fromLocation, toLocation, quantity, brand: String(input.brand || '').trim(), category: String(input.category || '').trim() }
+  })
+
+  const updateTransferTransaction = db.transaction((input) => {
+    const id = required(input.transferId, 'Transfer ID')
+    const old = db.prepare('SELECT transfer_id, transfer_date, item_code, from_location, to_location, quantity FROM stock_transfers WHERE transfer_id=?').get(id)
+    if (!old) throw new Error('Transfer does not exist')
+    const itemCode = required(input.itemCode, 'Item code')
+    if (!db.prepare('SELECT 1 FROM items WHERE code=?').get(itemCode)) throw new Error(`Unknown item: ${itemCode}`)
+    const fromLocation = knownLocation(input.fromLocation, 'Source location')
+    const toLocation = knownLocation(input.toLocation, 'Destination location')
+    if (fromLocation === toLocation) throw new Error('Source and destination locations must differ')
+    const quantity = positive(input.quantity, 'Transfer quantity')
+    db.prepare('DELETE FROM stock_movements WHERE document=? AND type IN (\'TRANSFER OUT\', \'TRANSFER IN\')').run(id)
+    db.prepare('DELETE FROM stock_transfers WHERE transfer_id=?').run(id)
+    if (getStock(itemCode, fromLocation) < quantity) throw new Error(`Insufficient stock for transfer: ${itemCode} has ${getStock(itemCode, fromLocation)} at ${fromLocation}`)
+    db.prepare(`INSERT INTO stock_transfers(transfer_id, transfer_date, item_code, from_location, to_location, quantity, brand, category) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(id, old.transfer_date, itemCode, fromLocation, toLocation, quantity, String(input.brand || '').trim(), String(input.category || '').trim())
+    const insert = db.prepare(`INSERT INTO stock_movements(date, document, type, item_code, location, quantity, rate, amount) VALUES (?, ?, ?, ?, ?, ?, 0, 0)`)
+    insert.run(old.transfer_date, id, 'TRANSFER OUT', itemCode, fromLocation, -quantity)
+    insert.run(old.transfer_date, id, 'TRANSFER IN', itemCode, toLocation, quantity)
+    for (const [checkItem, location] of [[old.item_code, old.from_location], [old.item_code, old.to_location], [itemCode, fromLocation], [itemCode, toLocation]]) {
+      const balance = getStock(checkItem, location)
+      if (balance < 0) throw new Error(`Cannot update transfer: ${checkItem} would have negative stock at ${location}`)
+    }
+    recordAudit('STOCK_TRANSFER_UPDATE', `${id} · ${itemCode} · ${quantity} · ${fromLocation} → ${toLocation}`)
+  })
+
+  const deleteTransferTransaction = db.transaction((id) => {
+    const transfer = db.prepare('SELECT item_code, from_location, to_location FROM stock_transfers WHERE transfer_id=?').get(id)
+    if (!transfer) throw new Error('Transfer does not exist')
+    db.prepare('DELETE FROM stock_movements WHERE document=? AND type IN (\'TRANSFER OUT\', \'TRANSFER IN\')').run(id)
+    db.prepare('DELETE FROM stock_transfers WHERE transfer_id=?').run(id)
+    for (const location of [transfer.from_location, transfer.to_location]) {
+      const balance = getStock(transfer.item_code, location)
+      if (balance < 0) throw new Error(`Cannot delete transfer: ${transfer.item_code} would have negative stock at ${location}`)
+    }
+    recordAudit('STOCK_TRANSFER_DELETE', `${id} · ${transfer.item_code}`)
   })
 
   function listVouchers(types = null) {
@@ -1248,7 +1349,8 @@ function createOfficeStore(db, setSqlAuditActor) {
       ? db.prepare(`SELECT number, date, narration, reference, voucher_type AS type, payment_method AS paymentMethod, cheque_number AS chequeNumber FROM vouchers WHERE voucher_type IN (${types.map(() => '?').join(',')}) ORDER BY date DESC, number DESC`).all(...types)
       : db.prepare(`SELECT number, date, narration, reference, voucher_type AS type, payment_method AS paymentMethod, cheque_number AS chequeNumber FROM vouchers ORDER BY date DESC, number DESC`).all()
     const lines = db.prepare(`SELECT line_number AS lineNumber, account_code AS accountCode, debit, credit,
-      payment_method AS paymentMethod, cheque_number AS chequeNumber
+      payment_method AS paymentMethod, cheque_number AS chequeNumber, narration,
+      (system_generated <> 0) AS systemGenerated
       FROM voucher_lines WHERE voucher_number=? ORDER BY line_number`)
     return headers.map((voucher) => ({ ...voucher, lines: lines.all(voucher.number) }))
   }
@@ -1260,7 +1362,7 @@ function createOfficeStore(db, setSqlAuditActor) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== date) throw new Error('Voucher date must be a real date in yyyy-MM-dd format')
     const type = String(input.type || 'VOUCHER').trim().toUpperCase()
     if (!['VOUCHER', 'JOURNAL VOUCHER', 'PAYMENT', 'RECEIPT'].includes(type)) throw new Error('Voucher type is not supported')
-    if (!Array.isArray(input.lines) || input.lines.length < 2) throw new Error('A balanced voucher needs at least two lines')
+    if (!Array.isArray(input.lines) || input.lines.length < 1) throw new Error('A voucher needs at least one line')
     const lines = input.lines.map((line) => {
       const accountCode = required(line.accountCode, 'Account')
       if (!findAccount.get(accountCode)) throw new Error(`Unknown account: ${accountCode}`)
@@ -1272,15 +1374,25 @@ function createOfficeStore(db, setSqlAuditActor) {
       const chequeNumber = type === 'JOURNAL VOUCHER' && paymentMethod === 'CHEQUE' ? required(line.chequeNumber, 'Cheque ID') : ''
       if (paymentMethod && !['CASH', 'CHEQUE'].includes(paymentMethod)) throw new Error('Cash / Cheque value is not supported')
       if (chequeNumber && !db.prepare('SELECT 1 FROM cheques WHERE number=?').get(chequeNumber)) throw new Error(`Selected cheque ID does not exist: ${chequeNumber}`)
-      return { accountCode, debit, credit, paymentMethod, chequeNumber }
+      return { accountCode, debit, credit, paymentMethod, chequeNumber, narration: String(line.narration || '').trim(), systemGenerated: line.systemGenerated === true }
     })
     const debitTotal = lines.reduce((sum, line) => sum + line.debit, 0)
     const creditTotal = lines.reduce((sum, line) => sum + line.credit, 0)
-    if (Math.abs(debitTotal - creditTotal) > 1e-8) throw new Error('Debit and credit totals must balance')
+    if (type !== 'JOURNAL VOUCHER' && Math.abs(debitTotal - creditTotal) > 1e-8) throw new Error('Debit and credit totals must balance')
     const paymentMethod = ''
     const chequeNumber = ['PAYMENT', 'RECEIPT'].includes(type) && input.chequeNumber ? required(input.chequeNumber, 'Cheque ID') : ''
     if (chequeNumber && !db.prepare('SELECT 1 FROM cheques WHERE number=?').get(chequeNumber)) throw new Error('Selected cheque ID does not exist')
     return { number, date, type, narration: String(input.narration || '').trim(), reference: String(input.reference || '').trim(), paymentMethod, chequeNumber, lines }
+  }
+
+  function voucherSuspenseAccount() {
+    const existing = db.prepare("SELECT code FROM accounts WHERE system_managed=1 AND lower(description)='voucher suspense' ORDER BY code LIMIT 1").get()
+    if (existing) return existing.code
+    const parentCode = db.prepare("SELECT code FROM accounts WHERE parent_code IS NULL AND lower(description)='liabilities' ORDER BY code LIMIT 1").get()?.code ?? ''
+    const code = nextAccountCode(parentCode)
+    db.prepare("INSERT INTO accounts(code,description,parent_code,opening_balance,opening_balance_side,account_type,system_managed) VALUES(?,'Voucher Suspense',?,0,'DEBIT','UNCLASSIFIED',1)").run(code, parentCode || null)
+    recordAudit('VOUCHER_SUSPENSE_ACCOUNT_AUTO_CREATE', code)
+    return code
   }
 
   const saveVoucherTransaction = db.transaction((input) => {
@@ -1294,8 +1406,9 @@ function createOfficeStore(db, setSqlAuditActor) {
       const existingType = getVoucherType(voucher.number)
       if (existingType !== voucher.type) throw new Error('An existing voucher cannot be changed to another voucher type')
       if (input.__baseline) {
-        const current = { ...existing, lines: db.prepare('SELECT account_code AS accountCode, debit, credit, payment_method AS paymentMethod, cheque_number AS chequeNumber FROM voucher_lines WHERE voucher_number=? ORDER BY line_number').all(voucher.number) }
-        const merged = mergeConcurrentFields(current, input.__baseline, voucher, [['date'], ['narration'], ['reference'], ['paymentMethod'], ['chequeNumber'], ['lines', 'lines']], 'voucher')
+        const current = { ...existing, lines: db.prepare('SELECT account_code AS accountCode, debit, credit, payment_method AS paymentMethod, cheque_number AS chequeNumber, narration, 0 AS systemGenerated FROM voucher_lines WHERE voucher_number=? AND system_generated=0 ORDER BY line_number').all(voucher.number) }
+        const baseline = { ...input.__baseline, lines: input.__baseline.lines?.filter((line) => !line.systemGenerated) }
+        const merged = mergeConcurrentFields(current, baseline, voucher, [['date'], ['narration'], ['reference'], ['paymentMethod'], ['chequeNumber'], ['lines', 'lines']], 'voucher')
         voucher = validateVoucher({ ...voucher, ...merged })
       }
       db.prepare('UPDATE vouchers SET date=?, narration=?, reference=?, voucher_type=?, payment_method=?, cheque_number=? WHERE number=?')
@@ -1305,8 +1418,24 @@ function createOfficeStore(db, setSqlAuditActor) {
       db.prepare('INSERT INTO vouchers(number,date,narration,reference,voucher_type,payment_method,cheque_number) VALUES (?,?,?,?,?,?,?)')
         .run(voucher.number, voucher.date, voucher.narration, voucher.reference, voucher.type, voucher.paymentMethod, voucher.chequeNumber)
     }
-    const insert = db.prepare('INSERT INTO voucher_lines(voucher_number,line_number,account_code,debit,credit,payment_method,cheque_number) VALUES (?,?,?,?,?,?,?)')
-    voucher.lines.forEach((line, index) => insert.run(voucher.number, index + 1, line.accountCode, line.debit, line.credit, line.paymentMethod, line.chequeNumber))
+    if (voucher.type === 'JOURNAL VOUCHER') {
+      const debitTotal = voucher.lines.reduce((sum, line) => sum + line.debit, 0)
+      const creditTotal = voucher.lines.reduce((sum, line) => sum + line.credit, 0)
+      const difference = debitTotal - creditTotal
+      if (Math.abs(difference) > 1e-8) {
+        voucher.lines.push({
+          accountCode: voucherSuspenseAccount(),
+          debit: difference < 0 ? -difference : 0,
+          credit: difference > 0 ? difference : 0,
+          paymentMethod: '',
+          chequeNumber: '',
+          narration: 'Automatic balancing adjustment',
+          systemGenerated: true,
+        })
+      }
+    }
+    const insert = db.prepare('INSERT INTO voucher_lines(voucher_number,line_number,account_code,debit,credit,payment_method,cheque_number,narration,system_generated) VALUES (?,?,?,?,?,?,?,?,?)')
+    voucher.lines.forEach((line, index) => insert.run(voucher.number, index + 1, line.accountCode, line.debit, line.credit, line.paymentMethod, line.chequeNumber, line.narration, line.systemGenerated ? 1 : 0))
     recordAudit(exists ? 'VOUCHER_UPDATE' : `${voucher.type.replaceAll(' ', '_')}_POST`, voucher.number)
     return voucher
   })
@@ -1383,16 +1512,13 @@ function createOfficeStore(db, setSqlAuditActor) {
       }
       return { itemCode: itemCode || null, itemLabel: itemCode ? null : itemLabel, quantity, rate, purchaseRate, saleRate, additionalRatePercent: resolvedAdditionalRatePercent, purchaseRateRatioPercent, saleRateRatioPercent, discountPercent, discountAmount, brand: String(line.brand ?? ''), category: String(line.category ?? ''), amount }
     })
-    if (type === 'SALE') {
-      const grouped = new Map()
-      for (const line of lines) if (line.itemCode) grouped.set(line.itemCode, (grouped.get(line.itemCode) || 0) + line.quantity)
-      for (const [itemCode, quantity] of grouped) {
-        if (getStock(itemCode, location) < quantity) throw new Error(`Insufficient stock for ${itemCode} at ${location}`)
-      }
-    }
-    const total = lines.reduce((sum, line) => sum + line.amount, 0)
-    db.prepare('INSERT INTO challans(number, type, date, description, party, location, total) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(number, type, date, description, party, location, total)
+    const lineTotal = lines.reduce((sum, line) => sum + line.amount, 0)
+    const addOn = nonNegative(input.addOn ?? 0, 'Add on')
+    const reduction = nonNegative(input.reduction ?? 0, 'Reduction')
+    if (reduction > lineTotal + addOn) throw new Error('Reduction cannot exceed the challan total after add on')
+    const total = lineTotal + addOn - reduction
+    db.prepare('INSERT INTO challans(number, type, date, description, party, location, total, add_on, reduction) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(number, type, date, description, party, location, total, addOn, reduction)
     const insertLine = db.prepare('INSERT INTO challan_lines(challan_number, line_number, item_code, item_label, quantity, rate, amount, purchase_rate, purchase_rate_percent, sale_rate, sale_rate_percent, discount_percent, discount_amount, brand, category) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
     const insertMovement = db.prepare('INSERT INTO stock_movements(date, document, type, item_code, location, quantity, rate, amount) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
     lines.forEach((line, index) => {
@@ -1401,12 +1527,12 @@ function createOfficeStore(db, setSqlAuditActor) {
       if (line.itemCode) insertMovement.run(date, number, type, line.itemCode, location, signedQuantity, line.amount / line.quantity, Math.sign(signedQuantity) * line.amount)
     })
     recordAudit('CHALLAN_POST', number)
-    return { number, type, date, description, party, location, total, lines }
+    return { number, type, date, description, party, location, addOn, reduction, total, lines }
   })
 
   const updateChallanTransaction = db.transaction((input) => {
     const number = required(input.number, 'Challan number')
-    const existing = db.prepare('SELECT number, type, date, description, party, location FROM challans WHERE number=?').get(number)
+    const existing = db.prepare('SELECT number, type, date, description, party, location, add_on AS addOn, reduction FROM challans WHERE number=?').get(number)
     if (!existing) throw new Error('Challan does not exist')
     const type = existing.type
     if (input.type && String(input.type).toUpperCase() !== type) throw new Error('A challan cannot be changed from purchase to sale or vice versa')
@@ -1418,9 +1544,9 @@ function createOfficeStore(db, setSqlAuditActor) {
       cl.amount, cl.discount_percent AS discountPercent, cl.discount_amount AS discountAmount, cl.brand, cl.category
       FROM challan_lines cl LEFT JOIN items i ON i.code=cl.item_code
       WHERE cl.challan_number=? ORDER BY cl.line_number`).all(type, number) }
-    const proposed = { date: input.date, description: String(input.description || '').trim(), party: input.party, location: input.location, lines: input.lines }
+    const proposed = { date: input.date, description: String(input.description || '').trim(), party: input.party, location: input.location, addOn: input.addOn ?? 0, reduction: input.reduction ?? 0, lines: input.lines }
     const changes = input.__baseline
-      ? mergeConcurrentFields(current, input.__baseline, proposed, [['date'], ['description'], ['party'], ['location'], ['lines', 'lines']], 'challan')
+      ? mergeConcurrentFields(current, input.__baseline, proposed, [['date'], ['description'], ['party'], ['location'], ['addOn'], ['reduction'], ['lines', 'lines']], 'challan')
       : proposed
     const date = required(changes.date, 'Challan date')
     const parsedDate = new Date(`${date}T00:00:00Z`)
@@ -1429,9 +1555,7 @@ function createOfficeStore(db, setSqlAuditActor) {
     const location = knownLocation(changes.location)
     if (!Array.isArray(changes.lines) || changes.lines.length === 0) throw new Error('Add at least one item line')
 
-    // Temporarily remove the old stock effect inside this transaction so the replacement
-    // sale is validated against the balance that would exist after the edit.
-    const oldMovements = db.prepare('SELECT DISTINCT item_code AS itemCode, location FROM stock_movements WHERE document=?').all(number)
+    // Replace the challan's stock movements inside the same transaction.
     db.prepare('DELETE FROM stock_movements WHERE document=?').run(number)
     const lines = changes.lines.map((line, index) => {
       const itemCode = String(line.itemCode || '').trim()
@@ -1477,14 +1601,13 @@ function createOfficeStore(db, setSqlAuditActor) {
       }
       return { itemCode: itemCode || null, itemLabel: itemCode ? null : itemLabel, quantity, rate, purchaseRate, saleRate, additionalRatePercent: resolvedAdditionalRatePercent, purchaseRateRatioPercent, saleRateRatioPercent, discountPercent, discountAmount, brand: String(line.brand ?? ''), category: String(line.category ?? ''), amount }
     })
-    if (type === 'SALE') {
-      const grouped = new Map()
-      for (const line of lines) if (line.itemCode) grouped.set(line.itemCode, (grouped.get(line.itemCode) || 0) + line.quantity)
-      for (const [itemCode, quantity] of grouped) if (getStock(itemCode, location) < quantity) throw new Error(`Insufficient stock for ${itemCode} at ${location}`)
-    }
-    const total = lines.reduce((sum, line) => sum + line.amount, 0)
+    const lineTotal = lines.reduce((sum, line) => sum + line.amount, 0)
+    const addOn = nonNegative(changes.addOn ?? 0, 'Add on')
+    const reduction = nonNegative(changes.reduction ?? 0, 'Reduction')
+    if (reduction > lineTotal + addOn) throw new Error('Reduction cannot exceed the challan total after add on')
+    const total = lineTotal + addOn - reduction
     const description = String(changes.description || '').trim()
-    db.prepare('UPDATE challans SET date=?, description=?, party=?, location=?, total=? WHERE number=?').run(date, description, party, location, total, number)
+    db.prepare('UPDATE challans SET date=?, description=?, party=?, location=?, total=?, add_on=?, reduction=? WHERE number=?').run(date, description, party, location, total, addOn, reduction, number)
     db.prepare('DELETE FROM challan_lines WHERE challan_number=?').run(number)
     const insertLine = db.prepare('INSERT INTO challan_lines(challan_number, line_number, item_code, item_label, quantity, rate, amount, purchase_rate, purchase_rate_percent, sale_rate, sale_rate_percent, discount_percent, discount_amount, brand, category) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
     const insertMovement = db.prepare('INSERT INTO stock_movements(date, document, type, item_code, location, quantity, rate, amount) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
@@ -1493,71 +1616,90 @@ function createOfficeStore(db, setSqlAuditActor) {
       insertLine.run(number, index + 1, line.itemCode, line.itemLabel, line.quantity, line.rate, line.amount, line.purchaseRate, line.purchaseRateRatioPercent, line.saleRate, line.saleRateRatioPercent, line.discountPercent, line.discountAmount, line.brand, line.category)
       if (line.itemCode) insertMovement.run(date, number, type, line.itemCode, location, signedQuantity, line.amount / line.quantity, Math.sign(signedQuantity) * line.amount)
     })
-    const affected = new Map(oldMovements.map((movement) => [`${movement.itemCode}\u0000${movement.location}`, movement]))
-    for (const line of lines) if (line.itemCode) affected.set(`${line.itemCode}\u0000${location}`, { itemCode: line.itemCode, location })
-    for (const movement of affected.values()) if (getStock(movement.itemCode, movement.location) < -1e-9) {
-      throw new Error(`This change would leave ${movement.itemCode} below zero stock at ${movement.location}`)
-    }
     recordAudit('CHALLAN_UPDATE', number)
-    return { number, type, date, description, party, location, total, lines }
+    return { number, type, date, description, party, location, addOn, reduction, total, lines }
   })
 
   const deleteChallanTransaction = db.transaction((numberInput) => {
     const number = required(numberInput, 'Challan number')
-    const existing = db.prepare('SELECT number, type FROM challans WHERE number=?').get(number)
+    const existing = db.prepare('SELECT number FROM challans WHERE number=?').get(number)
     if (!existing) throw new Error('Challan does not exist')
-    const movements = db.prepare('SELECT DISTINCT item_code AS itemCode, location FROM stock_movements WHERE document=?').all(number)
     db.prepare('DELETE FROM stock_movements WHERE document=?').run(number)
-    if (existing.type === 'PURCHASE') {
-      for (const movement of movements) if (getStock(movement.itemCode, movement.location) < -1e-9) {
-        throw new Error(`Cannot delete this purchase: later sales would leave ${movement.itemCode} below zero stock at ${movement.location}`)
-      }
-    }
     db.prepare('DELETE FROM challan_lines WHERE challan_number=?').run(number)
     db.prepare('DELETE FROM challans WHERE number=?').run(number)
     recordAudit('CHALLAN_DELETE', number)
   })
 
   function saveCheque(input) {
-    const existingCheque = db.prepare(`SELECT bank_code AS bankCode, bank_account_code AS bankAccountCode
+    const existingCheque = db.prepare(`SELECT bank_account_code AS bankAccountCode
       FROM cheques WHERE number=?`).get(String(input.number || '').trim())
     let cheque = {
-      number: required(input.number, 'Cheque number'), bankCode: required(input.bankCode, 'Bank'),
+      number: required(input.number, 'Cheque number'),
       date: required(input.date, 'Cheque date'), party: required(input.party, 'Party'),
       amount: positive(input.amount, 'Amount'), status: required(input.status, 'Status').toUpperCase(),
       checkNumber: String(input.checkNumber || ''),
-      direction: String(input.direction || '').toUpperCase(), bankAccountCode: String(input.bankAccountCode || '').trim(), clearedDate: String(input.clearedDate || '').trim(),
+      bankName: input.bankName == null ? null : String(input.bankName), bankBranch: input.bankBranch == null ? null : String(input.bankBranch),
+      direction: String(input.direction || '').toUpperCase(), bankAccountCode: String(input.bankAccountCode || '').trim(), bankAccountNumber: String(input.bankAccountNumber || '').trim(), clearedDate: String(input.clearedDate || '').trim(),
     }
     if (input.__baseline) {
       const current = db.prepare(`SELECT number, bank_code AS bankCode, cheque_date AS date, party, amount,
-        status, manual_id AS checkNumber, direction, bank_account_code AS bankAccountCode, cleared_date AS clearedDate FROM cheques WHERE number=?`).get(cheque.number)
+        status, manual_id AS checkNumber, direction, bank_account_code AS bankAccountCode, bank_account_number AS bankAccountNumber, cleared_date AS clearedDate FROM cheques WHERE number=?`).get(cheque.number)
       const merged = mergeConcurrentFields(current, input.__baseline, cheque,
-        [['bankCode'], ['date'], ['party'], ['amount', 'number'], ['status'], ['checkNumber'], ['direction'], ['bankAccountCode'], ['clearedDate']], 'cheque')
+        [['date'], ['party'], ['amount', 'number'], ['status'], ['checkNumber'], ['direction'], ['bankAccountCode'], ['bankAccountNumber'], ['clearedDate']], 'cheque')
       cheque = { ...cheque, ...merged }
     }
     const chequeDate = new Date(`${cheque.date}T00:00:00Z`)
     if (!/^\d{4}-\d{2}-\d{2}$/.test(cheque.date) || Number.isNaN(chequeDate.getTime()) || chequeDate.toISOString().slice(0, 10) !== cheque.date) throw new Error('Cheque date must be a real date in yyyy-MM-dd format')
-    if (!['PENDING', 'CLEARED', 'RETURNED', 'CANCELLED'].includes(cheque.status)) throw new Error('Cheque status is not supported')
-    const selectedBank = db.prepare('SELECT ledger_account_code AS ledgerAccountCode FROM banks WHERE code=?').get(cheque.bankCode)
-    if (!selectedBank) throw new Error('Selected bank does not exist')
+    if (!['PENDING', 'CLEARED'].includes(cheque.status)) throw new Error('Cheque status is not supported')
     if (cheque.status === 'CLEARED') {
       if (!['PAYMENT', 'RECEIPT'].includes(cheque.direction)) throw new Error('Choose whether this cleared cheque is a payment or receipt')
-      const existingMappedAccount = existingCheque?.bankCode === cheque.bankCode ? existingCheque.bankAccountCode : ''
-      cheque.bankAccountCode = existingMappedAccount || selectedBank.ledgerAccountCode
-      if (!cheque.bankAccountCode) throw new Error('Assign this bank a Chart of Accounts ledger account in Banks before clearing the cheque')
       if (!findAccount.get(cheque.party)) throw new Error('The cheque party must be a Chart of Accounts account')
-      if (!findAccount.get(cheque.bankAccountCode)) throw new Error('The bank ledger account no longer exists; update the bank mapping')
       const clearedDate = new Date(`${cheque.clearedDate}T00:00:00Z`)
       if (!/^\d{4}-\d{2}-\d{2}$/.test(cheque.clearedDate) || Number.isNaN(clearedDate.getTime()) || clearedDate.toISOString().slice(0, 10) !== cheque.clearedDate) throw new Error('Enter a real cheque clearing date in yyyy-MM-dd format')
     }
     return db.transaction(() => {
+      if (input.bankName != null) {
+        const bankName = required(String(input.bankName), 'Bank name')
+        const bankBranch = String(input.bankBranch || '').trim()
+        let parent = db.prepare(`SELECT bank.code FROM accounts bank JOIN accounts assets ON assets.code=bank.parent_code
+          WHERE lower(bank.description)='banks' AND lower(assets.description)='assets' ORDER BY bank.code LIMIT 1`).get()
+        if (!parent) {
+          const assets = db.prepare("SELECT code FROM accounts WHERE lower(description)='assets' ORDER BY code LIMIT 1").get()
+          if (!assets) throw new Error('Create the Assets account before adding bank details')
+          const code = nextAccountCode(assets.code)
+          db.prepare("INSERT INTO accounts(code,description,parent_code,system_managed) VALUES(?,'BANKS',?,1)").run(code, assets.code)
+          recordAudit('BANK_GROUP_AUTO_CREATE', code)
+          parent = { code }
+        }
+        const existingBankAccount = db.prepare(`SELECT code FROM accounts
+          WHERE system_managed=1 AND parent_code=? AND bank_name=? COLLATE NOCASE
+            AND bank_branch=? COLLATE NOCASE LIMIT 1`).get(parent.code, bankName, bankBranch)
+        if (existingBankAccount) {
+          cheque.bankAccountCode = existingBankAccount.code
+          db.prepare('UPDATE accounts SET description=?, bank_name=?, bank_branch=? WHERE code=?')
+            .run(bankBranch ? `${bankName} — ${bankBranch}` : bankName, bankName, bankBranch, cheque.bankAccountCode)
+        } else {
+          cheque.bankAccountCode = nextAccountCode(parent.code)
+          db.prepare(`INSERT INTO accounts(code,description,parent_code,bank_name,bank_branch,system_managed)
+            VALUES(?,?,?,?,?,1)`).run(cheque.bankAccountCode, bankBranch ? `${bankName} — ${bankBranch}` : bankName, parent.code, bankName, bankBranch)
+          recordAudit('BANK_ACCOUNT_AUTO_CREATE', cheque.bankAccountCode)
+        }
+      }
+      const selectedAccount = findAccount.get(cheque.bankAccountCode)
+      const isCashBankAccount = db.prepare(`WITH RECURSIVE cash_bank_accounts(code) AS (
+        SELECT account.code FROM accounts account JOIN accounts root ON root.code=account.parent_code
+        JOIN accounts assets ON assets.code=root.parent_code
+        WHERE lower(root.description)='banks' AND lower(assets.description)='assets'
+        UNION ALL SELECT child.code FROM accounts child JOIN cash_bank_accounts parent ON child.parent_code=parent.code
+      ) SELECT EXISTS(SELECT 1 FROM cash_bank_accounts WHERE code=?) AS is_cash_bank`).get(cheque.bankAccountCode).is_cash_bank
+      if (!selectedAccount || !isCashBankAccount) throw new Error('Select an account under Assets / BANKS in Chart of Accounts')
       const previous = db.prepare('SELECT status FROM cheques WHERE number=?').get(cheque.number)
-      db.prepare(`INSERT INTO cheques(number, bank_code, cheque_date, party, amount, status, manual_id, direction, bank_account_code, cleared_date)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      db.prepare(`INSERT INTO cheques(number, bank_code, cheque_date, party, amount, status, manual_id, direction, bank_account_code, bank_account_number, cleared_date)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(number) DO UPDATE SET bank_code=excluded.bank_code, cheque_date=excluded.cheque_date,
           party=excluded.party, amount=excluded.amount, status=excluded.status, manual_id=excluded.manual_id,
-          direction=excluded.direction, bank_account_code=excluded.bank_account_code, cleared_date=excluded.cleared_date`)
-        .run(cheque.number, cheque.bankCode, cheque.date, cheque.party, cheque.amount, cheque.status, cheque.checkNumber, cheque.direction, cheque.bankAccountCode, cheque.clearedDate)
+          direction=excluded.direction, bank_account_code=excluded.bank_account_code, bank_account_number=excluded.bank_account_number, cleared_date=excluded.cleared_date`)
+        .run(cheque.number, '', cheque.date, cheque.party, cheque.amount, cheque.status, cheque.checkNumber, cheque.direction, cheque.bankAccountCode, cheque.bankAccountNumber, cheque.clearedDate)
       // Status history represents transitions, not ordinary edits to cheque details.
       if (!previous || previous.status !== cheque.status) {
         db.prepare('INSERT INTO cheque_status_history(cheque_number, status, changed_at) VALUES (?, ?, ?)')
@@ -1569,8 +1711,8 @@ function createOfficeStore(db, setSqlAuditActor) {
   }
 
   function listCheques() {
-    return db.prepare(`SELECT number, bank_code AS bankCode, cheque_date AS date, party, amount,
-      status, manual_id AS checkNumber, direction, bank_account_code AS bankAccountCode, cleared_date AS clearedDate FROM cheques ORDER BY cheque_date DESC, number DESC`).all()
+    return db.prepare(`SELECT number, bank_account_code AS bankAccountCode, cheque_date AS date, party, amount,
+      status, manual_id AS checkNumber, direction, bank_account_number AS bankAccountNumber, cleared_date AS clearedDate FROM cheques ORDER BY cheque_date DESC, number DESC`).all()
   }
 
   const deleteChequeTransaction = db.transaction((numberInput) => {
@@ -1586,13 +1728,15 @@ function createOfficeStore(db, setSqlAuditActor) {
     close: () => db.close(), backupTo, exportData, verifyDatabase, recordDatabaseRestore,
     nextId: (entity) => nextOfficeId(entity),
     getDashboard, getCompanyProfile, hasCompanyProfile, saveCompanyProfile, hasAdminToolsPassword, configureAdminToolsPassword, verifyAdminToolsPassword, listAccounts, saveAccount, deleteAccount,
-    listItems, listItemAttributes, listItemCategories, saveItemCategory, saveItemAttribute, itemBrandUsage, deleteItemBrand, renameItemCategory, deleteItemCategory, saveItem, deleteItem, listBanks, saveBank, deleteBank,
+    listItems, listItemAttributes, listItemCategories, saveItemCategory, saveItemAttribute, itemBrandUsage, deleteItemBrand, renameItemBrand, renameItemCategory, deleteItemCategory, saveItem, deleteItem, listBanks, saveBank, deleteBank,
     listChallans, postChallan: (input) => postChallanTransaction(input), updateChallan: (input) => updateChallanTransaction(input), deleteChallan: (number) => deleteChallanTransaction(number),
     getStock, listLocations, saveLocation, deleteLocation, listStockMovements, listOpeningBalances,
     addOpeningBalance: (input) => addOpeningBalanceTransaction(input),
     updateOpeningBalance: (input) => updateOpeningBalanceTransaction(input),
     deleteOpeningBalance: (id) => deleteOpeningBalanceTransaction(id),
     transferStock: (input) => transferStockTransaction(input),
+    updateTransfer: (input) => updateTransferTransaction(input),
+    deleteTransfer: (id) => deleteTransferTransaction(required(id, 'Transfer ID')),
     listVouchers, saveVoucher: (input) => saveVoucherTransaction(input), deleteVoucher, getVoucherType,
     listCheques, saveCheque, deleteCheque: (number) => deleteChequeTransaction(number),
     getChallanType: (number) => db.prepare('SELECT type FROM challans WHERE number=?').get(number)?.type ?? null,

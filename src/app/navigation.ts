@@ -3,8 +3,6 @@ export type Page =
   | "company"
   | "accounts"
   | "items"
-  | "categories"
-  | "banks"
   | "locations"
   | "opening"
   | "transfer"
@@ -28,8 +26,6 @@ export const pageNames: Record<Page, string> = {
   company: "Company Profile",
   accounts: "Chart of Accounts",
   items: "Items",
-  categories: "Categories",
-  banks: "Banks",
   locations: "Locations",
   opening: "Item Opening Balances",
   transfer: "Transfer",
@@ -60,8 +56,6 @@ export const permissionPages: Page[] = [
   "home",
   "accounts",
   "items",
-  "categories",
-  "banks",
   "locations",
   "opening",
   "transfer",

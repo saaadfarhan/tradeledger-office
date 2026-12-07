@@ -35,14 +35,31 @@ export function focusNextFormControl(current: HTMLElement) {
   return true;
 }
 
-export function focusNextFormControlAfterSelection(id?: string, targetId?: string) {
+export function focusNextFormControlAfterSelection(
+  id?: string,
+  targetId?: string,
+  saveWhenNoNext = false,
+) {
   if (!id) return;
   window.requestAnimationFrame(() => {
     if (targetId) {
-      document.getElementById(targetId)?.focus();
-      return;
+      const target = document.getElementById(targetId);
+      if (target instanceof HTMLElement && isAvailableFormControl(target)) {
+        target.focus();
+        return;
+      }
     }
     const current = document.getElementById(id);
-    if (current instanceof HTMLElement) focusNextFormControl(current);
+    if (current instanceof HTMLElement && focusNextFormControl(current)) return;
+    if (saveWhenNoNext) {
+      const dialog = current?.closest<HTMLElement>('[role="dialog"]');
+      const saveAndAdd = dialog?.querySelector<HTMLButtonElement>(
+        "button[data-operator-save-and-add]:not(:disabled)",
+      );
+      const save = dialog?.querySelector<HTMLButtonElement>(
+        "button[data-operator-save]:not(:disabled)",
+      );
+      (saveAndAdd ?? save)?.click();
+    }
   });
 }
