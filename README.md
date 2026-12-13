@@ -1,14 +1,19 @@
 # TradeLedger Office
 
-TradeLedger Office is a desktop application for keeping company accounts, inventory, challans, vouchers, cheques, and reports together. Cash and bank accounts are maintained in the Chart of Accounts. It is an active development project being prepared for a controlled office pilot.
+TradeLedger Office v0.3.1 - Simplified Mode is a desktop application for office operations and simple Udhaar tracking, including company accounts, inventory, challans, vouchers, cheques, and reports. Cash and bank accounts are maintained in the Chart of Accounts. It is not a full accounting suite.
 
 The current desktop runtime is Tauri 2. The interface uses React, TypeScript, Vite, and Tailwind CSS, with a Rust and SQLite backend. The previous Electron runtime remains available as a compatibility path while existing installations move to Tauri. A legacy Java Swing implementation is kept under [`java-app/`](java-app/).
+
+The interface follows the Windows 10 UWP/Metro design language; see [`DESIGN.md`](DESIGN.md) for tokens, typography, adaptive layout, and component rules, and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for bundled font and icon licences.
 
 ## What it includes
 
 - Company profile and printable company branding
 - Chart of Accounts, including cash and bank sub-accounts, items, stock locations, and opening balances
 - Purchase and sales challans, stock transfers, vouchers, payments, and cheque tracking
+- Challans record stock and party activity; they do not create accounting vouchers
+- Simple Journal, Payment, and Receipt voucher entry, without bill-wise allocations
+- Simple Aging Report with Party, Total, Paid, and Remaining; no due-date calculations or aging buckets
 - Ledgers, trial balance, inventory, and other reports with CSV export where available
 - User accounts, page permissions, and an audit log
 - Local SQLite backups, data export, and database integrity checks
@@ -84,7 +89,13 @@ Tauri packages are written under `src-tauri/target/release/bundle/`. Electron co
 
 ## Project status and limits
 
-This is a pilot application, not an accounting-validated replacement for an existing system. Report calculations and business rules need office review before official use. Invoice-level payment allocation, due-date aging, verified legacy data migration, and offline change merging are not implemented. Keep the current office system authoritative until the workflows and results have been checked against approved records.
+### Version 0.3.1: Simplified Mode — Office Operations + Simple Udhaar
+
+The office workflow is **Challan → Simple Payment / Receipt → Cheque Record**. Saving a challan records its stock movement and party details only; no voucher is created automatically. Payment and Receipt are simple voucher entries, with no bill selection or per-bill partial/paid status. Cheque status changes update the cheque record only and do not reverse payment records or modify challans.
+
+The Aging Report summarizes each party as **Party, Total, Paid, Remaining**. The Due Date field may be recorded on a challan for reference, but it is not used in calculations. There are no Days Overdue values, Overdue Only toggle, or aging buckets. TradeLedger Office is not a full accounting suite; review report meaning and totals against authorized office records before official use.
+
+Only three reports are reachable: Party Ledger, Stock Ledger, and Aging Report. Other reports are intentionally disabled per client request; this is not a bug. Shared-office clients depend on the host remaining on, and offline changes do not merge. The live database file is not encrypted by the app. There is no forgot-password flow. Verified legacy data migration and other accounting workflows may still need office review; keep approved records and regular backups authoritative.
 
 Database Tools can restore a separate SQLite file after checking its schema version, SQLite integrity, and foreign-key references. Restore first creates a timestamped safety backup in the configured backup folder. In shared-office mode, restore is available only on the host; remote clients cannot invoke it. The portable JSON export is a data export, not a full backup. The opening-balance check is informational and does not prevent use when the totals differ.
 

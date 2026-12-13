@@ -14,10 +14,12 @@ export const formatDateTime = (value: string) => {
     : new Intl.DateTimeFormat("en-GB", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }).format(parsed);
 };
 
-export const formatMoney = (value: number) =>
-  new Intl.NumberFormat(undefined, {
+export const formatMoney = (value: number) => {
+  const formatted = new Intl.NumberFormat(undefined, {
     maximumFractionDigits: 0,
-  }).format(value);
+  }).format(Math.abs(value));
+  return value < 0 ? `(${formatted})` : formatted;
+};
 
 export const formatQuantity = (value: number) =>
   Number.isFinite(value) && value === 0

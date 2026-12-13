@@ -10,6 +10,7 @@ const LOCAL_TAURI_COMMANDS = new Set([
   "connection:invoke-remote", "device:import-credential", "company:path-for-file",
   "app:quit", "app:can-open-devtools", "app:menu-action",
   "auth:download-bootstrap-request", "auth:authorize-bootstrap",
+  "reports:export-excel",
 ]);
 
 function rpcArguments(command: string, args?: Record<string, unknown>) {
@@ -17,6 +18,7 @@ function rpcArguments(command: string, args?: Record<string, unknown>) {
   const keys: Record<string, string[]> = {
     "stock:quantity": ["itemCode", "location"],
     "reports:export-pdf": ["fileName", "landscape", "content"],
+    "reports:export-excel": ["fileName", "contentBase64"],
     "ids:next": ["entity"],
     "security:unlock": ["password"],
     "server:set-autostart": ["enabled"],
@@ -91,6 +93,7 @@ function makeForwarder(methodName: string): BridgeMethod {
         return invoke<string | null>("company:path-for-file");
       }
       if (methodName === "reports.exportPdf") return invoke("reports:export-pdf", { fileName: args[0], landscape: args[1], content: args[2] });
+      if (methodName === "reports.exportExcel") return invoke("reports:export-excel", { fileName: args[0], contentBase64: args[1] });
       if (methodName === "auth.login") return invoke("auth:login", { value: args[0] });
       if (methodName === "auth.status") return invoke("auth:status");
       if (methodName === "auth.downloadBootstrapRequest") return invoke("auth:download-bootstrap-request", { value: args[0] });

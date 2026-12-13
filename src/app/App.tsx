@@ -7,33 +7,8 @@ import {
   useRef,
   useState,
 } from "react";
-import {
-  ArrowDownToLine,
-  ArrowLeft,
-  ArrowLeftRight,
-  ArrowRight,
-  ArrowUpFromLine,
-  BookOpen,
-  Building2,
-  Command as CommandIcon,
-  Database,
-  FileBarChart,
-  FileClock,
-  Home,
-  Info,
-  Keyboard,
-  LayoutDashboard,
-  LogOut,
-  Menu,
-  Package,
-  PanelLeftClose,
-  PanelLeftOpen,
-  RefreshCw,
-  Search,
-  Settings2,
-  Shield,
-  WalletCards,
-} from "lucide-react";
+import { CommandBar } from "@/components/ui/command-bar";
+import { Mdl2Icon, type Mdl2GlyphName } from "@/components/ui/mdl2-icon";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -68,6 +43,7 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
@@ -100,7 +76,25 @@ import type {
 } from "@/types";
 import { REPORT_NAMES } from "@/lib/report-names";
 import { matchAppKeybinding } from "@/lib/app-keybindings";
-import { duplicatePostingWarnings } from "@/lib/duplicate-posting-warning";
+import {
+  applyTheme,
+  readAccentColor,
+  readContrastMode,
+  readDirection,
+  readTextScale,
+  readThemeMode,
+  resolveThemeMode,
+  saveAccentColor,
+  saveContrastMode,
+  saveDirection,
+  saveTextScale,
+  saveThemeMode,
+  subscribeSystemPreferences,
+  type ContrastMode,
+  type Direction,
+  type TextScale,
+  type ThemeMode,
+} from "@/lib/theme";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -168,44 +162,49 @@ type SearchRecord = {
 
 const navigationGroups: Array<{
   title: string;
-  icon: typeof Home;
+  icon: Mdl2GlyphName;
   pages: Page[];
 }> = [
   {
     title: "Masters",
-    icon: Building2,
+    icon: "dashboard",
     pages: ["accounts", "items"],
   },
   {
     title: "Stockroom",
-    icon: Package,
+    icon: "package",
     pages: ["locations", "opening", "transfer"],
   },
   {
     title: "Daily Work",
-    icon: FileClock,
-    pages: ["purchase", "sale", "journal", "cheques"],
+    icon: "calendarDay",
+    pages: ["purchase", "sale", "payment", "cheques"],
   },
-  { title: "Reports", icon: FileBarChart, pages: ["reports"] },
+  { title: "Reports", icon: "report", pages: ["reports"] },
   {
     title: "Office Admin",
-    icon: Settings2,
+    icon: "admin",
     pages: ["company", "users", "database"],
   },
   {
     title: "Office Tools",
-    icon: Info,
+    icon: "repair",
     pages: ["audit", "settings", "manual", "keybindings"],
   },
 ];
-const reportNavigationItems = [
-  { name: "Party Ledger", icon: BookOpen },
-  { name: "Stock Report", icon: Package },
-  { name: "Aging Report", icon: FileClock },
+const reportNavigationItems: Array<{
+  name: "Party Ledger" | "Stock Ledger" | "Stock Ledger Item Wise" | "Aging Report";
+  label: string;
+  icon: Mdl2GlyphName;
+}> = [
+  { name: "Party Ledger", label: "Party Ledger", icon: "bookOpen" },
+  { name: "Stock Ledger", label: "Stock Movement Ledger", icon: "package" },
+  { name: "Stock Ledger Item Wise", label: "Item-wise Stock Balance", icon: "package" },
+  { name: "Aging Report", label: "Aging Report", icon: "history" },
 ];
 
 const sidebarHeadingClassName =
-  "h-12 rounded-xl border border-transparent px-3 py-3 text-sm font-semibold tracking-normal text-foreground transition-colors hover:bg-muted dark:hover:bg-muted/50 hover:no-underline";
+  "h-12 rounded-[2px] border border-transparent px-4 py-3 text-base font-semibold tracking-normal text-foreground transition-colors hover:bg-muted hover:no-underline";
 const SIDEBAR_PINNED_KEY = "purchase-sale-sidebar-pinned";
 
 function normalizeSearchText(value: string) {
@@ -248,14 +247,12 @@ function recordSearchScore(record: SearchRecord, query: string) {
     purchase: ["purchase-challan"],
     sale: ["sale-challan"],
     cheque: ["cheque"],
-    journal: ["voucher", "journal-voucher"],
-    payment: ["journal-voucher"],
-    receipt: ["journal-voucher"],
+    payment: ["payment-voucher"],
+    receipt: ["payment-voucher"],
     opening: ["opening-balance"],
     transfer: ["transfer"],
     "purchase-challan": ["purchase-challan"],
     "sale-challan": ["sale-challan"],
-    "journal-voucher": ["journal-voucher"],
     "opening-balance": ["opening-balance"],
   };
   if (
@@ -328,13 +325,18 @@ export function App() {
   const [history, setHistory] = useState<Page[]>(["home"]);
   const [historyIndex, setHistoryIndex] = useState(0);
   const [openNavGroup, setOpenNavGroup] = useState("");
-  const [sidebarHovered, setSidebarHovered] = useState(false);
-  const [sidebarFocused, setSidebarFocused] = useState(false);
   const [sidebarPinned, setSidebarPinned] = useState(
     () => window.localStorage.getItem(SIDEBAR_PINNED_KEY) !== "false",
   );
-  const sidebarPointerInteraction = useRef(false);
-  const sidebarExpanded = sidebarHovered || sidebarFocused || sidebarPinned;
+  const [sidebarHovered, setSidebarHovered] = useState(false);
+  const sidebarExpanded = sidebarPinned || sidebarHovered;
+  const [themeMode, setThemeMode] = useState<ThemeMode>(readThemeMode);
+  const [contrastMode, setContrastMode] =
+    useState<ContrastMode>(readContrastMode);
+  const [accentColor, setAccentColor] = useState(readAccentColor);
+  const [textScale, setTextScale] = useState<TextScale>(readTextScale);
+  const [direction, setDirection] = useState<Direction>(readDirection);
+  const resolvedTheme = resolveThemeMode(themeMode);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState("");
@@ -415,14 +417,58 @@ export function App() {
     })();
   }, []);
 
+  const [systemRevision, setSystemRevision] = useState(0);
+
+  useEffect(() => subscribeSystemPreferences(() => {
+    setSystemRevision((revision) => revision + 1);
+  }), []);
+
   useEffect(() => {
-    document.documentElement.classList.remove("dark");
-    document.documentElement.style.colorScheme = "light";
-  }, []);
+    applyTheme(
+      themeMode,
+      contrastMode,
+      accentColor,
+      textScale,
+      direction,
+    );
+    saveThemeMode(themeMode);
+    saveContrastMode(contrastMode);
+    saveAccentColor(accentColor);
+    saveTextScale(textScale);
+    saveDirection(direction);
+  }, [themeMode, contrastMode, accentColor, textScale, direction, systemRevision]);
+
+  // Keep the native Tauri title bar in step with the resolved app theme.
+  useEffect(() => {
+    if (!("__TAURI_INTERNALS__" in window)) return;
+    let cancelled = false;
+    void import("@tauri-apps/api/window")
+      .then(({ getCurrentWindow }) => {
+        if (!cancelled) return getCurrentWindow().setTheme(resolvedTheme);
+      })
+      .catch(() => {
+        // Window theming is best-effort on platforms that do not support it.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [resolvedTheme]);
 
   useEffect(() => {
     window.localStorage.setItem(SIDEBAR_PINNED_KEY, String(sidebarPinned));
   }, [sidebarPinned]);
+
+  // Win10 adaptive behaviour: below the 1008px wide breakpoint the nav pane
+  // collapses to its compact rail; the phone layout (≤640px) uses the sheet.
+  useEffect(() => {
+    const narrow = window.matchMedia("(max-width: 1007px)");
+    const collapse = () => {
+      if (narrow.matches && window.innerWidth > 640) setSidebarPinned(false);
+    };
+    collapse();
+    narrow.addEventListener("change", collapse);
+    return () => narrow.removeEventListener("change", collapse);
+  }, []);
 
   useEffect(() => {
     if (page === "reports") {
@@ -448,7 +494,7 @@ export function App() {
           "company",
           "purchase",
           "sale",
-          "journal",
+          "payment",
           "reports",
         ].some((name) => can(name as Page));
         const [
@@ -470,14 +516,14 @@ export function App() {
           can("accounts") ||
           can("purchase") ||
           can("sale") ||
-          can("reports") ||
-          can("journal")
+          can("payment") ||
+          can("reports")
             ? officeBridge.accounts.list()
             : [],
           can("items") || can("purchase") || can("sale") || can("reports")
             ? officeBridge.items.list()
             : [],
-          can("reports") || (can("purchase") && can("sale"))
+          can("reports") || can("payment") || (can("purchase") && can("sale"))
             ? officeBridge.challans.list()
             : Promise.all([
                 can("purchase")
@@ -487,7 +533,7 @@ export function App() {
                   ? officeBridge.challans.list("SALE")
                   : Promise.resolve([]),
               ]).then((groups) => groups.flat()),
-          can("cheques") || can("journal") || can("reports")
+          can("cheques") || can("payment") || can("reports")
             ? officeBridge.cheques.list()
             : [],
           can("items") ||
@@ -508,7 +554,9 @@ export function App() {
           can("locations")
             ? officeBridge.stock.movements()
             : [],
-          can("reports") || can("journal") ? officeBridge.vouchers.list() : [],
+          can("reports") || can("payment")
+            ? officeBridge.vouchers.list()
+            : [],
         ]);
         setDashboard(summary);
         if (profile) setCompanyProfile(profile);
@@ -910,32 +958,32 @@ export function App() {
   }, [page, session]);
 
   const nav = [
-    { id: "home" as const, label: "Home", icon: LayoutDashboard },
-    { id: "company" as const, label: "Company Profile", icon: Building2 },
-    { id: "accounts" as const, label: "Chart of Accounts", icon: Building2 },
-    { id: "items" as const, label: "Items", icon: Package },
-    { id: "locations" as const, label: "Locations", icon: Package },
+    { id: "home" as const, label: "Home", icon: "home" as Mdl2GlyphName },
+    { id: "company" as const, label: "Company Profile", icon: "building" as Mdl2GlyphName },
+    { id: "accounts" as const, label: "Chart of Accounts", icon: "bank" as Mdl2GlyphName },
+    { id: "items" as const, label: "Items", icon: "package" as Mdl2GlyphName },
+    { id: "locations" as const, label: "Locations", icon: "mapPin" as Mdl2GlyphName },
     {
       id: "opening" as const,
       label: "Opening Balances",
-      icon: ArrowDownToLine,
+      icon: "calculator" as Mdl2GlyphName,
     },
-    { id: "transfer" as const, label: "Transfer", icon: ArrowLeftRight },
-    { id: "cheques" as const, label: "Cheque Detail", icon: WalletCards },
-    { id: "journal" as const, label: "Payment / Receipt", icon: WalletCards },
+    { id: "transfer" as const, label: "Transfer", icon: "arrowLeftRight" as Mdl2GlyphName },
+    { id: "cheques" as const, label: "Cheque Detail", icon: "walletCards" as Mdl2GlyphName },
+    { id: "payment" as const, label: "Payment / Receipt", icon: "paymentCards" as Mdl2GlyphName },
     {
       id: "purchase" as const,
       label: "Purchase Challans",
-      icon: ArrowDownToLine,
+      icon: "download" as Mdl2GlyphName,
     },
-    { id: "sale" as const, label: "Sale Challans", icon: ArrowUpFromLine },
-    { id: "reports" as const, label: "Reports", icon: FileBarChart },
-    { id: "users" as const, label: "User Rights", icon: Shield },
-    { id: "audit" as const, label: "Audit Log", icon: FileClock },
-    { id: "database" as const, label: "Database Tools", icon: Database },
-    { id: "settings" as const, label: "Settings", icon: Settings2 },
-    { id: "manual" as const, label: "Manual", icon: BookOpen },
-    { id: "keybindings" as const, label: "Keybindings", icon: Keyboard },
+    { id: "sale" as const, label: "Sale Challans", icon: "upload" as Mdl2GlyphName },
+    { id: "reports" as const, label: "Reports", icon: "report" as Mdl2GlyphName },
+    { id: "users" as const, label: "User Rights", icon: "permissions" as Mdl2GlyphName },
+    { id: "audit" as const, label: "Audit Log", icon: "history" as Mdl2GlyphName },
+    { id: "database" as const, label: "Database Tools", icon: "database" as Mdl2GlyphName },
+    { id: "settings" as const, label: "Settings", icon: "settings" as Mdl2GlyphName },
+    { id: "manual" as const, label: "Manual", icon: "bookOpen" as Mdl2GlyphName },
+    { id: "keybindings" as const, label: "Keybindings", icon: "keyboard" as Mdl2GlyphName },
   ];
 
   if (authLoading)
@@ -1030,13 +1078,13 @@ export function App() {
       },
     })),
     ...vouchers
-      .filter((row) => row.type === "JOURNAL VOUCHER" || row.type === "VOUCHER")
+      .filter((row) => ["PAYMENT", "RECEIPT"].includes(row.type))
       .map((row) => {
         return {
-          page: "journal" as const,
+          page: "payment" as const,
           title: `${row.number} — ${row.narration || row.type}`,
           detail: `${row.type} · ${row.date}`,
-          kind: "journal-voucher",
+          kind: "payment-voucher",
           fields: {
             number: row.number,
             type: row.type,
@@ -1111,11 +1159,7 @@ export function App() {
       label: "Challans",
       kinds: ["purchase-challan", "sale-challan"],
     },
-    {
-      key: "vouchers",
-      label: "Vouchers",
-      kinds: ["voucher", "journal-voucher"],
-    },
+    { key: "payments", label: "Payments / Receipts", kinds: ["payment-voucher"] },
     { key: "cheques", label: "Cheques", kinds: ["cheque"] },
     {
       key: "stock",
@@ -1141,19 +1185,19 @@ export function App() {
       className="h-auto w-full justify-start rounded-none px-4 py-3 text-left hover:bg-muted/60"
       onClick={() => navigate(record.page)}
     >
-      <Search className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+      <Mdl2Icon name="search" className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
       <span className="min-w-0 flex-1">
         <span className="block truncate text-sm font-medium text-foreground">
           {record.title}
         </span>
-        <span className="mt-0.5 block truncate text-xs text-muted-foreground">
+        <span className="mt-0.5 block truncate text-sm text-muted-foreground">
           {record.detail}
         </span>
       </span>
       <Badge variant="outline" className="hidden shrink-0 sm:inline-flex">
         {record.kind.replaceAll("-", " ")}
       </Badge>
-      <ArrowRight className="size-4 shrink-0 text-muted-foreground" />
+      <Mdl2Icon name="arrowRight" className="size-4 shrink-0 text-muted-foreground" />
     </Button>
   );
   const paletteTerms = normalizeSearchText(paletteQuery)
@@ -1191,144 +1235,156 @@ export function App() {
     <ContextMenu>
       <ContextMenuTrigger className="block min-h-svh select-text">
         <div className="flex h-svh min-h-0 flex-col overflow-hidden bg-canvas text-canvas-foreground">
-          <header className="app-header flex h-14 shrink-0 items-center gap-2 border-b border-primary/70 bg-primary px-3 text-primary-foreground sm:gap-3 sm:px-5">
+          <header className="flex h-12 shrink-0 items-center gap-1.5 border-b border-border bg-card px-2.5 text-foreground sm:gap-2 sm:px-3">
             <Button
-              className="md:hidden"
+              className="min-[641px]:hidden"
               variant="ghost"
-              size="icon-sm"
-              aria-label="Open navigation"
-              onClick={() => setMobileNavOpen(true)}
+              size="icon"
+              aria-label="Toggle navigation pane"
+              aria-expanded={mobileNavOpen}
+              onClick={() => setMobileNavOpen((open) => !open)}
             >
-              <Menu />
+              <Mdl2Icon name="menu" />
             </Button>
-            <div className="flex min-w-0 shrink-0 items-center gap-2">
-              {companyLogo && (
-                <div className="grid size-8 shrink-0 place-items-center overflow-hidden rounded-lg bg-muted">
-                  <img
-                    src={companyLogo}
-                    alt=""
-                    className="size-7 object-contain"
-                  />
-                </div>
-              )}
-              <p className="max-w-24 truncate text-xs font-semibold leading-tight sm:max-w-48 sm:text-sm">
-                {companyProfile?.name || "TradeLedger Office"}
-              </p>
-            </div>
-            <Separator
-              orientation="vertical"
-              className="mx-1 h-5 data-vertical:self-center"
-            />
-            <div className="hidden shrink-0 items-center gap-0.5 sm:flex">
+            <Button
+              className="hidden min-[641px]:inline-flex"
+              variant="ghost"
+              size="icon"
+              aria-label={sidebarPinned ? "Collapse navigation pane" : "Expand navigation pane"}
+              aria-expanded={sidebarPinned}
+              title={sidebarPinned ? "Collapse navigation pane" : "Expand navigation pane"}
+              onClick={() => setSidebarPinned((pinned) => !pinned)}
+            >
+              <Mdl2Icon name="menu" />
+            </Button>
+            <div className="flex shrink-0 items-center gap-0.5">
               <Button
-                className="hidden sm:inline-flex"
                 variant="ghost"
-                size="icon-sm"
+                size="icon"
                 aria-label="Back"
                 title="Back (Alt+Left)"
                 disabled={historyIndex === 0}
                 onClick={goBack}
               >
-                <ArrowLeft />
+                <Mdl2Icon name="arrowLeft" />
               </Button>
               <Button
                 className="hidden sm:inline-flex"
                 variant="ghost"
-                size="icon-sm"
+                size="icon"
                 aria-label="Forward"
                 title="Forward (Alt+Right)"
                 disabled={historyIndex >= history.length - 1}
                 onClick={goForward}
               >
-                <ArrowRight />
+                <Mdl2Icon name="arrowRight" />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label="Home"
+                title="Home"
+                onClick={() => navigate("home")}
+              >
+                <Mdl2Icon name="home" />
               </Button>
             </div>
-            <h1 className="min-w-0 flex-1 truncate px-1 text-sm font-semibold tracking-tight sm:px-2">
-              {pageNames[page]}
-            </h1>
-            <div className="flex shrink-0 items-center gap-0.5">
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label="Navigation commands"
-                title="Navigation commands (Win+K on Windows, Ctrl+K on Linux, Command+K on macOS)"
-                onClick={() => {
-                  setPaletteQuery("");
-                  setPaletteOpen(true);
-                }}
-              >
-                <CommandIcon />
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label="Global search"
-                title="Global search (Ctrl+Shift+F)"
-                onClick={openGlobalSearch}
-              >
-                <Search />
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label="Reload application"
-                title="Reload application (Ctrl+R)"
-                onClick={() => runMenuAction("reload")}
-              >
-                <RefreshCw />
-              </Button>
-              <Button
-                className="hidden sm:inline-flex"
-                variant="ghost"
-                size="icon-sm"
-                aria-label="Manual"
-                title="Manual"
-                onClick={() => navigate("manual")}
-              >
-                <BookOpen />
-              </Button>
-              <Button
-                className="hidden sm:inline-flex"
-                variant="ghost"
-                size="icon-sm"
-                aria-label="Keybindings"
-                title="Keybindings (F1)"
-                onClick={() => navigate("keybindings")}
-              >
-                <Keyboard />
-              </Button>
-              <Button
-                className="hidden sm:inline-flex"
-                variant="ghost"
-                size="icon-sm"
-                aria-label="About"
-                title="About"
-                onClick={() => setAboutOpen(true)}
-              >
-                <Building2 />
-              </Button>
+            <Separator
+              orientation="vertical"
+              className="mx-1 h-4 data-vertical:self-center"
+            />
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              {companyLogo && (
+                <div className="hidden size-7 shrink-0 place-items-center overflow-hidden rounded-[2px] bg-muted sm:grid">
+                  <img
+                    src={companyLogo}
+                    alt=""
+                    className="size-6 object-contain"
+                  />
+                </div>
+              )}
+              <span className="hidden max-w-48 truncate text-sm text-muted-foreground lg:inline">
+                {companyProfile?.name || "TradeLedger Office"}
+              </span>
+              <span className="hidden text-muted-foreground/50 lg:inline">/</span>
+              <h1 className="min-w-0 truncate text-sm font-semibold tracking-tight sm:text-base">
+                {pageNames[page]}
+              </h1>
             </div>
-            <Badge
-              variant="secondary"
-              className="hidden shrink-0 sm:inline-flex"
-            >
-              {session.username}
-            </Badge>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label="Log out"
-              title="Log out"
-              onClick={() => setConfirmAction("logout")}
-            >
-              <LogOut />
-            </Button>
+            <CommandBar
+              primary={[
+                {
+                  id: "search",
+                  label: "Global search",
+                  icon: "search",
+                  shortcut: "Ctrl+Shift+F",
+                  onSelect: openGlobalSearch,
+                },
+                {
+                  id: "commands",
+                  label: "Navigation commands",
+                  icon: "command",
+                  shortcut: "Ctrl+K",
+                  onSelect: () => {
+                    setPaletteQuery("");
+                    setPaletteOpen(true);
+                  },
+                },
+                {
+                  id: "reload",
+                  label: "Reload application",
+                  icon: "refresh",
+                  shortcut: "Ctrl+R",
+                  onSelect: () => runMenuAction("reload"),
+                },
+              ]}
+              secondary={[
+                {
+                  id: "theme",
+                  label:
+                    resolvedTheme === "dark"
+                      ? "Switch to light mode"
+                      : "Switch to dark mode",
+                  icon: resolvedTheme === "dark" ? "sun" : "moon",
+                  onSelect: () =>
+                    setThemeMode(resolvedTheme === "dark" ? "light" : "dark"),
+                },
+                {
+                  id: "manual",
+                  label: "User manual",
+                  icon: "bookOpen",
+                  onSelect: () => navigate("manual"),
+                },
+                {
+                  id: "keybindings",
+                  label: "Keybindings",
+                  icon: "keyboard",
+                  shortcut: "F1",
+                  onSelect: () => navigate("keybindings"),
+                },
+                {
+                  id: "about",
+                  label: "About TradeLedger Office",
+                  icon: "info",
+                  separatorBefore: true,
+                  onSelect: () => setAboutOpen(true),
+                },
+                {
+                  id: "logout",
+                  label: `Sign out (${session.username})`,
+                  icon: "signOut",
+                  variant: "destructive",
+                  separatorBefore: true,
+                  onSelect: () => setConfirmAction("logout"),
+                },
+              ]}
+            />
           </header>
           <div className="flex min-h-0 flex-1">
             <Sheet open={mobileNavOpen} onOpenChange={setMobileNavOpen}>
               <SheetContent
                 side="left"
-                className="app-sidebar w-[min(19rem,88vw)] gap-0 bg-sidebar p-0 text-sidebar-foreground md:hidden"
+                className="app-sidebar w-[min(21rem,90vw)] gap-0 bg-sidebar p-0 text-sidebar-foreground min-[641px]:hidden"
               >
                 <SheetHeader className="border-b pr-12">
                   <SheetTitle>
@@ -1343,13 +1399,13 @@ export function App() {
                   <Button
                     variant={page === "home" ? "secondary" : "ghost"}
                     aria-current={page === "home" ? "page" : undefined}
-                    className="mb-2 h-11 justify-start gap-3 rounded-lg px-3"
+                    className="mb-2 h-12 justify-start gap-3 rounded-[2px] px-4 text-base"
                     onClick={() => {
                       navigate("home");
                       setMobileNavOpen(false);
                     }}
                   >
-                    <LayoutDashboard />
+                    <Mdl2Icon name="dashboard" />
                     Home
                   </Button>
                   <Accordion
@@ -1375,14 +1431,14 @@ export function App() {
                           <AccordionTrigger
                             className={`${sidebarHeadingClassName} flex items-center gap-3 ${isReports && page === "reports" ? "border-primary bg-secondary text-secondary-foreground" : ""}`}
                           >
-                            <group.icon data-icon="inline-start" />
+                            <Mdl2Icon name={group.icon} data-icon="inline-start" />
                             {group.title}
                           </AccordionTrigger>
                           <AccordionContent className="pb-2 pt-1">
                             <div className="flex flex-col gap-1 px-1">
                               {isReports
                                 ? reportNavigationItems.map(
-                                    ({ name, icon: Icon }) => (
+                                    ({ name, label, icon }) => (
                                       <Button
                                         key={name}
                                         variant={
@@ -1397,7 +1453,7 @@ export function App() {
                                             ? "page"
                                             : undefined
                                         }
-                                        className="h-11 justify-start gap-3 rounded-lg px-3"
+                                        className="h-12 justify-start gap-3 rounded-[2px] px-4 text-base"
                                         onClick={() => {
                                           setSelectedReport(name);
                                           setOpenNavGroup(group.title);
@@ -1405,12 +1461,12 @@ export function App() {
                                           setMobileNavOpen(false);
                                         }}
                                       >
-                                        <Icon data-icon="inline-start" />
-                                        {name}
+                                        <Mdl2Icon name={icon} data-icon="inline-start" />
+                                        {label}
                                       </Button>
                                     ),
                                   )
-                                : entries.map(({ id, label, icon: Icon }) => (
+                                : entries.map(({ id, label, icon }) => (
                                     <Button
                                       key={id}
                                       variant={
@@ -1419,14 +1475,14 @@ export function App() {
                                       aria-current={
                                         page === id ? "page" : undefined
                                       }
-                                      className="h-11 justify-start gap-3 rounded-lg px-3"
+                                      className="h-12 justify-start gap-3 rounded-[2px] px-4 text-base"
                                       onClick={() => {
                                         setOpenNavGroup(group.title);
                                         navigate(id);
                                         setMobileNavOpen(false);
                                       }}
                                     >
-                                      <Icon data-icon="inline-start" />
+                                      <Mdl2Icon name={icon} data-icon="inline-start" />
                                       {label}
                                     </Button>
                                   ))}
@@ -1441,36 +1497,14 @@ export function App() {
             </Sheet>
             <aside
               aria-label="Main navigation"
-              className={`relative hidden shrink-0 transition-[width] duration-200 md:block ${sidebarExpanded ? "w-60" : "w-16"}`}
+              onMouseEnter={() => {
+                if (!sidebarPinned) setSidebarHovered(true);
+              }}
+              onMouseLeave={() => setSidebarHovered(false)}
+              className={`relative hidden shrink-0 transition-[width] duration-200 min-[641px]:block ${sidebarPinned ? "w-80" : "w-12"}`}
             >
-              <div
-                className="app-sidebar flex h-full w-full flex-col overflow-hidden border-r border-sidebar-border bg-sidebar p-3 text-sidebar-foreground"
-                onMouseEnter={() => setSidebarHovered(true)}
-                onMouseLeave={() => setSidebarHovered(false)}
-                onPointerDownCapture={() => {
-                  sidebarPointerInteraction.current = true;
-                  setSidebarFocused(false);
-                }}
-                onKeyDownCapture={() => {
-                  sidebarPointerInteraction.current = false;
-                  setSidebarFocused(true);
-                }}
-                onFocusCapture={() => {
-                  if (!sidebarPointerInteraction.current) {
-                    setSidebarFocused(true);
-                  }
-                }}
-                onBlurCapture={(event) => {
-                  if (
-                    !event.currentTarget.contains(
-                      event.relatedTarget as Node | null,
-                    )
-                  ) {
-                    setSidebarFocused(false);
-                  }
-                }}
-              >
-                <div className="relative min-h-0 flex-1 overflow-hidden">
+              <div className={`app-sidebar flex h-full w-full flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground ${sidebarPinned ? "overflow-hidden p-2.5" : "overflow-visible p-1"} ${sidebarHovered ? "relative z-30" : ""}`}>
+                <div className="relative min-h-0 flex-1 overflow-visible">
                   <div
                     aria-hidden={sidebarExpanded}
                     inert={sidebarExpanded}
@@ -1484,7 +1518,7 @@ export function App() {
                         title="Home"
                         onClick={() => navigate("home")}
                       >
-                        <LayoutDashboard />
+                        <Mdl2Icon name="home" />
                       </Button>
                       {navigationGroups.map((group) => {
                         if (group.title === "Reports") {
@@ -1501,7 +1535,7 @@ export function App() {
                               title="Reports"
                               onClick={() => navigate("reports")}
                             >
-                              <FileBarChart />
+                              <Mdl2Icon name="report" />
                             </Button>
                           ) : null;
                         }
@@ -1519,19 +1553,21 @@ export function App() {
                             aria-label={group.title}
                             title={group.title}
                             onClick={() => {
+                              setSidebarPinned(true);
                               setOpenNavGroup(group.title);
                             }}
                           >
-                            <group.icon />
+                            <Mdl2Icon name={group.icon} />
                           </Button>
                         );
                       })}
                     </div>
                   </div>
                   <div
+                    data-sidebar-hover-panel
                     aria-hidden={!sidebarExpanded}
                     inert={!sidebarExpanded}
-                    className={`absolute inset-y-0 left-0 w-54 overflow-x-hidden overflow-y-auto px-1 transition-opacity duration-150 ${sidebarExpanded ? "opacity-100" : "pointer-events-none opacity-0"}`}
+                    className={`absolute inset-y-0 left-0 z-10 overflow-x-hidden overflow-y-auto bg-sidebar px-0.5 transition-opacity duration-150 ${sidebarPinned ? "w-full" : "w-80 border-r border-sidebar-border shadow-lg"} ${sidebarExpanded ? "opacity-100" : "pointer-events-none opacity-0"}`}
                   >
                     <>
                       <div className="border-b border-border">
@@ -1541,7 +1577,7 @@ export function App() {
                           className={`${sidebarHeadingClassName} flex w-full items-center justify-start gap-3`}
                           onClick={() => navigate("home")}
                         >
-                          <LayoutDashboard />
+                          <Mdl2Icon name="home" />
                           Home
                         </Button>
                       </div>
@@ -1570,14 +1606,14 @@ export function App() {
                               <AccordionTrigger
                                 className={`${sidebarHeadingClassName} flex items-center gap-3 ${(isReports && page === "reports") || entries.some(({ id }) => page === id) ? "border-primary bg-secondary text-secondary-foreground" : ""}`}
                               >
-                                <group.icon data-icon="inline-start" />
+                                <Mdl2Icon name={group.icon} data-icon="inline-start" />
                                 {group.title}
                               </AccordionTrigger>
                               <AccordionContent className="pb-3 pt-2">
                                 <div className="flex flex-col gap-1 px-1">
                                   {isReports
                                     ? reportNavigationItems.map(
-                                        ({ name, icon: Icon }) => (
+                                        ({ name, label, icon }) => (
                                           <Button
                                             key={name}
                                             variant={
@@ -1592,20 +1628,20 @@ export function App() {
                                                 ? "page"
                                                 : undefined
                                             }
-                                            className="h-11 justify-start gap-3 rounded-lg px-3 text-sm"
+                                            className="h-12 justify-start gap-3 rounded-[2px] px-4 text-base"
                                             onClick={() => {
                                               setSelectedReport(name);
                                               setOpenNavGroup(group.title);
                                               navigate("reports");
                                             }}
                                           >
-                                            <Icon data-icon="inline-start" />
-                                            {name}
+                                            <Mdl2Icon name={icon} data-icon="inline-start" />
+                                            {label}
                                           </Button>
                                         ),
                                       )
                                     : entries.map(
-                                        ({ id, label, icon: Icon }) => (
+                                        ({ id, label, icon }) => (
                                           <Button
                                             key={id}
                                             variant={
@@ -1616,13 +1652,13 @@ export function App() {
                                             aria-current={
                                               page === id ? "page" : undefined
                                             }
-                                            className="h-11 justify-start gap-3 rounded-lg px-3 text-sm"
+                                            className="h-12 justify-start gap-3 rounded-[2px] px-4 text-base"
                                             onClick={() => {
                                               setOpenNavGroup(group.title);
                                               navigate(id);
                                             }}
                                           >
-                                            <Icon data-icon="inline-start" />
+                                            <Mdl2Icon name={icon} data-icon="inline-start" />
                                             {label}
                                           </Button>
                                         ),
@@ -1636,31 +1672,46 @@ export function App() {
                     </>
                   </div>
                 </div>
-                <div
-                  className={`mt-auto flex shrink-0 border-t border-border pt-3 ${sidebarExpanded ? "justify-end" : "justify-center"}`}
-                >
+                <div className={`mt-auto flex shrink-0 flex-col gap-1 border-t border-border pt-2 ${sidebarHovered ? "absolute bottom-2 left-2.5 z-10 w-80 bg-sidebar" : ""}`}>
+                  {permittedNav.some(({ id }) => id === "settings") && (
+                    <Button
+                      variant={page === "settings" ? "secondary" : "ghost"}
+                      size={sidebarExpanded ? "default" : "icon"}
+                      aria-label="Settings"
+                      title="Settings"
+                      className={
+                        sidebarExpanded
+                          ? "h-10 w-full justify-start gap-3 rounded-[2px] px-3 text-sm"
+                          : "mx-auto"
+                      }
+                      onClick={() => navigate("settings")}
+                    >
+                      <Mdl2Icon name="settings" />
+                      {sidebarExpanded && <span>Settings</span>}
+                    </Button>
+                  )}
                   <Button
                     variant="ghost"
-                    size="icon-sm"
-                    aria-label={
-                      sidebarPinned
-                        ? "Collapse sidebar"
-                        : "Keep sidebar expanded"
+                    size={sidebarExpanded ? "default" : "icon"}
+                    aria-label={`Sign out (${session.username})`}
+                    title={`Sign out (${session.username})`}
+                    className={
+                      sidebarExpanded
+                        ? "h-10 w-full justify-start gap-3 rounded-[2px] px-3 text-sm text-muted-foreground hover:text-foreground"
+                        : "mx-auto text-muted-foreground hover:text-foreground"
                     }
-                    aria-pressed={sidebarPinned}
-                    title={
-                      sidebarPinned
-                        ? "Collapse sidebar"
-                        : "Keep sidebar expanded"
-                    }
-                    onClick={() => setSidebarPinned((pinned) => !pinned)}
+                    onClick={() => setConfirmAction("logout")}
                   >
-                    {sidebarPinned ? <PanelLeftClose /> : <PanelLeftOpen />}
+                    <Mdl2Icon name="signOut" />
+                    {sidebarExpanded && (
+                      <span className="truncate">{session.username} · Sign out</span>
+                    )}
                   </Button>
                 </div>
               </div>
             </aside>
-            <main className="app-workspace mx-auto flex min-h-0 w-full max-w-[1600px] flex-1 flex-col overflow-y-auto p-3 sm:p-5 lg:p-7">
+            <main className="app-workspace mx-auto flex min-h-0 w-full max-w-[1600px] flex-1 flex-col overflow-y-auto p-4 sm:p-6 lg:p-8">
+              <div key={page} className="uwp-content-enter flex min-h-0 flex-1 flex-col">
               {page === "home" && (
                 <DashboardPage
                   dashboard={dashboard}
@@ -1684,7 +1735,7 @@ export function App() {
                     }
                     actions={
                       <div className="relative w-full sm:w-80">
-                        <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+                        <Mdl2Icon name="search" className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
                         <Input
                           data-operator-search
                           data-global-search
@@ -1754,7 +1805,7 @@ export function App() {
                               <section
                                 key={group.key}
                                 aria-labelledby={`search-group-${group.key}`}
-                                className="search-result-surface overflow-hidden rounded-xl border bg-card"
+                                className="search-result-surface overflow-hidden rounded-[2px] border bg-card"
                               >
                                 <header className="flex items-center justify-between gap-3 border-b bg-muted/35 px-4 py-3">
                                   <h2
@@ -1775,7 +1826,7 @@ export function App() {
                           </div>
                         </>
                       ) : (
-                        <div className="search-result-surface rounded-xl border bg-card px-5 py-10 text-center">
+                        <div className="search-result-surface rounded-[2px] border bg-card px-5 py-10 text-center">
                           <p className="font-medium">No matching records</p>
                           <p className="mt-1 text-sm text-muted-foreground">
                             Try a shorter phrase, record number, or a field such
@@ -1785,7 +1836,7 @@ export function App() {
                       )}
                     </>
                   ) : (
-                    <div className="search-result-surface rounded-xl border bg-card px-5 py-10 text-center text-sm text-muted-foreground">
+                    <div className="search-result-surface rounded-[2px] border bg-card px-5 py-10 text-center text-sm text-muted-foreground">
                       Enter a term above to search permitted records.
                     </div>
                   )}
@@ -1837,12 +1888,11 @@ export function App() {
                 <MasterPage
                   title="Chart of Accounts"
                   description="Organize parties and ledger accounts in a parent-child chart."
-                  search={query}
-                  onSearch={setQuery}
                 >
                   <AccountsTable
                     accounts={accounts}
                     query={query}
+                    onSearch={setQuery}
                     onSave={async (value) => {
                       await officeBridge.accounts.save(value);
                       await refresh();
@@ -1858,13 +1908,12 @@ export function App() {
                 <MasterPage
                   title="Items"
                   description="Manage products, rates, and inventory quantities by location."
-                  search={query}
-                  onSearch={setQuery}
                 >
                   <ItemsTable
                     rows={filteredItems}
                     catalogItems={items}
                     query={query}
+                    onSearch={setQuery}
                     itemNames={items.map((item) => item.description)}
                     locations={locations}
                     onCreateLocation={
@@ -2014,31 +2063,21 @@ export function App() {
                   }}
                 />
               )}
-              {page === "journal" && (
+              {page === "payment" && (
                 <Suspense fallback={<PageLoading />}>
                   <VoucherEntryPage
-                    type="JOURNAL VOUCHER"
+                    type="PAYMENT"
                     accounts={accounts}
                     cheques={cheques}
                     vouchers={vouchers.filter(
-                      (row) =>
-                        row.type === "VOUCHER" ||
-                        row.type === "JOURNAL VOUCHER",
+                      (row) => row.type === "PAYMENT" || row.type === "RECEIPT",
                     )}
                     company={companyProfile}
                     logo={companyLogo}
                     onSave={async (value) => {
-                      const warnings = duplicatePostingWarnings(
-                        value,
-                        challans,
-                        cheques,
-                      );
                       await officeBridge.vouchers.save(value);
                       await refresh();
                       toast.success(`${value.type} saved`);
-                      warnings.forEach((warning) =>
-                        toast.warning(warning, { closeButton: true }),
-                      );
                     }}
                     onCreateCheque={async (value) => {
                       const saved = await officeBridge.cheques.save(value);
@@ -2058,6 +2097,7 @@ export function App() {
                   <FullReportsPage
                     key={selectedReport}
                     reportName={selectedReport}
+                    onSelectReport={setSelectedReport}
                     challans={challans}
                     items={items}
                     accounts={accounts}
@@ -2112,13 +2152,25 @@ export function App() {
                 />
               )}
               {page === "settings" && (
-                <SettingsPage />
+                <SettingsPage
+                  themeMode={themeMode}
+                  onThemeModeChange={setThemeMode}
+                  contrastMode={contrastMode}
+                  onContrastModeChange={setContrastMode}
+                  accentColor={accentColor}
+                  onAccentColorChange={setAccentColor}
+                  textScale={textScale}
+                  onTextScaleChange={setTextScale}
+                  direction={direction}
+                  onDirectionChange={setDirection}
+                />
               )}
               {page === "manual" && <ManualPage />}
               {page === "keybindings" && <KeybindingsPage />}
+              </div>
             </main>
           </div>
-          <footer className="flex shrink-0 items-center justify-between px-2 text-xs text-canvas-foreground/70">
+          <footer className="flex shrink-0 items-center justify-between px-2 text-sm text-muted-foreground">
             <span>Ready · Data stored on this computer</span>
             <span className="hidden sm:inline">
               {dashboard?.today ?? today()}
@@ -2148,13 +2200,13 @@ export function App() {
                         ({ label }) =>
                           !paletteQuery.trim() || matchesPaletteText(label),
                       )
-                      .map(({ id, label, icon: Icon }) => (
+                      .map(({ id, label, icon }) => (
                         <CommandItem
                           key={id}
                           value={`page ${label}`}
                           onSelect={() => navigate(id)}
                         >
-                          <Icon />
+                          <Mdl2Icon name={icon} />
                           {label}
                           <CommandShortcut>Open</CommandShortcut>
                         </CommandItem>
@@ -2180,7 +2232,7 @@ export function App() {
                               navigate("reports");
                             }}
                           >
-                            <FileClock />
+                            <Mdl2Icon name="history" />
                             {name}
                             <CommandShortcut>Report</CommandShortcut>
                           </CommandItem>
@@ -2208,26 +2260,28 @@ export function App() {
                 </DialogDescription>
               </DialogHeader>
               <form
-                className="grid gap-4 p-5"
+                className="grid gap-0"
                 onSubmit={(event) => void unlockAdminTools(event)}
               >
-                <Field
-                  label="Administrator password"
-                  id="admin-tools-unlock-password"
-                >
-                  <Input
+                <div className="grid gap-4 p-5">
+                  <Field
+                    label="Administrator password"
                     id="admin-tools-unlock-password"
-                    type="password"
-                    autoComplete="current-password"
-                    required
-                    autoFocus
-                    value={adminToolsPasswordInput}
-                    onChange={(event) =>
-                      setAdminToolsPasswordInput(event.target.value)
-                    }
-                  />
-                </Field>
-                <div className="flex justify-end gap-2">
+                  >
+                    <Input
+                      id="admin-tools-unlock-password"
+                      type="password"
+                      autoComplete="current-password"
+                      required
+                      autoFocus
+                      value={adminToolsPasswordInput}
+                      onChange={(event) =>
+                        setAdminToolsPasswordInput(event.target.value)
+                      }
+                    />
+                  </Field>
+                </div>
+                <DialogFooter className="mx-0 mb-0 px-5 py-4">
                   <Button
                     type="button"
                     variant="outline"
@@ -2242,7 +2296,7 @@ export function App() {
                   >
                     {adminToolsVerifying ? "Checking…" : "Continue"}
                   </Button>
-                </div>
+                </DialogFooter>
               </form>
             </DialogContent>
           </Dialog>
@@ -2310,7 +2364,7 @@ export function App() {
             </AlertDialogContent>
           </AlertDialog>
           <Toaster
-            theme="light"
+            theme={resolvedTheme}
             richColors
             position="bottom-right"
           />
@@ -2320,11 +2374,11 @@ export function App() {
         <ContextMenuGroup>
           <ContextMenuLabel>TradeLedger Office</ContextMenuLabel>
           <ContextMenuItem onClick={() => navigate("home")}>
-            <Home />
+            <Mdl2Icon name="home" />
             Home<ContextMenuShortcut>Alt+Home</ContextMenuShortcut>
           </ContextMenuItem>
           <ContextMenuItem onClick={openGlobalSearch}>
-            <Search />
+            <Mdl2Icon name="search" />
             Global search<ContextMenuShortcut>Ctrl+Shift+F</ContextMenuShortcut>
           </ContextMenuItem>
           <ContextMenuItem
@@ -2333,33 +2387,33 @@ export function App() {
               setPaletteOpen(true);
             }}
           >
-            <Menu />
+            <Mdl2Icon name="menu" />
             Navigation<ContextMenuShortcut>Win+K</ContextMenuShortcut>
           </ContextMenuItem>
           <ContextMenuItem onClick={() => navigate("keybindings")}>
-            <Keyboard />
+            <Mdl2Icon name="keyboard" />
             Keybindings<ContextMenuShortcut>F1</ContextMenuShortcut>
           </ContextMenuItem>
         </ContextMenuGroup>
         <ContextMenuSeparator />
         <ContextMenuItem onClick={() => void refresh()} disabled={busy}>
-          <RefreshCw />
+          <Mdl2Icon name="refresh" />
           Refresh data<ContextMenuShortcut>F5</ContextMenuShortcut>
         </ContextMenuItem>
         <ContextMenuItem onClick={() => runMenuAction("reload")}>
-          <RefreshCw />
+          <Mdl2Icon name="refresh" />
           Reload application<ContextMenuShortcut>Ctrl+R</ContextMenuShortcut>
         </ContextMenuItem>
         <ContextMenuSeparator />
         <ContextMenuItem onClick={goBack} disabled={historyIndex === 0}>
-          <ArrowLeft />
+          <Mdl2Icon name="arrowLeft" />
           Back<ContextMenuShortcut>Alt+←</ContextMenuShortcut>
         </ContextMenuItem>
         <ContextMenuItem
           onClick={goForward}
           disabled={historyIndex >= history.length - 1}
         >
-          <ArrowRight />
+          <Mdl2Icon name="arrowRight" />
           Forward<ContextMenuShortcut>Alt+→</ContextMenuShortcut>
         </ContextMenuItem>
       </ContextMenuContent>

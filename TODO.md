@@ -4,7 +4,7 @@
 
 TradeLedger Office is a desktop accounting and inventory app built with Electron, React, TypeScript, and SQLite. It supports company records, a chart of accounts, items, purchase and sales challans, stock movements and transfers, journal/payment/receipt vouchers, cheque tracking, user permissions, shared-office access, backups, database restore, audit history, global search, and a dashboard.
 
-The app exposes exactly three reports: Party Ledger, Stock Report, and Aging Report. Voucher entries must balance debits and credits. Challans and cleared cheques affect some reports through calculated entries rather than a unified persistent accounting ledger. Stock on hand is movement-based; the app does not calculate FIFO or average cost or automatically post cost of goods sold.
+The app exposes exactly three reports: Party Ledger, Stock Ledger, and Aging Report. Voucher entries must balance debits and credits. Challans and cleared cheques affect some reports through calculated entries rather than a unified persistent accounting ledger. Stock on hand is movement-based; the app does not calculate FIFO or average cost or automatically post cost of goods sold.
 
 SQLite is stored on the office host in shared-office mode. Clients do not merge offline edits. The database is not encrypted by the app. Restore checks database integrity and requires a database stamped with the current schema version; Windows restore behavior still needs testing. Before/after audit snapshots exist for selected record edits and deletions, but have no retention policy.
 

@@ -88,7 +88,9 @@ function initializeSchema(db) {
     CREATE TABLE IF NOT EXISTS challans (
       number TEXT PRIMARY KEY, type TEXT NOT NULL, date TEXT NOT NULL, party TEXT NOT NULL,
       location TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', total NUMERIC NOT NULL,
-      add_on NUMERIC NOT NULL DEFAULT 0, reduction NUMERIC NOT NULL DEFAULT 0
+      add_on NUMERIC NOT NULL DEFAULT 0, reduction NUMERIC NOT NULL DEFAULT 0,
+      due_date TEXT NOT NULL DEFAULT '', payment_status TEXT NOT NULL DEFAULT 'UNPAID',
+      voucher_number TEXT NOT NULL DEFAULT ''
     );
     CREATE TABLE IF NOT EXISTS challan_lines (
       challan_number TEXT NOT NULL, line_number INTEGER NOT NULL, item_code TEXT, item_label TEXT,
@@ -104,7 +106,13 @@ function initializeSchema(db) {
     );
     CREATE TABLE IF NOT EXISTS vouchers (
       number TEXT PRIMARY KEY, date TEXT NOT NULL, narration TEXT, reference TEXT,
-      voucher_type TEXT NOT NULL DEFAULT 'VOUCHER', payment_method TEXT NOT NULL DEFAULT '', cheque_number TEXT NOT NULL DEFAULT ''
+      voucher_type TEXT NOT NULL DEFAULT 'VOUCHER', payment_method TEXT NOT NULL DEFAULT '', cheque_number TEXT NOT NULL DEFAULT '',
+      is_auto INTEGER NOT NULL DEFAULT 0, source_challan TEXT NOT NULL DEFAULT ''
+    );
+    CREATE TABLE IF NOT EXISTS payment_allocations (
+      voucher_number TEXT NOT NULL, challan_number TEXT NOT NULL,
+      allocated_amount NUMERIC NOT NULL DEFAULT 0, reversed INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT '', PRIMARY KEY (voucher_number, challan_number)
     );
     CREATE TABLE IF NOT EXISTS voucher_lines (
       voucher_number TEXT NOT NULL, line_number INTEGER NOT NULL, account_code TEXT NOT NULL,
@@ -213,6 +221,8 @@ function initializeSchema(db) {
   if (!voucherColumns.includes('voucher_type')) db.exec("ALTER TABLE vouchers ADD COLUMN voucher_type TEXT NOT NULL DEFAULT 'VOUCHER'")
   if (!voucherColumns.includes('payment_method')) db.exec("ALTER TABLE vouchers ADD COLUMN payment_method TEXT NOT NULL DEFAULT ''")
   if (!voucherColumns.includes('cheque_number')) db.exec("ALTER TABLE vouchers ADD COLUMN cheque_number TEXT NOT NULL DEFAULT ''")
+  if (!voucherColumns.includes('is_auto')) db.exec("ALTER TABLE vouchers ADD COLUMN is_auto INTEGER NOT NULL DEFAULT 0")
+  if (!voucherColumns.includes('source_challan')) db.exec("ALTER TABLE vouchers ADD COLUMN source_challan TEXT NOT NULL DEFAULT ''")
   const voucherLineColumns = db.prepare('PRAGMA table_info(voucher_lines)').all().map((column) => column.name)
   const legacyVoucherLineMethods = !voucherLineColumns.includes('payment_method')
   if (legacyVoucherLineMethods) db.exec("ALTER TABLE voucher_lines ADD COLUMN payment_method TEXT NOT NULL DEFAULT ''")
@@ -313,6 +323,11 @@ function initializeSchema(db) {
   if (!challanColumns.includes('description')) db.exec("ALTER TABLE challans ADD COLUMN description TEXT NOT NULL DEFAULT ''")
   if (!challanColumns.includes('add_on')) db.exec('ALTER TABLE challans ADD COLUMN add_on NUMERIC NOT NULL DEFAULT 0')
   if (!challanColumns.includes('reduction')) db.exec('ALTER TABLE challans ADD COLUMN reduction NUMERIC NOT NULL DEFAULT 0')
+  if (!challanColumns.includes('due_date')) db.exec("ALTER TABLE challans ADD COLUMN due_date TEXT NOT NULL DEFAULT ''")
+  if (!challanColumns.includes('payment_status')) db.exec("ALTER TABLE challans ADD COLUMN payment_status TEXT NOT NULL DEFAULT 'UNPAID'")
+  if (!challanColumns.includes('voucher_number')) db.exec("ALTER TABLE challans ADD COLUMN voucher_number TEXT NOT NULL DEFAULT ''")
+  db.exec("UPDATE challans SET due_date=date(date,'+30 days') WHERE due_date IS NULL OR trim(due_date)=''")
+  db.exec("CREATE TABLE IF NOT EXISTS payment_allocations (voucher_number TEXT NOT NULL, challan_number TEXT NOT NULL, allocated_amount NUMERIC NOT NULL DEFAULT 0, reversed INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT '', PRIMARY KEY (voucher_number, challan_number))")
   if (!currentChallanLineColumns.includes('discount_percent')) db.exec('ALTER TABLE challan_lines ADD COLUMN discount_percent NUMERIC NOT NULL DEFAULT 0')
   if (!currentChallanLineColumns.includes('discount_amount')) db.exec('ALTER TABLE challan_lines ADD COLUMN discount_amount NUMERIC NOT NULL DEFAULT 0')
   if (!currentChallanLineColumns.includes('brand')) db.exec("ALTER TABLE challan_lines ADD COLUMN brand TEXT NOT NULL DEFAULT ''")
@@ -771,8 +786,9 @@ function createOfficeStore(db, setSqlAuditActor) {
       const match = String(row.value).match(new RegExp(`^${definition.prefix}-(\\d+)$`))
       return match ? Math.max(max, Number(match[1])) : max
     }, 0)
-    const stored = db.prepare('SELECT last_number FROM id_sequences WHERE entity=?').get(entity)?.last_number ?? 0
-    const next = Math.max(maxExisting, stored) + 1
+    // Derive the next number from records that still exist. A stale sequence
+    // counter can survive test-data deletion and otherwise leave large gaps.
+    const next = maxExisting + 1
     db.prepare('INSERT INTO id_sequences(entity, last_number) VALUES (?, ?) ON CONFLICT(entity) DO UPDATE SET last_number=excluded.last_number').run(entity, next)
     return `${definition.prefix}-${String(next).padStart(5, '0')}`
   }
@@ -1129,13 +1145,18 @@ function createOfficeStore(db, setSqlAuditActor) {
       salesToday: canSeeSales ? db.prepare("SELECT COALESCE(SUM(total), 0) AS total FROM challans WHERE type='SALE' AND date=?").get(today).total : null,
       challansToday: canSeePurchases || canSeeSales ? db.prepare(`SELECT COUNT(*) AS count FROM challans WHERE date=? AND type IN (${[canSeePurchases && 'PURCHASE', canSeeSales && 'SALE'].filter(Boolean).map(() => '?').join(',')})`).get(today, ...[canSeePurchases && 'PURCHASE', canSeeSales && 'SALE'].filter(Boolean)).count : null,
     }
-    const brandRows = (canSeePurchases || canSeeSales) ? db.prepare(`SELECT COALESCE(NULLIF(TRIM(i.brand), ''), 'Unbranded') AS brand,
+    const brandRows = (canSeePurchases || canSeeSales) ? db.prepare(`SELECT COALESCE(
+        NULLIF(TRIM(cl.brand), ''),
+        NULLIF(TRIM((SELECT iba.brand FROM item_brand_assignments iba WHERE iba.item_code = cl.item_code ORDER BY iba.rowid LIMIT 1)), ''),
+        NULLIF(TRIM(i.brand), ''),
+        'Unbranded'
+      ) AS brand,
       SUM(CASE WHEN c.type='PURCHASE' THEN cl.amount ELSE 0 END) AS purchases,
       SUM(CASE WHEN c.type='SALE' THEN cl.amount ELSE 0 END) AS sales
       FROM challan_lines cl JOIN challans c ON c.number=cl.challan_number
-      JOIN items i ON i.code=cl.item_code
+      LEFT JOIN items i ON i.code=cl.item_code
       WHERE c.date=? AND c.type IN (${[canSeePurchases && 'PURCHASE', canSeeSales && 'SALE'].filter(Boolean).map(() => '?').join(',')})
-      GROUP BY COALESCE(NULLIF(TRIM(i.brand), ''), 'Unbranded') ORDER BY brand COLLATE NOCASE`).all(today, ...[canSeePurchases && 'PURCHASE', canSeeSales && 'SALE'].filter(Boolean)) : []
+      GROUP BY 1 ORDER BY brand COLLATE NOCASE`).all(today, ...[canSeePurchases && 'PURCHASE', canSeeSales && 'SALE'].filter(Boolean)) : []
     const brandTotals = brandRows.map((row) => ({ brand: row.brand, purchases: canSeePurchases ? row.purchases : null, sales: canSeeSales ? row.sales : null }))
     const recent = canSeePurchases || canSeeSales
       ? db.prepare(`SELECT number, type, date, party, total FROM challans WHERE type IN (${[canSeePurchases && 'PURCHASE', canSeeSales && 'SALE'].filter(Boolean).map(() => '?').join(',')}) ORDER BY date DESC, number DESC LIMIT 8`).all(...[canSeePurchases && 'PURCHASE', canSeeSales && 'SALE'].filter(Boolean))
@@ -1650,7 +1671,7 @@ function createOfficeStore(db, setSqlAuditActor) {
     }
     const chequeDate = new Date(`${cheque.date}T00:00:00Z`)
     if (!/^\d{4}-\d{2}-\d{2}$/.test(cheque.date) || Number.isNaN(chequeDate.getTime()) || chequeDate.toISOString().slice(0, 10) !== cheque.date) throw new Error('Cheque date must be a real date in yyyy-MM-dd format')
-    if (!['PENDING', 'CLEARED'].includes(cheque.status)) throw new Error('Cheque status is not supported')
+    if (!['PENDING', 'CLEARED', 'BOUNCED'].includes(cheque.status)) throw new Error('Cheque status is not supported')
     if (cheque.status === 'CLEARED') {
       if (!['PAYMENT', 'RECEIPT'].includes(cheque.direction)) throw new Error('Choose whether this cleared cheque is a payment or receipt')
       if (!findAccount.get(cheque.party)) throw new Error('The cheque party must be a Chart of Accounts account')

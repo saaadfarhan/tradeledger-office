@@ -1,6 +1,5 @@
 import { officeBridge } from "@/api/officeBridge";
-import { useMemo, useState } from "react";
-import { Download, FileSpreadsheet, FileText, Printer, SlidersHorizontal } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -27,6 +26,7 @@ import type {
   Cheque,
   CompanyProfile,
   Item,
+  ItemAttributes,
   StockMovement,
   Voucher,
 } from "@/types";
@@ -34,8 +34,8 @@ import { cashAndBankAccountCodes, cashAndBankAccounts } from "@/lib/account-hier
 import {
   PrintDocument,
   PrintPreviewDialog,
-  requestPrint,
 } from "@/features/printing/PrintDocument";
+import { requestPrint } from "@/features/printing/request-print";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Field, FormSelect } from "@/components/forms/Fields";
 import { formatDate, formatMoney as money, formatQuantity } from "@/lib/formatters";
@@ -78,14 +78,21 @@ type ReportCriteria = {
   location: string;
   brand: string;
   category: string;
-  purchaseNumber: string;
 };
 
 type ReportDestination = "items" | "accounts";
 
 const AS_OF_REPORTS = [
   "Aging Report",
+  "Stock Ledger Item Wise",
 ];
+const REPORT_DISPLAY_NAMES: Record<string, string> = {
+  "Stock Ledger": "Stock Movement Ledger",
+  "Stock Ledger Item Wise": "Item-wise Stock Balance",
+};
+function displayReportName(name: string) {
+  return REPORT_DISPLAY_NAMES[name] ?? name;
+}
 function karachiToday() {
   const parts = new Intl.DateTimeFormat("en", {
     timeZone: "Asia/Karachi",
@@ -109,8 +116,7 @@ function partyCodesForFilter(accounts: Account[], account: Account) {
   return false;
 }
 const REPORT_COLUMNS: Record<string, string[]> = {
-  "Stock Report": ["Date", "Document No.", "Item", "Location", "Quantity In", "Quantity Out", "Final Quantity"],
-  "Aging Report": ["Bill #", "Date", "Cheque ID", "Cheque #", "Cheque date", "Particulars", "Debit", "Credit", "Balance"],
+  "Aging Report": ["Party", "Total", "Paid", "Remaining"],
   Transit: ["Date", "Document No.", "Item", "Location", "Quantity", "Movement"],
   "Company Profitability Report": [
     "Date",
@@ -220,7 +226,7 @@ const REPORT_COLUMNS: Record<string, string[]> = {
     "Credit",
     "Balance",
   ],
-  "Stock Report Date Wise": [
+  "Stock Ledger Date Wise": [
     "Date",
     "Item",
     "Location",
@@ -228,13 +234,14 @@ const REPORT_COLUMNS: Record<string, string[]> = {
     "Quantity Out",
     "Final Quantity",
   ],
-  "Stock Report Item Wise": [
-    "Item",
-    "Date",
-    "Location",
-    "Quantity In",
-    "Quantity Out",
-    "Final Quantity",
+  "Stock Ledger Item Wise": [
+    "Item Code",
+    "Description",
+    "Type",
+    "PC No.",
+    "Balance Qty",
+    "Cost Price",
+    "Amount",
   ],
   "Post Dated Cheques": ["Number", "Date", "Party", "Bank", "Amount", "Status"],
   "Returned Cheques": ["Number", "Date", "Party", "Bank", "Amount", "Status"],
@@ -285,6 +292,7 @@ const REPORT_COLUMNS: Record<string, string[]> = {
 
 export function ReportsPage({
   reportName,
+  onSelectReport,
   challans,
   items,
   accounts,
@@ -299,6 +307,7 @@ export function ReportsPage({
   onExit,
 }: {
   reportName: string;
+  onSelectReport?: (name: string) => void;
   challans: Challan[];
   items: Item[];
   accounts: Account[];
@@ -321,13 +330,83 @@ export function ReportsPage({
   const [locationFilter, setLocationFilter] = useState("");
   const [brandFilter, setBrandFilter] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("");
-  const [purchaseNumberFilter, setPurchaseNumberFilter] = useState("");
+  const [itemAttributes, setItemAttributes] = useState<ItemAttributes>({
+    brands: [],
+    categories: [],
+  });
+  useEffect(() => {
+    let active = true;
+    void officeBridge.items
+      .attributes()
+      .then((attributes) => {
+        if (active) setItemAttributes(attributes);
+      })
+      .catch(() => {
+        if (active) setItemAttributes({ brands: [], categories: [] });
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
   const [appliedCriteria, setAppliedCriteria] = useState<ReportCriteria | null>(
     null,
+  );
+  const stockReportLines = [
+    ...challans.flatMap((challan) =>
+      challan.lines.map((line) => ({
+        itemCode: line.itemCode,
+        brand: line.brand.trim(),
+        category: line.category.trim(),
+      })),
+    ),
+    ...movements.map((movement) => ({
+      itemCode: movement.itemCode,
+      brand: (movement.brand ?? "").trim(),
+      category: (movement.category ?? "").trim(),
+    })),
+    ...items.flatMap((item) => {
+      const itemBrands = (item.brands ?? []).map((b) => b.trim()).filter(Boolean);
+      const itemCategories = (item.categories ?? []).map((c) => c.trim()).filter(Boolean);
+      const brandsList = itemBrands.length ? itemBrands : [""];
+      const categoriesList = itemCategories.length ? itemCategories : [""];
+      return brandsList.flatMap((brand) =>
+        categoriesList.map((category) => ({
+          itemCode: item.code,
+          brand,
+          category,
+        })),
+      );
+    }),
+  ];
+  const stockReportBrands = [
+    ...new Set([
+      ...itemAttributes.brands.map((brand) => brand.trim()),
+      ...stockReportLines.map((line) => line.brand),
+    ].filter(Boolean)),
+  ].sort((a, b) => a.localeCompare(b));
+  const stockReportCategories = [
+    ...new Set([
+      ...(!brandFilter ? itemAttributes.categories.map((category) => category.trim()) : []),
+      ...stockReportLines
+        .filter((line) => !brandFilter || line.brand === brandFilter)
+        .map((line) => line.category),
+    ].filter(Boolean)),
+  ].sort((a, b) => a.localeCompare(b));
+  const stockReportItemCodes = new Set(
+    stockReportLines
+      .filter((line) =>
+        (!brandFilter || line.brand === brandFilter) &&
+        (!categoryFilter || line.category === categoryFilter),
+      )
+      .map((line) => line.itemCode),
   );
   const [printPreviewOpen, setPrintPreviewOpen] = useState(false);
   const [pdfExporting, setPdfExporting] = useState(false);
   const isAsOfReport = AS_OF_REPORTS.includes(reportName);
+  const isStockLedgerReport =
+    reportName === "Stock Ledger" || reportName === "Stock Ledger Item Wise";
+  const usesLedgerSummaryStyle = isStockLedgerReport || reportName === "Party Ledger";
+  const compactStockTable = Boolean(appliedCriteria && !appliedCriteria.brand && !appliedCriteria.category);
   const fromDate = appliedCriteria?.from ?? "";
   const toDate = isAsOfReport
     ? appliedCriteria?.to || karachiToday()
@@ -348,7 +427,7 @@ export function ReportsPage({
             appliedCriteria.location,
             appliedCriteria.brand,
             appliedCriteria.category,
-          ).filter((row) => reportName !== "Aging Report" || !appliedCriteria.purchaseNumber || row["Bill #"] === appliedCriteria.purchaseNumber),
+          ),
     [
       reportName,
       challans,
@@ -363,33 +442,61 @@ export function ReportsPage({
       invalidDateRange,
     ],
   );
-  const columns = rows.length
-    ? Object.keys(rows[0]).filter((column) => !column.startsWith("__"))
-    : (REPORT_COLUMNS[reportName] ?? ["Result"]);
+  const columns = (rows.length
+    ? (() => {
+        const seen = new Set<string>();
+        for (const row of rows)
+          for (const column of Object.keys(row))
+            if (!column.startsWith("__")) seen.add(column);
+        return [...seen];
+      })()
+    : (REPORT_COLUMNS[reportName] ?? ["Result"])).filter((column) =>
+      !(reportName === "Stock Ledger Item Wise" && column === "Item Code") &&
+      !(reportName === "Stock Ledger Item Wise" && appliedCriteria?.item && column === "Description"),
+    );
+  const hasStockAttributeColumns = ["Stock Ledger", "Stock Ledger Item Wise"].includes(reportName);
+  const showStockBrandColumn = hasStockAttributeColumns && !appliedCriteria?.brand;
+  const showStockCategoryColumn = hasStockAttributeColumns && !appliedCriteria?.category;
+  if (hasStockAttributeColumns) {
+    if (showStockBrandColumn && !columns.includes("Brand")) columns.push("Brand");
+    if (showStockCategoryColumn && !columns.includes("Category")) columns.push("Category");
+    if (reportName === "Stock Ledger Item Wise" && !columns.includes("Location")) columns.push("Location");
+    if (reportName === "Stock Ledger") {
+      if (!columns.includes("Item")) columns.push("Item");
+      if (!columns.includes("Location")) columns.push("Location");
+    }
+    const order = reportName === "Stock Ledger"
+      ? ["Brand", "Category", "Item", "Date", "Document No.", "Location"]
+      : ["Brand", "Category", "Item Code", "Description", "Type", "PC No.", "Location"];
+    columns.sort((a, b) => {
+      const ai = order.indexOf(a), bi = order.indexOf(b);
+      return ai < 0 && bi < 0 ? 0 : ai < 0 ? 1 : bi < 0 ? -1 : ai - bi;
+    });
+  }
   const isNumericColumn = (column: string) =>
     rows.some((row) => typeof row[column] === "number") ||
-    /amount|balance|debit|credit|quantity|rate|purchase|sale|total|receipt|payment|days outstanding|current|days|^lines$/i.test(column);
+    /amount|balance|debit|credit|quantity|\bqty\b|cost price|rate|purchase|sale|total|receipt|payment|days outstanding|current|days|^lines$/i.test(column);
   const formatValue = (column: string, value: number) => {
     const stockBalance =
       [
         "Stock Ledger",
         "Item Ledger",
-        "Stock Report Date Wise",
-        "Stock Report Item Wise",
+        "Stock Ledger Date Wise",
+        "Stock Ledger Item Wise",
       ].includes(reportName) && column === "Balance";
     const isStockQuantityReport = [
-      "Stock Report",
+      "Stock Ledger",
       "Stock Ledger",
       "Item Ledger",
-      "Stock Report Date Wise",
-      "Stock Report Item Wise",
+      "Stock Ledger Date Wise",
+      "Stock Ledger Item Wise",
     ].includes(reportName);
     if (column === "Balance" && !isStockQuantityReport) {
       if (Math.abs(value) < 1e-8) return "—";
       return `${money(Math.abs(value))} ${value < 0 ? "Cr." : "Dr."}`;
     }
-    if (/quantity|\blines\b|days outstanding/i.test(column) || stockBalance) {
-      if (/quantity|balance/i.test(column)) return formatQuantity(value);
+    if (/quantity|\bqty\b|\blines\b|days outstanding/i.test(column) || stockBalance) {
+      if (/quantity|\bqty\b|balance/i.test(column)) return formatQuantity(value);
       return new Intl.NumberFormat(undefined, {
         maximumFractionDigits: 0,
       }).format(value);
@@ -440,6 +547,7 @@ export function ReportsPage({
   ]);
   const repeatedColumnFilters = rows.length > 1
     ? columns.flatMap((column) => {
+        if (reportName === "Party Ledger" && column === "Description") return [];
         if (!repeatedDescriptionColumns.has(column)) return [];
         const values = rows.map((row) => String(row[column] ?? "").trim());
         if (!values.every(Boolean) || new Set(values.map((value) => value.toLocaleLowerCase())).size !== 1) return [];
@@ -448,32 +556,46 @@ export function ReportsPage({
         return [`${column}: ${values[0]}`];
       })
     : [];
-  const printColumns = rows.length
-    ? columns.filter((column) => {
-        const exactlyFiltered = exactFilterValues.some((candidate) =>
-          rows.every((row) => {
-            const value = row[column];
-            return value !== null && value !== undefined &&
-              String(value).trim() !== "" &&
-              String(value).trim().toLocaleLowerCase() === candidate;
-          }),
-        );
-        const repeatedDescription = rows.length > 1 && repeatedDescriptionColumns.has(column) &&
-          rows.every((row) => row[column] !== null && row[column] !== undefined && String(row[column]).trim() !== "") &&
-          new Set(rows.map((row) => String(row[column]).trim().toLocaleLowerCase())).size === 1;
-        return !exactlyFiltered && !repeatedDescription;
-      })
-    : columns;
+  const printColumns =
+    reportName === "Stock Ledger Item Wise"
+      ? columns
+      : rows.length
+        ? columns.filter((column) => {
+            if (reportName === "Party Ledger" && column === "Description") return true;
+            if (hasStockAttributeColumns && ["Brand", "Category", "Item", "Item Code", "Description", "Location"].includes(column)) return true;
+            const exactlyFiltered = exactFilterValues.some((candidate) =>
+              rows.every((row) => {
+                const value = row[column];
+                return value !== null && value !== undefined &&
+                  String(value).trim() !== "" &&
+                  String(value).trim().toLocaleLowerCase() === candidate;
+              }),
+            );
+            const repeatedDescription = rows.length > 1 && repeatedDescriptionColumns.has(column) &&
+              rows.every((row) => row[column] !== null && row[column] !== undefined && String(row[column]).trim() !== "") &&
+              new Set(rows.map((row) => String(row[column]).trim().toLocaleLowerCase())).size === 1;
+            return !exactlyFiltered && !repeatedDescription;
+          })
+        : columns;
   const printableColumns = printColumns.length ? printColumns : columns;
   const reportFigures = (() => {
-    if (!["Stock Report", "Aging Report", "Party Ledger"].includes(reportName)) return null;
-    const sum = (key: string) => rows.reduce((total, row) => total + (typeof row[key] === "number" ? row[key] as number : 0), 0);
+    if (!["Stock Ledger", "Stock Ledger Item Wise", "Aging Report", "Party Ledger"].includes(reportName)) return null;
+    const sum = (key: string, sourceRows = rows) =>
+      sourceRows.reduce((total, row) => total + (typeof row[key] === "number" ? row[key] as number : 0), 0);
     const endingBalances = new Map<string, number>();
     for (const row of rows) {
       const group = String(row.__partyCode ?? row.Party ?? "");
       if (group && typeof row.Balance === "number") endingBalances.set(group, row.Balance);
     }
-    if (reportName === "Stock Report") {
+    if (reportName === "Stock Ledger Item Wise") {
+      const lotRows = rows.filter((row) => !row.__isTotalRow);
+      return [
+        { label: "Balance Qty", value: sum("Balance Qty", lotRows) },
+        { label: "Amount", value: sum("Amount", lotRows) },
+        { label: "Average Cost Price", value: sum("Amount", lotRows) / (sum("Balance Qty", lotRows) || 1) },
+      ];
+    }
+    if (isStockLedgerReport) {
       const endingQuantities = new Map<string, number>();
       for (const row of rows) {
         const group = `${row.Item ?? ""}\u0000${row.Location ?? ""}`;
@@ -491,9 +613,16 @@ export function ReportsPage({
       { label: "Final Balance", value: [...endingBalances.values()].reduce((total, value) => total + value, 0) },
     ];
   })();
+  const hasMultipleStockItems = reportName === "Stock Ledger Item Wise" &&
+    new Set(rows
+      .filter((row) => !row.__isTotalRow)
+      .map((row) => String(row["Item Code"] ?? ""))
+      .filter(Boolean),
+    ).size > 1;
   const basePrintRows = rows.length
     ? rows.map((row) =>
         printableColumns.map((column) => {
+          if (row.__isTotalRow && printableColumns[0] === column) return "Item Total:";
           const value = row[column];
           return typeof value === "number"
             ? formatValue(column, value)
@@ -505,11 +634,6 @@ export function ReportsPage({
           index === 0 ? "No records match the selected report filters." : "",
         ),
       ];
-  const printRows = basePrintRows;
-  const printSummaryFigures = reportFigures?.map((figure) => ({
-    label: figure.label,
-    value: formatValue(figure.label === "Final Balance" ? "Balance" : figure.label, figure.value),
-  })) ?? [];
   const reportFiguresRow = reportFigures
     ? columns.reduce<ReportRow>((figureRow, column, index) => {
         const figure = reportFigures.find((entry) => entry.label === column || (column === "Balance" && entry.label === "Final Balance"));
@@ -517,6 +641,11 @@ export function ReportsPage({
         return figureRow;
       }, {})
     : null;
+  const printRows = basePrintRows;
+  const printSummaryFigures = reportFigures?.map((figure) => ({
+    label: figure.label,
+    value: formatValue(figure.label === "Final Balance" ? "Balance" : figure.label, figure.value),
+  })) ?? [];
   const exportRows = reportFiguresRow ? [...rows, reportFiguresRow] : rows;
   const selectedBrand = appliedCriteria?.brand ?? "";
   const selectedCategory = appliedCriteria?.category ?? "";
@@ -528,50 +657,58 @@ export function ReportsPage({
     appliedCriteria?.party
       ? `Party: ${selectedParty?.description ?? appliedCriteria?.party}`
       : "",
+    selectedBrand ? `Brand: ${selectedBrand}` : "",
+    selectedCategory ? `Category: ${selectedCategory}` : "",
     appliedCriteria?.item
       ? `Item: ${selectedItem ? `${selectedItem.description} (${selectedItem.code})` : appliedCriteria.item}`
       : "",
     appliedCriteria?.location ? `Location: ${appliedCriteria.location}` : "",
-    selectedBrand ? `Brand: ${selectedBrand}` : "",
-    selectedCategory ? `Category: ${selectedCategory}` : "",
     appliedCriteria?.filter.trim()
       ? `Text contains “${appliedCriteria.filter.trim()}”`
       : "",
-    appliedCriteria?.purchaseNumber ? `As of purchase number: ${appliedCriteria.purchaseNumber}` : "",
     ...repeatedColumnFilters,
   ].filter(Boolean);
   const visibleFilters = appliedFilters;
-  const stockReportPrintFilters = [
-    `Item: ${appliedCriteria?.item ? (selectedItem ? `${selectedItem.description} (${selectedItem.code})` : appliedCriteria.item) : "-"}`,
-    `Category: ${appliedCriteria?.category || "-"}`,
-    `Brand: ${appliedCriteria?.brand || "-"}`,
-    `Date from: ${appliedCriteria?.from || "-"}`,
-    `Date to: ${appliedCriteria?.to || "-"}`,
-  ];
-  const reportPrintFilters = reportName === "Stock Report"
-    ? stockReportPrintFilters
+  const stockLedgerPrintFilters = [
+    appliedCriteria?.brand ? `Brand: ${appliedCriteria.brand}` : "",
+    appliedCriteria?.category ? `Category: ${appliedCriteria.category}` : "",
+    appliedCriteria?.item
+      ? `Item: ${selectedItem ? `${selectedItem.description} (${selectedItem.code})` : appliedCriteria.item}`
+      : "",
+    appliedCriteria?.location ? `Location: ${appliedCriteria.location}` : "",
+    appliedCriteria?.from ? `Date from: ${formatDate(appliedCriteria.from)}` : "",
+    appliedCriteria?.to ? `Date to: ${formatDate(appliedCriteria.to)}` : "",
+  ].filter(Boolean);
+  const reportPrintFilters = isStockLedgerReport
+    ? stockLedgerPrintFilters
     : [
         isAsOfReport
           ? appliedCriteria?.to ? `As of date: ${toDate}` : ""
           : appliedCriteria?.from ? `Date from: ${appliedCriteria.from}` : "",
         !isAsOfReport && appliedCriteria?.to ? `Date to: ${appliedCriteria.to}` : "",
         appliedCriteria?.party ? `Party: ${selectedParty?.description ?? appliedCriteria.party}` : "",
-        appliedCriteria?.item ? `Item: ${selectedItem ? `${selectedItem.description} (${selectedItem.code})` : appliedCriteria.item}` : "",
-        appliedCriteria?.location ? `Location: ${appliedCriteria.location}` : "",
         appliedCriteria?.brand ? `Brand: ${appliedCriteria.brand}` : "",
         appliedCriteria?.category ? `Category: ${appliedCriteria.category}` : "",
+        appliedCriteria?.item ? `Item: ${selectedItem ? `${selectedItem.description} (${selectedItem.code})` : appliedCriteria.item}` : "",
+        appliedCriteria?.location ? `Location: ${appliedCriteria.location}` : "",
         appliedCriteria?.filter.trim() ? `Search: ${appliedCriteria.filter.trim()}` : "",
-        appliedCriteria?.purchaseNumber ? `As of purchase number: ${appliedCriteria.purchaseNumber}` : "",
         ...repeatedColumnFilters,
       ].filter(Boolean);
-  const printSubtitle = `Records: ${rows.length}`;
-  const exportSubtitle = [...appliedFilters, printSubtitle].join("  |  ");
+  const printSubtitle =
+    reportName === "Stock Ledger Item Wise" && appliedCriteria
+      ? `${appliedCriteria.location || "All Locations"} As On ${formatDate(toDate)}`
+      : "";
+  const exportSubtitle = [...appliedFilters, `Records: ${rows.length}`].join("  |  ");
   const caution =
     reportName === "Party Ledger"
       ? "Transactions include readable party and item details, references, and a running balance."
-      : reportName === "Stock Report"
-        ? "Calculates running quantity from stock movements matching the selected item, brand, category, location, and period."
-        : "Shows party transactions through the selected date. Payments are not allocated to individual bills.";
+      : reportName === "Aging Report"
+        ? "Party balances show challan totals, recorded payments or receipts, and remaining amounts. Due Date is informational only."
+        : reportName === "Stock Ledger Item Wise"
+          ? `${appliedCriteria?.location || "All Locations"} As On ${formatDate(toDate)}`
+          : isStockLedgerReport
+            ? "Calculates running quantity from stock movements matching the selected item, brand, category, location, and period."
+            : "Shows party transactions through the selected date. Payments are not allocated to individual bills.";
   const exportCsv = () => {
     const safeCell = (value: string | number) => {
       const text = String(value);
@@ -595,8 +732,25 @@ export function ReportsPage({
     link.click();
     window.setTimeout(() => URL.revokeObjectURL(link.href), 0);
   };
-  const exportExcel = () => {
+  const exportExcel = async () => {
     const blob = createXlsx(reportName, exportSubtitle, columns, exportRows);
+    if ("__TAURI_INTERNALS__" in window) {
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      let binary = "";
+      for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+        binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+      }
+      try {
+        const result = await officeBridge.reports.exportExcel(
+          reportName.toLowerCase().replaceAll(/[^a-z0-9]+/g, "-"),
+          btoa(binary),
+        );
+        if (!result.canceled && result.path) toast.success(`Excel file saved · ${result.path}`);
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "Could not export report as Excel");
+      }
+      return;
+    }
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
@@ -611,16 +765,19 @@ export function ReportsPage({
       return;
     }
     setPdfExporting(true);
-    document.body.classList.add("printing-document");
+    const needsBrowserPrintStyles = !("__TAURI_INTERNALS__" in window);
+    if (needsBrowserPrintStyles) document.body.classList.add("printing-document");
     try {
-      await new Promise((resolve) => window.setTimeout(resolve, 120));
-      const content = [reportName, exportSubtitle, columns.join(" | "), ...rows.map((row) => columns.map((column) => String(row[column] ?? "")).join(" | "))].join("\n");
+      if (needsBrowserPrintStyles) {
+        await new Promise((resolve) => window.setTimeout(resolve, 120));
+      }
+      const content = [reportName, appliedFilters.join(" | "), columns.join(" | "), ...rows.map((row) => columns.map((column) => String(row[column] ?? "")).join(" | "))].join("\n");
       const result = await officeBridge.reports.exportPdf(reportName.toLowerCase().replaceAll(/[^a-z0-9]+/g, "-"), false, content);
       if (!result.canceled && result.path) toast.success(`PDF saved · ${result.path}`);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not export report as PDF");
     } finally {
-      document.body.classList.remove("printing-document");
+      if (needsBrowserPrintStyles) document.body.classList.remove("printing-document");
       setPdfExporting(false);
     }
   };
@@ -633,7 +790,6 @@ export function ReportsPage({
     setLocationFilter(criteria?.location ?? "");
     setBrandFilter(criteria?.brand ?? "");
     setCategoryFilter(criteria?.category ?? "");
-    setPurchaseNumberFilter(criteria?.purchaseNumber ?? "");
   };
   const openFilters = () => {
     restoreDraftFilters();
@@ -642,9 +798,72 @@ export function ReportsPage({
   return (
     <section className="flex flex-col gap-4">
       <PageHeader
-        title={reportName || "Reports"}
+        title={displayReportName(reportName || "Reports")}
         description="Set report filters to preview the data, then refine or export results."
+        commandBar={{
+          showLabels: true,
+          primary: [
+            {
+              id: "filters",
+              label: "Edit filters",
+              icon: "filter",
+              onSelect: openFilters,
+            },
+            {
+              id: "print",
+              label: "Print",
+              icon: "print",
+              disabled: !appliedCriteria,
+              onSelect: () => setPrintPreviewOpen(true),
+            },
+          ],
+          secondary: [
+            {
+              id: "csv",
+              label: "Export CSV",
+              icon: "download",
+              disabled: !appliedCriteria,
+              onSelect: exportCsv,
+            },
+            {
+              id: "excel",
+              label: "Export Excel",
+              icon: "grid",
+              disabled: !appliedCriteria,
+              onSelect: exportExcel,
+            },
+            {
+              id: "pdf",
+              label: pdfExporting ? "Preparing PDF…" : "Export PDF",
+              icon: "document",
+              disabled: !appliedCriteria || pdfExporting,
+              onSelect: () => void exportPdf(),
+            },
+          ],
+        }}
       />
+      {onSelectReport && (
+        <nav aria-label="Report categories" className="flex items-center gap-6 border-b border-border">
+          {(["Party Ledger", "Stock Ledger", "Stock Ledger Item Wise", "Aging Report"] as const).map((tab) => {
+            const active = reportName === tab;
+            return (
+              <button
+                key={tab}
+                type="button"
+                aria-current={active ? "page" : undefined}
+                onClick={() => onSelectReport(tab)}
+                className={`relative pb-2.5 text-base transition-colors ${
+                  active
+                    ? "font-semibold text-foreground after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:bg-primary"
+                    : "font-normal text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {displayReportName(tab)}
+              </button>
+            );
+          })}
+        </nav>
+      )}
       <Dialog
         open={filterDialogOpen}
         onOpenChange={(open) => {
@@ -663,17 +882,17 @@ export function ReportsPage({
           showCloseButton
         >
           <DialogHeader>
-            <DialogTitle>Filter {reportName}</DialogTitle>
+            <DialogTitle>Filter {displayReportName(reportName)}</DialogTitle>
             <DialogDescription>
               Choose criteria for this report. Your results appear after you apply them.
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-4 p-5">
             <FormSectionHeading
-              title={reportName === "Stock Report" ? "Stock criteria" : "Report criteria"}
+              title={isStockLedgerReport ? "Stock criteria" : "Report criteria"}
               className="w-full"
             />
-            <FieldGroup className="grid max-h-[60vh] grid-cols-1 gap-4 overflow-y-auto sm:grid-cols-2">
+            <FieldGroup className="-m-1 grid max-h-[60vh] grid-cols-1 gap-4 overflow-y-auto p-1 sm:grid-cols-2">
             {["Party Activity Report", "Party Ledger", "Aging Report"].includes(reportName) ? (
               <Field label="Party" id="dialog-report-party" className="sm:col-span-2">
                 <FormSelect
@@ -699,8 +918,45 @@ export function ReportsPage({
                 />
               </Field>
             ) : null}
-            {reportName === "Stock Report" ? (
+            {isStockLedgerReport ? (
               <>
+                <Field label="Brand" id="dialog-report-brand">
+                  <FormSelect
+                    id="dialog-report-brand"
+                    value={brandFilter}
+                    onChange={(value) => {
+                      setBrandFilter(value);
+                      setCategoryFilter("");
+                      setItemFilter("");
+                    }}
+                    options={[
+                      { value: "", label: "All brands" },
+                      ...stockReportBrands.map((brand) => ({ value: brand, label: brand })),
+                    ]}
+                    placeholder="All brands"
+                    includeEmptyOption
+                    clearable
+                    searchable
+                  />
+                </Field>
+                <Field label="Category" id="dialog-report-category">
+                  <FormSelect
+                    id="dialog-report-category"
+                    value={categoryFilter}
+                    onChange={(value) => {
+                      setCategoryFilter(value);
+                      setItemFilter("");
+                    }}
+                    options={[
+                      { value: "", label: "All categories" },
+                      ...stockReportCategories.map((category) => ({ value: category, label: category })),
+                    ]}
+                    placeholder="All categories"
+                    includeEmptyOption
+                    clearable
+                    searchable
+                  />
+                </Field>
                 <Field label="Item" id="dialog-report-item">
                   <FormSelect
                     id="dialog-report-item"
@@ -708,12 +964,13 @@ export function ReportsPage({
                     onChange={setItemFilter}
                     options={[
                       { value: "", label: "All items" },
-                      ...items.map((item) => ({
+                      ...items.filter((item) => stockReportItemCodes.has(item.code)).map((item) => ({
                         value: item.code,
-                        label: `${item.code} — ${item.description}`,
+                        label: item.description,
                       })),
                     ]}
                     placeholder="All items"
+                    includeEmptyOption
                     clearable
                     searchable
                   />
@@ -730,82 +987,21 @@ export function ReportsPage({
                         .map((location) => ({ value: location, label: location })),
                     ]}
                     placeholder="All locations"
-                    clearable
-                    searchable
-                  />
-                </Field>
-                <Field label="Brand" id="dialog-report-brand">
-                  <FormSelect
-                    id="dialog-report-brand"
-                    value={brandFilter}
-                    onChange={setBrandFilter}
-                    options={[
-                      { value: "", label: "All brands" },
-                      ...[
-                        ...new Set(
-                          [
-                            ...challans.flatMap((challan) =>
-                              challan.lines.map((line) => line.brand.trim()),
-                            ),
-                          ].filter(Boolean),
-                        ),
-                      ]
-                        .sort((a, b) => a.localeCompare(b))
-                        .map((brand) => ({ value: brand, label: brand })),
-                    ]}
-                    placeholder="All brands"
-                    clearable
-                    searchable
-                  />
-                </Field>
-                <Field label="Category" id="dialog-report-category">
-                  <FormSelect
-                    id="dialog-report-category"
-                    value={categoryFilter}
-                    onChange={setCategoryFilter}
-                    options={[
-                      { value: "", label: "All categories" },
-                      ...[
-                        ...new Set(
-                          [
-                            ...challans.flatMap((challan) =>
-                              challan.lines.map((line) => line.category.trim()),
-                            ),
-                          ].filter(Boolean),
-                        ),
-                      ]
-                        .sort((a, b) => a.localeCompare(b))
-                        .map((category) => ({
-                          value: category,
-                          label: category,
-                        })),
-                    ]}
-                    placeholder="All categories"
+                    includeEmptyOption
                     clearable
                     searchable
                   />
                 </Field>
               </>
             ) : null}
-            {reportName === "Aging Report" ? (
-              <Field label="As of purchase number" id="dialog-report-purchase-number" className="sm:col-span-2">
-                <FormSelect
-                  id="dialog-report-purchase-number"
-                  value={purchaseNumberFilter}
-                  onChange={setPurchaseNumberFilter}
-                  options={[
-                    { value: "", label: "All purchase numbers" },
-                    ...challans.filter((challan) => challan.type === "PURCHASE").map((challan) => ({ value: challan.number, label: challan.number })),
-                  ]}
-                  placeholder="All purchase numbers"
-                  clearable
-                  searchable
-                />
-              </Field>
-            ) : null}
             {!isAsOfReport ? (
               <Field label="Date from:" id="dialog-report-from" className="sm:col-span-2">
-                <DatePicker id="dialog-report-from" value={from} onChange={setFrom} />
+                <DatePicker
+                  id="dialog-report-from"
+                  value={from}
+                  onChange={setFrom}
+                  nextFocusId="dialog-report-to"
+                />
               </Field>
             ) : null}
             <Field label={isAsOfReport ? "As of date" : "Date to:"} id="dialog-report-to" className="sm:col-span-2">
@@ -813,6 +1009,7 @@ export function ReportsPage({
                 id="dialog-report-to"
                 value={to}
                 onChange={setTo}
+                nextFocusId="dialog-report-apply"
               />
             </Field>
             {invalidDateRange ? (
@@ -831,7 +1028,6 @@ export function ReportsPage({
                 setLocationFilter("");
                 setBrandFilter("");
                 setCategoryFilter("");
-                setPurchaseNumberFilter("");
                 setFrom("");
                 setTo("");
                 setFilter("");
@@ -840,6 +1036,7 @@ export function ReportsPage({
               Clear filters
             </Button>
             <Button
+              id="dialog-report-apply"
               disabled={invalidDateRange}
               onClick={() => {
                 setAppliedCriteria({
@@ -851,7 +1048,6 @@ export function ReportsPage({
                   location: locationFilter,
                   brand: brandFilter,
                   category: categoryFilter,
-                  purchaseNumber: purchaseNumberFilter,
                 });
                 setFilterDialogOpen(false);
               }}
@@ -866,69 +1062,61 @@ export function ReportsPage({
         <Card className="min-w-0">
           <CardHeader className="flex flex-col gap-2 p-4 sm:flex-row sm:items-start sm:justify-between">
             <div className="min-w-0 flex-1">
-              <CardTitle className="text-base">
-                {rows.length} result{rows.length === 1 ? "" : "s"}
+              <CardTitle className={usesLedgerSummaryStyle ? "text-xl" : "text-base"}>
+                {usesLedgerSummaryStyle ? displayReportName(reportName) : `${rows.length} result${rows.length === 1 ? "" : "s"}`}
               </CardTitle>
               <CardDescription className="mt-1">{caution}</CardDescription>
             </div>
-            <div className="flex max-w-full shrink-0 flex-col items-start gap-2 lg:items-end">
-              <Button variant="outline" size="sm" className="w-fit" onClick={openFilters}>
-                <SlidersHorizontal data-icon="inline-start" /> Edit filters
-              </Button>
-              {visibleFilters.length > 0 && (
-                <div className="flex w-full max-w-[min(48rem,80vw)] flex-col items-end gap-1 text-right" aria-label="Applied report filters">
-                  {visibleFilters.map((appliedFilter) => <span key={appliedFilter} className="text-right text-xs text-muted-foreground">{appliedFilter}</span>)}
-                </div>
-              )}
-            </div>
+            {!usesLedgerSummaryStyle && visibleFilters.length > 0 && (
+              <section className="w-full shrink-0 border border-border bg-muted/20 sm:w-72" aria-label="Applied report filters">
+                <h3 className="border-b border-border bg-muted/50 px-3 py-2 text-xs font-bold uppercase tracking-wide text-muted-foreground">
+                  Applied filters
+                </h3>
+                <dl className="divide-y divide-border">
+                  {visibleFilters.map((appliedFilter) => {
+                    const separator = appliedFilter.indexOf(":");
+                    const label = separator >= 0
+                      ? appliedFilter.slice(0, separator)
+                      : appliedFilter.startsWith("As of ") ? "As of" : "Filter";
+                    const value = separator >= 0
+                      ? appliedFilter.slice(separator + 1).trim()
+                      : appliedFilter.startsWith("As of ") ? appliedFilter.slice(6) : appliedFilter;
+                    return (
+                      <div key={appliedFilter} className="grid grid-cols-[6.5rem_minmax(0,1fr)] gap-3 px-3 py-2">
+                        <dt className="text-xs font-semibold text-muted-foreground">{label}</dt>
+                        <dd className="min-w-0 break-words text-sm font-medium text-foreground">{value}</dd>
+                      </div>
+                    );
+                  })}
+                </dl>
+              </section>
+            )}
           </CardHeader>
           <CardContent className="flex flex-col gap-4 px-4 pb-4 pt-0">
-            <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
-                <div
-                  className="flex flex-wrap items-center gap-2"
-                  role="group"
-                  aria-label="Export and print report"
-                >
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={!appliedCriteria}
-                  onClick={exportCsv}
-                >
-                  <Download data-icon="inline-start" />
-                  Export CSV
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={!appliedCriteria}
-                  onClick={exportExcel}
-                >
-                  <FileSpreadsheet data-icon="inline-start" />
-                  Export Excel
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={!appliedCriteria || pdfExporting}
-                  onClick={() => void exportPdf()}
-                >
-                  <FileText data-icon="inline-start" />
-                  {pdfExporting ? "Preparing PDF…" : "Export PDF"}
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={!appliedCriteria}
-                  onClick={() => setPrintPreviewOpen(true)}
-                >
-                  <Printer data-icon="inline-start" />
-                  Print
-                </Button>
-                </div>
-            </div>
             <div className="overflow-x-auto">
-              <Table className="min-w-3xl" filterable={false}>
+              <Table
+                className={`min-w-3xl ${isStockLedgerReport ? "[&_th]:font-bold [&_th]:uppercase [&_th]:tracking-wide" : ""}`}
+                filterable={false}
+                toolbarStart={usesLedgerSummaryStyle && visibleFilters.length > 0 ? (
+                  <div className="flex min-w-0 flex-1 flex-wrap gap-1.5" aria-label="Applied report filters">
+                    {visibleFilters.map((appliedFilter) => {
+                      const separator = appliedFilter.indexOf(":");
+                      const label = separator >= 0
+                        ? appliedFilter.slice(0, separator)
+                        : appliedFilter.startsWith("As of ") ? "As of" : "Filter";
+                      const value = separator >= 0
+                        ? appliedFilter.slice(separator + 1).trim()
+                        : appliedFilter.startsWith("As of ") ? appliedFilter.slice(6) : appliedFilter;
+                      return (
+                        <span key={appliedFilter} className="inline-flex max-w-full items-center gap-1.5 border border-primary/30 bg-primary/10 px-2 py-1 text-xs text-foreground">
+                          <span className="font-bold text-primary">{label}</span>
+                          <span className="break-words">{value}</span>
+                        </span>
+                      );
+                    })}
+                  </div>
+                ) : undefined}
+              >
                 <TableHeader>
                   <TableRow>
                     {columns.map((column) => (
@@ -940,8 +1128,23 @@ export function ReportsPage({
                 </TableHeader>
                 <TableBody>
                   {rows.map((row, index) => (
-                    <TableRow key={index}>
-                      {columns.map((column) => {
+                    <TableRow
+                      key={index}
+                      data-summary-group-end={reportName === "Stock Ledger Item Wise" && row.__isTotalRow ? "true" : undefined}
+                      className={row.__isTotalRow ? "bg-transparent" : undefined}
+                    >
+                      {columns.map((column, columnIndex) => {
+                        const totalLabelSpan = row.__isTotalRow
+                          ? columns.findIndex((candidate) => ["Balance Qty", "Cost Price", "Amount"].includes(candidate))
+                          : -1;
+                        if (row.__isTotalRow && columnIndex > 0 && columnIndex < totalLabelSpan) return null;
+                        if (row.__isTotalRow && columnIndex === 0) {
+                          return (
+                            <TableCell key={column} colSpan={Math.max(1, totalLabelSpan)} className="border-0 px-4 py-2">
+                              Item Total:
+                            </TableCell>
+                          );
+                        }
                         const value = row[column];
                         const partyItemReferences = reportName === "Party Ledger" && column === "Description"
                           ? parseReportItemReferences(row.__itemRefs)
@@ -952,14 +1155,18 @@ export function ReportsPage({
                                 const record = items.find(
                                   (item) =>
                                     value === item.code ||
-                                    value.endsWith(`(${item.code})`),
+                                    value.endsWith(`(${item.code})`) ||
+                                    (isStockLedgerReport && value === item.description),
                                 );
                                 return record
                                   ? {
                                       code: record.code,
-                                      description: `${record.description} · ${record.unit}`,
+                                      description: isStockLedgerReport
+                                        ? record.description
+                                        : `${record.description} · ${record.unit}`,
                                       destination: "items" as const,
-                                      enabled: canOpenItems,
+                                      enabled: canOpenItems && !isStockLedgerReport,
+                                      showCode: !isStockLedgerReport,
                                     }
                                   : null;
                               })()
@@ -974,6 +1181,7 @@ export function ReportsPage({
                                         description: record.description,
                                         destination: "accounts" as const,
                                         enabled: canOpenAccounts,
+                                        showCode: true,
                                       }
                                     : null;
                                 })()
@@ -988,13 +1196,14 @@ export function ReportsPage({
                                           description: record.description,
                                           destination: "accounts" as const,
                                           enabled: canOpenAccounts,
+                                          showCode: true,
                                         }
                                       : null;
                                   })()
                                 : null;
                         return (
                           <TableCell
-                            className={`px-4 py-3 align-top ${isNumericColumn(column) ? "text-right tabular-nums" : ""}`}
+                            className={`px-4 py-3 align-top ${(["Brand", "Category", "Description"].includes(column) && !value) ? "border-0" : ""} ${isNumericColumn(column) ? "text-right tabular-nums" : ""} ${row.__isTotalRow ? "border-0 font-bold" : ""}`}
                             key={column}
                           >
                             {partyItemReferences.length ? (
@@ -1032,9 +1241,9 @@ export function ReportsPage({
                                 ) : (
                                   <span className="font-medium">{reference.description}</span>
                                 )}
-                                <span className="text-xs leading-relaxed text-muted-foreground">
+                                {reference.showCode && <span className="text-xs leading-relaxed text-muted-foreground">
                                   Code: {reference.code}
-                                </span>
+                                </span>}
                               </div>
                             ) : typeof value === "number" ? (
                               <span className="tabular-nums">
@@ -1060,24 +1269,28 @@ export function ReportsPage({
                       </TableCell>
                     </TableRow>
                   )}
+                  {hasMultipleStockItems && reportFigures && (
+                    <TableRow data-summary-row="true" className="bg-transparent">
+                      {columns.map((column, index) => {
+                        const figure = reportFigures.find((entry) => entry.label === column);
+                        const averageCost = reportFigures.find((entry) => entry.label === "Average Cost Price");
+                        const firstTotalColumn = columns.findIndex((candidate) => ["Balance Qty", "Cost Price", "Amount"].includes(candidate));
+                        if (index > 0 && index < firstTotalColumn) return null;
+                        return (
+                          <TableCell
+                            key={column}
+                            colSpan={index === 0 ? Math.max(1, firstTotalColumn) : undefined}
+                            className={`border-x-0 border-b-0 border-t-2 border-t-foreground/30 px-4 py-2 ${isNumericColumn(column) ? "text-right tabular-nums font-bold" : ""}`}
+                          >
+                            {figure ? formatValue(column, figure.value) : column === "Cost Price" && averageCost ? formatValue(column, averageCost.value) : ""}
+                          </TableCell>
+                        );
+                      })}
+                    </TableRow>
+                  )}
                 </TableBody>
               </Table>
             </div>
-            {reportFigures && (
-              <section className="border-t pt-4" aria-label="Final report figures">
-                <h3 className="mb-3 text-sm font-semibold">Final report figures</h3>
-                <dl className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                  {reportFigures.map((figure) => (
-                    <div key={figure.label} className="min-w-0">
-                      <dt className="text-xs text-muted-foreground">{figure.label}</dt>
-                      <dd className="mt-1 font-semibold tabular-nums">
-                        {formatValue(figure.label === "Final Balance" ? "Balance" : figure.label, figure.value)}
-                      </dd>
-                    </div>
-                  ))}
-                </dl>
-              </section>
-            )}
           </CardContent>
         </Card>
         </div>
@@ -1098,14 +1311,17 @@ export function ReportsPage({
         open={printPreviewOpen}
         onOpenChange={setPrintPreviewOpen}
         onPrint={requestPrint}
+        onExportPdf={() => exportPdf()}
+        pdfExporting={pdfExporting}
         company={company}
         logo={logo}
         title={reportName}
-        subtitle={printSubtitle}
+        subtitle={undefined}
         columns={printableColumns}
         rows={printRows}
         numericColumns={printableColumns.filter(isNumericColumn)}
         reportLayout
+        compactTable={compactStockTable}
         reportFilters={reportPrintFilters}
         summaryFigures={printSummaryFigures}
       />
@@ -1154,16 +1370,18 @@ function buildReport(
       ),
   );
   const allMoves = movements;
-  const allVoucherLines = vouchers.flatMap((voucher) =>
-    voucher.lines.map((line) => ({
-      date: voucher.date,
-      voucher: voucher.number,
-      reference: voucher.reference,
-      narration: voucher.narration,
-      type: voucher.type,
-      ...line,
-    })),
-  );
+  const allVoucherLines = vouchers
+    .filter((voucher) => !voucher.isAuto)
+    .flatMap((voucher) =>
+      voucher.lines.map((line) => ({
+        date: voucher.date,
+        voucher: voucher.number,
+        reference: voucher.reference,
+        narration: voucher.narration,
+        type: voucher.type,
+        ...line,
+      })),
+    );
   const clearedChequeLines = cheques
     .filter(
       (cheque) =>
@@ -1429,7 +1647,7 @@ function buildReport(
           ? "Purchase bill"
           : "Sales invoice"
         : line.type.replace("JOURNAL VOUCHER", "Journal voucher");
-      const particulars = name === "Party Ledger" ? itemDetails || "" : [
+      const particulars = name === "Party Ledger" ? challan?.description || line.narration || "" : [
         kind,
         party,
         challan?.description,
@@ -1470,7 +1688,6 @@ function buildReport(
           Date: line.date,
           "Document No.": line.voucher,
           Description: particulars,
-          ...(name === "Party Ledger" ? { __itemRefs: JSON.stringify(itemReferences) } : {}),
           "Cheque number": reference,
           "Cheque date": cheque?.date ?? "",
           Debit: line.debit,
@@ -1506,17 +1723,168 @@ function buildReport(
         closing,
       };
     });
-  if (
-    ["Stock Report", "Transit", "Stock Ledger", "Item Ledger", "Stock Report Date Wise", "Stock Report Item Wise"].includes(name)
-  ) {
-    const sorted = [...allMoves].sort((a, b) =>
-      name === "Stock Report Item Wise"
-        ? a.itemCode.localeCompare(b.itemCode) ||
-          a.location.localeCompare(b.location) ||
-          a.date.localeCompare(b.date) ||
-          a.id - b.id
-        : a.date.localeCompare(b.date) || a.id - b.id,
+  if (name === "Stock Ledger Item Wise") {
+    type StockLot = {
+      itemCode: string;
+      location: string;
+      type: string;
+      docNo: string;
+      qty: number;
+      costPrice: number;
+      brand: string;
+      category: string;
+    };
+    const sorted = [...allMoves]
+      .filter((movement) => throughTo(movement.date))
+      .sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id);
+    const queues = new Map<string, StockLot[]>();
+    const transferCosts = new Map<string, number>();
+    const pendingSales = new Map<string, number>();
+
+    for (const movement of sorted) {
+      const key = `${movement.itemCode}\u0000${movement.location}`;
+      const queue = queues.get(key) ?? [];
+      queues.set(key, queue);
+
+      if (movement.quantity > 0) {
+        const sourceChallan = challans.find((challan) => challan.number === movement.document);
+        const sourceLine = sourceChallan?.lines.find((line) => line.itemCode === movement.itemCode);
+        const item = items.find((record) => record.code === movement.itemCode);
+        const transferKey = `${movement.document}\u0000${movement.itemCode}`;
+        const rawCost =
+          movement.rate > 0
+            ? movement.rate
+            : movement.type === "TRANSFER IN"
+              ? (transferCosts.get(transferKey) ?? item?.purchaseRate ?? 0)
+              : (sourceLine?.purchaseRate ?? sourceLine?.rate ?? item?.purchaseRate ?? 0);
+        const typeLabel =
+          movement.type === "PURCHASE"
+            ? "PC"
+            : movement.type === "OPENING"
+              ? "OP"
+              : movement.type === "TRANSFER IN"
+                ? "TR"
+                : movement.type;
+        const pending = pendingSales.get(key) ?? 0;
+        const available = Math.max(0, movement.quantity - pending);
+        pendingSales.set(key, Math.max(0, pending - movement.quantity));
+        if (available <= 1e-8) continue;
+        queue.push({
+          itemCode: movement.itemCode,
+          location: movement.location,
+          type: typeLabel,
+          docNo: movement.document,
+          qty: available,
+          costPrice: rawCost,
+          brand: (sourceLine?.brand ?? movement.brand ?? "").trim(),
+          category: (sourceLine?.category ?? movement.category ?? "").trim(),
+        });
+      } else if (movement.quantity < 0) {
+        let remainingOut = Math.abs(movement.quantity);
+        let consumedQty = 0;
+        let consumedAmount = 0;
+        while (remainingOut > 1e-8 && queue.length > 0) {
+          const head = queue[0];
+          const take = Math.min(head.qty, remainingOut);
+          head.qty -= take;
+          remainingOut -= take;
+          consumedQty += take;
+          consumedAmount += take * head.costPrice;
+          if (head.qty <= 1e-8) queue.shift();
+        }
+        if (remainingOut > 1e-8) {
+          pendingSales.set(key, (pendingSales.get(key) ?? 0) + remainingOut);
+        }
+        if (movement.type === "TRANSFER OUT" && consumedQty > 1e-8) {
+          transferCosts.set(
+            `${movement.document}\u0000${movement.itemCode}`,
+            consumedAmount / consumedQty,
+          );
+        }
+      }
+    }
+
+    const lotsByItem = new Map<string, StockLot[]>();
+    for (const queue of queues.values()) {
+      for (const lot of queue) {
+        if (lot.qty <= 1e-8) continue;
+        if (itemFilter && lot.itemCode !== itemFilter) continue;
+        if (locationFilter && lot.location !== locationFilter) continue;
+        const sourceChallan = challans.find((challan) => challan.number === lot.docNo);
+        const sourceLine = sourceChallan?.lines.find((line) => line.itemCode === lot.itemCode);
+        const movement = sorted.find(
+          (entry) => entry.document === lot.docNo && entry.itemCode === lot.itemCode && entry.quantity > 0,
+        );
+        const item = items.find((record) => record.code === lot.itemCode);
+        const brand = (sourceLine?.brand ?? movement?.brand ?? "").trim();
+        const category = (sourceLine?.category ?? movement?.category ?? "").trim();
+        const matchesBrand =
+          !brandFilter ||
+          (brand
+            ? brand === brandFilter
+            : Boolean(item?.brands?.some((entry) => entry.trim() === brandFilter)));
+        const matchesCategory =
+          !categoryFilter ||
+          (category
+            ? category === categoryFilter
+            : Boolean(item?.categories?.some((entry) => entry.trim() === categoryFilter)));
+        if (!matchesBrand || !matchesCategory) continue;
+        const itemDescription = item?.description ?? "";
+        if (!has(`${lot.itemCode} ${itemDescription} ${lot.docNo} ${lot.type} ${lot.location}`)) continue;
+        const existing = lotsByItem.get(lot.itemCode) ?? [];
+        existing.push(lot);
+        lotsByItem.set(lot.itemCode, existing);
+      }
+    }
+
+    const rows: ReportRow[] = [];
+    const sortedItemCodes = [...lotsByItem.keys()].sort((a, b) =>
+      a.localeCompare(b, undefined, { numeric: true }),
     );
+    for (const itemCode of sortedItemCodes) {
+      const lots = lotsByItem.get(itemCode) ?? [];
+      const item = items.find((record) => record.code === itemCode);
+      const itemDescription = item?.description ?? itemCode;
+      let totalQty = 0;
+      let totalAmount = 0;
+      lots.forEach((lot, lotIndex) => {
+        const amount = lot.qty * lot.costPrice;
+        const previousLot = lotIndex > 0 ? lots[lotIndex - 1] : undefined;
+        totalQty += lot.qty;
+        totalAmount += amount;
+        rows.push({
+          ...(!brandFilter ? { Brand: previousLot?.brand === lot.brand ? "" : lot.brand } : {}),
+          ...(!categoryFilter ? { Category: previousLot?.category === lot.category ? "" : lot.category } : {}),
+          Location: lot.location,
+          "Item Code": lotIndex === 0 ? itemCode : "",
+          Description: lotIndex === 0 ? itemDescription : "",
+          Type: lot.type,
+          "PC No.": lot.docNo,
+          "Balance Qty": lot.qty,
+          "Cost Price": lot.costPrice,
+          Amount: amount,
+        });
+      });
+      rows.push({
+        ...(!brandFilter ? { Brand: "" } : {}),
+        ...(!categoryFilter ? { Category: "" } : {}),
+        Location: "",
+        "Item Code": "",
+        Description: "",
+        Type: "",
+        "PC No.": "",
+        "Balance Qty": totalQty,
+        "Cost Price": totalQty > 0 ? totalAmount / totalQty : 0,
+        Amount: totalAmount,
+        __isTotalRow: 1,
+      });
+    }
+    return rows;
+  }
+  if (
+    ["Transit", "Stock Ledger", "Item Ledger", "Stock Ledger Date Wise"].includes(name)
+  ) {
+    const sorted = [...allMoves].sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id);
     const balance = new Map<string, number>();
     return sorted.reduce<ReportRow[]>((rows, movement) => {
       if (itemFilter && movement.itemCode !== itemFilter) return rows;
@@ -1528,13 +1896,19 @@ function buildReport(
         (line) => line.itemCode === movement.itemCode,
       );
       const item = items.find((record) => record.code === movement.itemCode);
-      const brand = sourceLine?.brand.trim() ?? "";
-      const category = sourceLine?.category.trim() ?? "";
-      if (
-        (brandFilter && brand !== brandFilter) ||
-        (categoryFilter && category !== categoryFilter)
-      )
-        return rows;
+      const brand = (sourceLine?.brand ?? movement.brand ?? "").trim();
+      const category = (sourceLine?.category ?? movement.category ?? "").trim();
+      const matchesBrand =
+        !brandFilter ||
+        (brand
+          ? brand === brandFilter
+          : Boolean(item?.brands?.some((entry) => entry.trim() === brandFilter)));
+      const matchesCategory =
+        !categoryFilter ||
+        (category
+          ? category === categoryFilter
+          : Boolean(item?.categories?.some((entry) => entry.trim() === categoryFilter)));
+      if (!matchesBrand || !matchesCategory) return rows;
       const key = `${movement.itemCode}\u0000${movement.location}`;
       const current = (balance.get(key) ?? 0) + movement.quantity;
       balance.set(key, current);
@@ -1558,7 +1932,7 @@ function buildReport(
           Quantity: movement.quantity,
           Movement: movement.type,
         });
-      else if (name === "Stock Report Item Wise")
+      else if (name === "Stock Ledger Item Wise")
         rows.push({
           Item: `${itemDescription || movement.itemCode} (${movement.itemCode})`,
           Date: movement.date,
@@ -1567,7 +1941,7 @@ function buildReport(
           "Quantity Out": Math.max(0, -movement.quantity),
           "Final Quantity": current,
         });
-      else if (name === "Stock Report Date Wise")
+      else if (name === "Stock Ledger Date Wise")
         rows.push({
           Date: movement.date,
           Item: `${itemDescription || movement.itemCode} (${movement.itemCode})`,
@@ -1580,11 +1954,15 @@ function buildReport(
         rows.push({
           Date: movement.date,
           "Document No.": movement.document,
-          Item: `${itemDescription || movement.itemCode} (${movement.itemCode})`,
+          ...(name === "Stock Ledger" && !brandFilter ? { Brand: brand } : {}),
+          ...(name === "Stock Ledger" && !categoryFilter ? { Category: category } : {}),
+          Item: name === "Stock Ledger"
+            ? itemDescription || movement.itemCode
+            : `${itemDescription || movement.itemCode} (${movement.itemCode})`,
           Location: movement.location,
           "Quantity In": Math.max(0, movement.quantity),
           "Quantity Out": Math.max(0, -movement.quantity),
-          [["Stock Report", "Stock Ledger", "Item Ledger"].includes(name)
+          [["Stock Ledger", "Item Ledger"].includes(name)
             ? "Final Quantity"
             : "Balance"]: current,
         });
@@ -1990,7 +2368,31 @@ function buildReport(
     return statementRows;
   }
   if (name === "Aging Report") {
-    return partyStatementRows(true);
+    const totals = new Map<string, { total: number; paid: number }>();
+    for (const challan of challans) {
+      if (challan.date > (to || "9999-12-31")) continue;
+      const row = totals.get(challan.party) ?? { total: 0, paid: 0 };
+      row.total += challan.total;
+      totals.set(challan.party, row);
+    }
+    for (const voucher of vouchers) {
+      if (voucher.date > (to || "9999-12-31")) continue;
+      if (voucher.type !== "PAYMENT" && voucher.type !== "RECEIPT") continue;
+      for (const line of voucher.lines) {
+        const row = totals.get(line.accountCode);
+        if (!row) continue;
+        row.paid += voucher.type === "PAYMENT" ? line.debit : line.credit;
+      }
+    }
+    return [...totals.entries()]
+      .filter(([code]) => !partyFilter || selectedPartyCodes.has(code))
+      .map(([code, amount]) => ({
+        Party: accountDescription(code),
+        Total: amount.total,
+        Paid: amount.paid,
+        Remaining: Math.max(0, amount.total - amount.paid),
+      }))
+      .filter((row) => has(row.Party));
   }
   if (name === "Receivables" || name === "Payables") {
     return [...partyCodes]

@@ -93,6 +93,11 @@ export type Challan = {
   addOn?: number;
   reduction?: number;
   total: number;
+  dueDate?: string;
+  paymentStatus?: string;
+  paidAmount?: number;
+  remainingAmount?: number;
+  voucherNumber?: string;
   lines: ChallanLine[];
 };
 export type Cheque = {
@@ -119,6 +124,10 @@ export type VoucherLine = {
   narration?: string;
   systemGenerated?: boolean;
 };
+export type PaymentAllocation = {
+  challanNumber: string;
+  allocatedAmount: number;
+};
 export type Voucher = {
   number: string;
   date: string;
@@ -127,6 +136,9 @@ export type Voucher = {
   type: "VOUCHER" | "JOURNAL VOUCHER" | "PAYMENT" | "RECEIPT";
   chequeNumber?: string;
   paymentMethod?: "CASH" | "CHEQUE" | "";
+  isAuto?: boolean;
+  sourceChallan?: string;
+  allocations?: PaymentAllocation[];
   lines: VoucherLine[];
 };
 export type Dashboard = {
@@ -372,6 +384,10 @@ export type OfficeBridge = {
     restore: () => Promise<{ canceled: boolean; safetyBackupPath?: string }>;
   };
   reports: {
+    exportExcel: (
+      fileName: string,
+      contentBase64: string,
+    ) => Promise<{ canceled: boolean; path?: string }>;
     exportPdf: (
       fileName: string,
       landscape: boolean,

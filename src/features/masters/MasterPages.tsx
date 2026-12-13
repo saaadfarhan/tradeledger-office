@@ -1,13 +1,7 @@
 import { officeBridge } from "@/api/officeBridge";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
-import {
-  CornerDownRight,
-  Minus,
-  Pencil,
-  Plus,
-  Search,
-  Trash2,
-} from "lucide-react";
+import { CommandBar } from "@/components/ui/command-bar";
+import { Mdl2Icon } from "@/components/ui/mdl2-icon";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -43,7 +37,6 @@ import {
 } from "@/components/ui/dialog";
 import type { Account, Item } from "@/types";
 import { ConfirmActionDialog } from "@/components/feedback/ConfirmActionDialog";
-import { TableSelectionToolbar } from "@/components/tables/RowSelection";
 import { FormSectionHeading } from "@/components/forms/FormSectionHeading";
 import { formatMoney as money, formatQuantity } from "@/lib/formatters";
 import {
@@ -56,35 +49,15 @@ import { PageHeader } from "@/components/layout/PageHeader";
 export function MasterPage({
   title,
   description,
-  search,
-  onSearch,
   children,
 }: {
   title: string;
   description: string;
-  search: string;
-  onSearch: (value: string) => void;
   children: React.ReactNode;
 }) {
   return (
-    <section className="space-y-5">
-      <PageHeader
-        title={title}
-        description={description}
-        actions={
-          <div className="relative w-full sm:w-72">
-            <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              data-operator-search
-              title="Focus search (Ctrl+F)"
-              className="pl-9"
-              placeholder="Search records"
-              value={search}
-              onChange={(event) => onSearch(event.target.value)}
-            />
-          </div>
-        }
-      />
+    <section className="flex flex-col gap-5">
+      <PageHeader title={title} description={description} />
       {children}
     </section>
   );
@@ -207,11 +180,13 @@ function buildAccountTree(
 export function AccountsTable({
   accounts,
   query,
+  onSearch,
   onSave,
   onDelete,
 }: {
   accounts: Account[];
   query: string;
+  onSearch: (value: string) => void;
   onSave: (value: Account & { __baseline?: Partial<Account> }) => Promise<void>;
   onDelete: (code: string) => Promise<void>;
 }) {
@@ -287,7 +262,7 @@ export function AccountsTable({
             size="sm"
             onClick={() => setCollapsed(new Set())}
           >
-            <Plus data-icon="inline-start" />
+            <Mdl2Icon name="add" data-icon="inline-start" />
             Expand all
           </Button>
           <Button
@@ -308,10 +283,24 @@ export function AccountsTable({
               )
             }
           >
-            <Minus data-icon="inline-start" />
+            <Mdl2Icon name="remove" data-icon="inline-start" />
             Collapse all
           </Button>
         </>
+      }
+      toolbarStart={
+        <div className="relative w-full max-w-sm">
+          <Mdl2Icon name="search" className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            data-operator-search
+            title="Focus search (Ctrl+F)"
+            aria-label="Search accounts"
+            className="pl-9"
+            placeholder="Search accounts"
+            value={query}
+            onChange={(event) => onSearch(event.target.value)}
+          />
+        </div>
       }
       columns={["Code", "Description", "Parent account", "Closing balance", ""]}
       rows={rows}
@@ -405,6 +394,7 @@ export function ItemsTable({
   rows,
   catalogItems,
   query,
+  onSearch,
   itemNames,
   locations,
   onCreateLocation,
@@ -418,6 +408,7 @@ export function ItemsTable({
   rows: Item[];
   catalogItems: Item[];
   query: string;
+  onSearch: (value: string) => void;
   itemNames?: string[];
   locations: string[];
   onCreateLocation?: (name: string) => Promise<void>;
@@ -530,18 +521,14 @@ export function ItemsTable({
       pushGroup(category.key, `Category: ${category.name}`, 1, visibleItems.length > 0);
       if (collapsedGroups.has(category.key)) continue;
       for (const item of visibleItems) {
-        const selectedBrand = brand.name === "No brand" ? "" : brand.name;
-        const selectedCategory = category.name === "No category" ? "" : category.name;
-        const combinationStock = (item.stockBreakdown ?? []).filter((stock) =>
-          stock.brand === selectedBrand && stock.category === selectedCategory
+        const quantity = (item.stockBreakdown ?? []).reduce(
+          (total, stock) => total + stock.quantity,
+          0,
         );
-        const quantity = combinationStock.reduce((total, stock) => total + stock.quantity, 0);
-        const stockLocations = [...new Set(combinationStock.map((stock) => stock.location))].join(", ");
         itemRows.push([
           item.code,
           item.description,
           formatQuantity(quantity),
-          stockLocations || "—",
           item.purchaseRate ? money(item.purchaseRate) : "—",
           item.itemRate ? money(item.itemRate) : "—",
           item.saleRate ? money(item.saleRate) : "—",
@@ -550,8 +537,8 @@ export function ItemsTable({
           code: item.code,
           description: item.description,
           unit: item.unit ?? "Unit",
-          brands: item.brands?.join("\u001f") ?? "",
-          categories: item.categories?.join("\u001f") ?? "",
+          brands: item.brands?.[0] ?? "",
+          categories: item.categories?.[0] ?? "",
           stockQuantity: String(quantity),
           saleRate: String(Number(item.saleRate ?? 0)),
           itemRate: String(Number(item.itemRate ?? item.saleRate ?? 0)),
@@ -586,7 +573,7 @@ export function ItemsTable({
             size="sm"
             onClick={() => setCollapsedGroups(new Set())}
           >
-            <Plus data-icon="inline-start" />
+            <Mdl2Icon name="add" data-icon="inline-start" />
             Expand all
           </Button>
           <Button
@@ -595,16 +582,29 @@ export function ItemsTable({
             size="sm"
             onClick={() => setCollapsedGroups(new Set(hierarchyGroupKeys))}
           >
-            <Minus data-icon="inline-start" />
+            <Mdl2Icon name="remove" data-icon="inline-start" />
             Collapse all
           </Button>
         </>
+      }
+      toolbarStart={
+        <div className="relative w-full max-w-sm">
+          <Mdl2Icon name="search" className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            data-operator-search
+            title="Focus search (Ctrl+F)"
+            aria-label="Search items"
+            className="pl-9"
+            placeholder="Search items"
+            value={query}
+            onChange={(event) => onSearch(event.target.value)}
+          />
+        </div>
       }
       columns={[
         "Code",
         "Name",
         "Quantity",
-        "Location",
         "Rate list",
         "Purchase rate",
         "Sale rate",
@@ -629,7 +629,7 @@ export function ItemsTable({
         {
           key: "brands",
           label: "Brand",
-          type: "persisted-multi-select",
+          type: "persisted-select",
           optionKind: "brand",
           options: itemAttributes.brands,
           searchable: true,
@@ -637,7 +637,7 @@ export function ItemsTable({
         {
           key: "categories",
           label: "Category",
-          type: "persisted-multi-select",
+          type: "persisted-select",
           optionKind: "category",
           options: itemAttributes.categories,
           searchable: true,
@@ -699,8 +699,8 @@ export function ItemsTable({
         await onSave({
           code: value.code,
           description: value.description,
-          brands: value.brands ? value.brands.split("\u001f") : [],
-          categories: value.categories ? value.categories.split("\u001f") : [],
+          brands: value.brands ? [value.brands] : [],
+          categories: value.categories ? [value.categories] : [],
           unit: value.unit || "Unit",
           purchaseRate: Number(value.purchaseRate),
           itemRate: Number(value.itemRate),
@@ -896,6 +896,7 @@ export function MasterTable({
   recordCount,
   treeDescription,
   treeActions,
+  toolbarStart,
   rowAction,
   focusCode,
   onFocusHandled,
@@ -928,6 +929,7 @@ export function MasterTable({
   recordCount?: number;
   treeDescription?: string;
   treeActions?: React.ReactNode;
+  toolbarStart?: React.ReactNode;
   rowAction?: { label: string; onSelect: (index: number) => void };
   focusCode?: string;
   onFocusHandled?: () => void;
@@ -1109,41 +1111,73 @@ export function MasterTable({
   const displayedRecordCount = recordCount ?? (treeRows
     ? treeRows.filter((control) => control.kind !== "group").length
     : rows.length);
+  const selectedRecord =
+    selectedCodes.length === 1
+      ? records.find((record) => record.code === selectedCodes[0])
+      : undefined;
   return (
     <>
       <Card>
-        <CardHeader className="flex flex-row items-center justify-between space-y-0">
-          <div>
+        <CardHeader className="flex flex-row items-center justify-between gap-3 space-y-0">
+          <div className="min-w-0">
             <CardTitle className="text-base">{title}</CardTitle>
             <CardDescription>
               {displayedRecordCount} record{displayedRecordCount === 1 ? "" : "s"}
               {treeDescription && <> · {treeDescription}</>}
             </CardDescription>
           </div>
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            {treeActions}
+          <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+            {selectedCodes.length > 0 ? (
+              <div className="flex h-10 items-center gap-1.5 rounded-[2px] border border-primary/25 bg-accent/70 px-2.5 text-accent-foreground">
+                <span className="px-1 text-sm font-semibold tabular-nums" aria-live="polite">
+                  {selectedCodes.length} selected
+                </span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  className="text-accent-foreground hover:bg-background/60"
+                  onClick={() => setSelectedCodes([])}
+                >
+                  <Mdl2Icon name="cancel" data-icon="inline-start" />
+                  Clear
+                </Button>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="xs"
+                  onClick={() => setDeleteCodes(selectedCodes)}
+                >
+                  <Mdl2Icon name="delete" data-icon="inline-start" />
+                  Delete
+                </Button>
+              </div>
+            ) : (
+              treeActions
+            )}
             <Button
               data-operator-new
               title={`${createLabel} (Ctrl+N)`}
               onClick={() => void startCreate()}
             >
-              <Plus data-icon="inline-start" />
+              <Mdl2Icon name="add" data-icon="inline-start" />
               {createLabel}
             </Button>
           </div>
         </CardHeader>
         <CardContent>
-          {selectedCodes.length > 0 ? (
-            <TableSelectionToolbar
-              count={selectedCodes.length}
-              onClear={() => setSelectedCodes([])}
-              onDelete={() => setDeleteCodes(selectedCodes)}
-            />
-          ) : null}
-          <div className="overflow-x-auto">
+          <div className="flex flex-col gap-4 lg:flex-row lg:items-start">
+          <div className="min-w-0 flex-1 overflow-x-auto">
             <Table
-              className={treeRows ? "min-w-[56rem] table-fixed" : undefined}
+              className={
+                treeRows
+                  ? idKind === "account"
+                    ? "table-fixed"
+                    : "min-w-[72rem] table-fixed"
+                  : undefined
+              }
               filterable={!treeRows}
+              toolbarStart={toolbarStart}
               sorting={!treeRows}
               preserveOrder={Boolean(treeRows)}
             >
@@ -1173,6 +1207,16 @@ export function MasterTable({
                       className={
                         column === "Actions"
                           ? "w-28 text-right"
+                          : column === "Purchase rate" || column === "Sale rate"
+                          ? "w-36"
+                          : treeRows && idKind === "account"
+                          ? [
+                              "w-24",
+                              undefined,
+                              "w-[22%]",
+                              "w-[18%]",
+                              "w-28 text-right",
+                            ][index]
                           : treeRows
                           ? [
                               "w-[12%]",
@@ -1271,9 +1315,9 @@ export function MasterTable({
                                 (candidate) => candidate.code === row[0],
                               );
                               return control && control.depth > 0 ? (
-                                <CornerDownRight
+                                <Mdl2Icon
+                                  name="cornerDownRight"
                                   className="size-4 shrink-0 text-muted-foreground"
-                                  aria-hidden="true"
                                 />
                               ) : null;
                             })()}
@@ -1304,9 +1348,9 @@ export function MasterTable({
                                   }
                                 >
                                   {control.hasChildren && !control.collapsed ? (
-                                    <Minus />
+                                    <Mdl2Icon name="remove" />
                                   ) : (
-                                    <Plus />
+                                    <Mdl2Icon name="add" />
                                   )}
                                 </Button>
                               ) : null;
@@ -1344,7 +1388,7 @@ export function MasterTable({
                           aria-label={`Edit ${row[0]}`}
                           onClick={() => startEdit(String(row[0]))}
                         >
-                          <Pencil />
+                          <Mdl2Icon name="edit" />
                         </Button>}
                         {treeRows?.find((control) => control.code === row[0])?.kind !== "group" && <Button
                           variant="ghost"
@@ -1353,7 +1397,7 @@ export function MasterTable({
                           aria-label={`Delete ${row[0]}`}
                           onClick={() => setDeleteCodes([String(row[0])])}
                         >
-                          <Trash2 />
+                          <Mdl2Icon name="delete" />
                         </Button>}
                       </div>
                     </TableCell>
@@ -1371,6 +1415,72 @@ export function MasterTable({
                 )}
               </TableBody>
             </Table>
+          </div>
+          {selectedRecord && (
+            <aside
+              aria-label="Selected record details"
+              className="uwp-content-enter w-full shrink-0 rounded-[2px] border border-border bg-muted/20 p-4 lg:w-80"
+            >
+              <div className="flex items-start justify-between gap-2 border-b border-border pb-3">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                    {recordName} details
+                  </p>
+                  <h3 className="mt-0.5 truncate text-base font-semibold">
+                    {selectedRecord.description || selectedRecord.code}
+                  </h3>
+                  <p className="text-xs tabular-nums text-muted-foreground">
+                    Code: {selectedRecord.code}
+                  </p>
+                </div>
+                <CommandBar
+                  primary={[
+                    {
+                      id: "edit-detail",
+                      label: `Edit ${selectedRecord.code}`,
+                      icon: "edit",
+                      onSelect: () => startEdit(selectedRecord.code),
+                    },
+                    {
+                      id: "delete-detail",
+                      label: `Delete ${selectedRecord.code}`,
+                      icon: "delete",
+                      variant: "destructive",
+                      onSelect: () => setDeleteCodes([selectedRecord.code]),
+                    },
+                    {
+                      id: "close-detail",
+                      label: "Clear selection",
+                      icon: "cancel",
+                      onSelect: () => setSelectedCodes([]),
+                    },
+                  ]}
+                />
+              </div>
+              <dl className="mt-3 grid grid-cols-1 gap-2.5 text-sm">
+                {fields
+                  .filter((field) => field.key !== "code" && field.key !== "description")
+                  .map((field) => {
+                    const raw = selectedRecord[field.key];
+                    if (!raw) return null;
+                    const matched = field.options?.find((opt) =>
+                      typeof opt === "string" ? opt === raw : opt.value === raw,
+                    );
+                    const resolved = matched
+                      ? typeof matched === "string"
+                        ? matched
+                        : matched.label
+                      : raw;
+                    return (
+                      <div key={field.key} className="flex flex-col gap-0.5">
+                        <dt className="text-xs text-muted-foreground">{field.label}</dt>
+                        <dd className="break-words font-medium text-foreground">{resolved}</dd>
+                      </div>
+                    );
+                  })}
+              </dl>
+            </aside>
+          )}
           </div>
         </CardContent>
       </Card>
@@ -1435,34 +1545,15 @@ export function MasterTable({
                       }
                       options={(field.options as string[]) ?? []}
                       searchable={field.searchable}
-                      openOnFocus={
-                        idKind === "item" &&
-                        ["description", "brands", "categories"].includes(field.key)
-                      }
+                      openOnFocus={idKind === "item" && field.key === "description"}
                       addDescription={field.addDescription}
-                      multiple={field.type === "persisted-multi-select"}
+                      multiple={false}
                       nextFocusId={
                         idKind === "item" && field.key === "brands"
                           ? "editor-categories"
                           : idKind === "item" && field.key === "categories"
                             ? "editor-description"
                             : undefined
-                      }
-                      values={
-                        field.type === "persisted-multi-select"
-                          ? values[field.key]
-                            ? values[field.key].split("\u001f")
-                            : []
-                          : undefined
-                      }
-                      onChangeValues={
-                        field.type === "persisted-multi-select"
-                          ? (selected) =>
-                              setValues((current) => ({
-                                ...current,
-                                [field.key]: selected.join("\u001f"),
-                              }))
-                          : undefined
                       }
                       onAdd={async (value) => {
                         if (field.key === "description" && idKind === "item") {
@@ -1531,7 +1622,6 @@ export function MasterTable({
                             .filter(Boolean)}
                           searchable
                           showNoValueOption
-                          openOnFocus
                           saveOnLast={field.saveOnLast}
                           required={field.required ?? false}
                           emptyHint="Add a location to continue."

@@ -1,6 +1,6 @@
 import { officeBridge } from "@/api/officeBridge";
 import { useEffect, useMemo, useState } from "react";
-import { Pencil, Plus, Printer, Trash2 } from "lucide-react";
+import { Mdl2Icon } from "@/components/ui/mdl2-icon";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -50,11 +50,16 @@ import type {
 import {
   PrintDocument,
   PrintPreviewDialog,
-  requestPrint,
 } from "@/features/printing/PrintDocument";
+import { requestPrint } from "@/features/printing/request-print";
 import { DatePicker } from "@/components/forms/DatePicker";
 import { FormSectionHeading } from "@/components/forms/FormSectionHeading";
-import { formatDate, formatMoney as money, formatPakistaniNumber, formatQuantity } from "@/lib/formatters";
+import {
+  formatDate,
+  formatMoney as money,
+  formatPakistaniNumber,
+  formatQuantity,
+} from "@/lib/formatters";
 import { todayIsoDate as today } from "@/lib/formatters";
 import {
   FormSelect,
@@ -64,11 +69,21 @@ import {
   SearchableItemSelect,
 } from "@/components/forms/Fields";
 import { PageHeader } from "@/components/layout/PageHeader";
-import { BulkDeleteDialog, TableSelectionToolbar, useRowSelection, useTableActionShortcuts } from "@/components/tables/RowSelection";
+import {
+  BulkDeleteDialog,
+  TableSelectionToolbar,
+  useRowSelection,
+  useTableActionShortcuts,
+} from "@/components/tables/RowSelection";
 
-function PrinterIcon() {
-  return <Printer className="mr-2 size-4" />;
+const SAVE_AND_EXIT_BRAND_OPTION = "__challan_save_and_exit__";
+
+function addDays(iso: string, days: number) {
+  const date = new Date(`${iso}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
 }
+
 
 export function ChallanPage({
   type,
@@ -144,21 +159,39 @@ export function ChallanPage({
     brand: "",
     category: "",
   });
+  const isEmptyDraftLine = (line: DraftLine) =>
+    !line.itemCode &&
+    !line.itemLabel.trim() &&
+    line.quantity === "" &&
+    line.rate === 0 &&
+    line.discountPercent === "" &&
+    line.discountAmount === "" &&
+    line.netRate === "" &&
+    !line.brand &&
+    !line.category;
   const [number, setNumber] = useState("");
   const [date, setDate] = useState(today());
+  const [dueDate, setDueDate] = useState(addDays(today(), 30));
   const [challanDescription, setChallanDescription] = useState("");
   const [party, setParty] = useState("");
   const [location, setLocation] = useState("");
   const [addOn, setAddOn] = useState<number | "">("");
   const [reduction, setReduction] = useState<number | "">("");
   const [lines, setLines] = useState<DraftLine[]>([emptyLine()]);
+  const [focusedDiscountIndex, setFocusedDiscountIndex] = useState<number | null>(null);
   const [posting, setPosting] = useState(false);
   const [reservingNumber, setReservingNumber] = useState(false);
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingNumber, setEditingNumber] = useState<string | null>(null);
   const [baseline, setBaseline] = useState<Challan | null>(null);
   const [deleteNumbers, setDeleteNumbers] = useState<string[]>([]);
-  const { selectedIds, setSelectedIds, toggle, toggleAll } = useRowSelection(rows.map((row) => row.number));
+  const { selectedIds, setSelectedIds, toggle, toggleAll } = useRowSelection(
+    rows.map((row) => row.number),
+  );
+  const challansByNumber = useMemo(
+    () => new Map(rows.map((row) => [row.number, row])),
+    [rows],
+  );
   const [printChallan, setPrintChallan] = useState<Challan | null>(null);
   const [printPreviewOpen, setPrintPreviewOpen] = useState(false);
   const [itemAttributes, setItemAttributes] = useState<ItemAttributes>({
@@ -171,8 +204,10 @@ export function ChallanPage({
 
     const previousSales = rows
       .filter((row) => row.type === "SALE" && row.party === party)
-      .sort((left, right) =>
-        right.date.localeCompare(left.date) || right.number.localeCompare(left.number),
+      .sort(
+        (left, right) =>
+          right.date.localeCompare(left.date) ||
+          right.number.localeCompare(left.number),
       );
     for (const sale of previousSales) {
       const quantitiesInSale = new Map<string, number>();
@@ -184,7 +219,8 @@ export function ChallanPage({
         );
       }
       for (const [itemCode, quantity] of quantitiesInSale) {
-        if (!latest.has(itemCode)) latest.set(itemCode, { quantity, date: sale.date });
+        if (!latest.has(itemCode))
+          latest.set(itemCode, { quantity, date: sale.date });
       }
     }
     return latest;
@@ -206,17 +242,28 @@ export function ChallanPage({
   async function selectCatalogItem(index: number, code: string) {
     const selected = items.find((item) => item.code === code);
     const line = lines[index];
-    if (selected && line?.brand && line.category &&
-      (!selected.brands.includes(line.brand) || !selected.categories.includes(line.category))) {
+    if (
+      selected &&
+      line?.brand &&
+      line.category &&
+      (!selected.brands.includes(line.brand) ||
+        !selected.categories.includes(line.category))
+    ) {
       try {
         await officeBridge.items.save({
           ...selected,
           brands: [...new Set([...selected.brands, line.brand])],
           categories: [...new Set([...selected.categories, line.category])],
         });
-        toast.info(`Added ${line.brand} / ${line.category} to ${selected.description}. This item and combination will be available next time.`);
+        toast.info(
+          `Added ${line.brand} / ${line.category} to ${selected.description}. This item and combination will be available next time.`,
+        );
       } catch (error) {
-        toast.error(error instanceof Error ? error.message : "Could not save this item combination");
+        toast.error(
+          error instanceof Error
+            ? error.message
+            : "Could not save this item combination",
+        );
         return;
       }
     }
@@ -224,11 +271,15 @@ export function ChallanPage({
   }
   async function deleteBrand(brand: string) {
     const usage = await officeBridge.items.brandUsage(brand);
-    const approved = window.confirm(`Remove “${brand}” from the saved brand list? It appears on ${usage.items} item${usage.items === 1 ? "" : "s"} and ${usage.challanLines} challan line${usage.challanLines === 1 ? "" : "s"}. Those saved values will remain unchanged.`);
+    const approved = window.confirm(
+      `Remove “${brand}” from the saved brand list? It appears on ${usage.items} item${usage.items === 1 ? "" : "s"} and ${usage.challanLines} challan line${usage.challanLines === 1 ? "" : "s"}. Those saved values will remain unchanged.`,
+    );
     if (!approved) return;
     const result = await officeBridge.items.deleteBrand(brand);
     setItemAttributes(result.attributes);
-    toast.success(`Brand removed from the list. Existing records remain unchanged (${result.usage.items} items, ${result.usage.challanLines} challan lines).`);
+    toast.success(
+      `Brand removed from the list. Existing records remain unchanged (${result.usage.items} items, ${result.usage.challanLines} challan lines).`,
+    );
   }
   const idKind = type === "PURCHASE" ? "purchaseChallan" : "saleChallan";
   async function beginCreate() {
@@ -244,6 +295,7 @@ export function ChallanPage({
       setBaseline(null);
       setNumber(await officeBridge.ids.next(idKind));
       setDate(today());
+      setDueDate(addDays(today(), 30));
       setChallanDescription("");
       setParty("");
       setLocation("");
@@ -288,19 +340,25 @@ export function ChallanPage({
         formatPakistaniNumber(Math.round(line.rate)),
         formatPakistaniNumber(discountAmount),
         `${discountPercent}%`,
-        formatPakistaniNumber(line.quantity > 0
-          ? Math.round((line.amount / line.quantity) * 100) / 100
-          : line.rate),
+        formatPakistaniNumber(
+          line.quantity > 0
+            ? Math.round((line.amount / line.quantity) * 100) / 100
+            : line.rate,
+        ),
         money(line.amount),
       ];
     }) ?? [];
   const lineRate = (line: DraftLine) => Math.round(line.rate);
   const lineDiscount = (line: DraftLine) =>
-    Math.round((Number(line.discountAmount) || 0) * (Number(line.quantity) || 0));
+    Math.round(
+      (Number(line.discountAmount) || 0) * (Number(line.quantity) || 0),
+    );
   const netRateFor = (line: DraftLine) =>
     line.netRate === ""
       ? lineRate(line)
-      : Math.min(lineRate(line), Math.max(0, Number(line.netRate) || 0));
+      : lineRate(line) === 0
+        ? Math.max(0, Number(line.netRate) || 0)
+        : Math.min(lineRate(line), Math.max(0, Number(line.netRate) || 0));
   const setLine = (index: number, updates: Partial<DraftLine>) =>
     setLines((current) =>
       current.map((line, lineIndex) => {
@@ -312,35 +370,36 @@ export function ChallanPage({
           const selectedItem = items.find(
             (item) => item.code === next.itemCode,
           );
-          next.rate = selectedItem
-            ? Math.round(selectedItem.purchaseRate)
-            : 0;
+          next.rate = selectedItem ? Math.round(selectedItem.purchaseRate) : 0;
           next.discountPercent = selectedItem ? "0" : "";
           next.discountAmount = selectedItem ? 0 : "";
           next.netRate = selectedItem ? next.rate : "";
         } else if (Object.hasOwn(updates, "netRate")) {
           const netRate = netRateFor(next);
           next.netRate = updates.netRate === "" ? "" : netRate;
-          next.discountAmount = Math.max(0, Math.round(baseRate - netRate));
-          next.discountPercent =
-            baseRate > 0
-              ? String((next.discountAmount / baseRate) * 100)
-              : "0";
+          if (baseRate > 0) {
+            next.discountAmount = Math.max(0, Math.round(baseRate - netRate));
+            next.discountPercent = String(
+              (next.discountAmount / baseRate) * 100,
+            );
+          }
         } else if (Object.hasOwn(updates, "discountAmount")) {
           if (next.discountAmount === "") {
             next.discountPercent = "0";
             next.discountAmount = 0;
-            next.netRate = baseRate;
+            if (baseRate > 0) next.netRate = baseRate;
           } else {
             next.discountAmount = Math.round(Number(next.discountAmount) || 0);
             next.discountPercent =
               baseRate > 0
                 ? String((next.discountAmount / baseRate) * 100)
                 : "0";
-            next.netRate =
-              quantity > 0
-                ? Math.max(0, baseRate - next.discountAmount)
-                : baseRate;
+            if (baseRate > 0) {
+              next.netRate =
+                quantity > 0
+                  ? Math.max(0, baseRate - next.discountAmount)
+                  : baseRate;
+            }
           }
         } else if (Object.hasOwn(updates, "discountPercent")) {
           const percent = Math.min(
@@ -349,17 +408,20 @@ export function ChallanPage({
           );
           next.discountPercent = String(percent);
           next.discountAmount = Math.round((baseRate * percent) / 100);
-          next.netRate =
-            quantity > 0
-              ? Math.max(0, baseRate - next.discountAmount)
-              : baseRate;
+          if (baseRate > 0) {
+            next.netRate =
+              quantity > 0
+                ? Math.max(0, baseRate - next.discountAmount)
+                : baseRate;
+          }
         } else if (Object.hasOwn(updates, "quantity")) {
-          const netRate = netRateFor(next);
-          next.discountAmount = Math.max(0, Math.round(baseRate - netRate));
-          next.discountPercent =
-            baseRate > 0
-              ? String((next.discountAmount / baseRate) * 100)
-              : "0";
+          if (baseRate > 0) {
+            const netRate = netRateFor(next);
+            next.discountAmount = Math.max(0, Math.round(baseRate - netRate));
+            next.discountPercent = String(
+              (next.discountAmount / baseRate) * 100,
+            );
+          }
         } else if (Object.hasOwn(updates, "rate")) {
           const percent = Number(next.discountPercent) || 0;
           next.discountAmount = Math.round((baseRate * percent) / 100);
@@ -455,6 +517,7 @@ export function ChallanPage({
     setBaseline(row);
     setNumber(row.number);
     setDate(row.date);
+    setDueDate(row.dueDate || addDays(row.date, 30));
     setChallanDescription(row.description ?? "");
     setParty(row.party);
     setLocation(row.location);
@@ -472,15 +535,16 @@ export function ChallanPage({
             ? line.discountPercent
             : Math.max(0, -(line.additionalRatePercent ?? 0)),
         ),
-        discountAmount: Math.round(
-          line.discountAmount ||
-            (line.rate *
-              line.quantity *
-              (line.discountPercent > 0
-                ? line.discountPercent
-                : Math.max(0, -(line.additionalRatePercent ?? 0)))) /
-              100,
-        ) / Math.max(1, line.quantity),
+        discountAmount:
+          Math.round(
+            line.discountAmount ||
+              (line.rate *
+                line.quantity *
+                (line.discountPercent > 0
+                  ? line.discountPercent
+                  : Math.max(0, -(line.additionalRatePercent ?? 0)))) /
+                100,
+          ) / Math.max(1, line.quantity),
         netRate:
           line.quantity > 0
             ? Math.round((line.amount / line.quantity) * 100) / 100
@@ -498,6 +562,7 @@ export function ChallanPage({
     setBaseline(null);
     setNumber("");
     setDate(today());
+    setDueDate(addDays(today(), 30));
     setChallanDescription("");
     setParty("");
     setLocation("");
@@ -505,25 +570,42 @@ export function ChallanPage({
     setReduction("");
     setLines([emptyLine()]);
   }
-  useTableActionShortcuts(selectedIds, (id) => { const row = rows.find((candidate) => candidate.number === id); if (row) beginEdit(row); }, setDeleteNumbers);
-  async function submit(addAnother = false) {
+  useTableActionShortcuts(
+    selectedIds,
+    (id) => {
+      const row = rows.find((candidate) => candidate.number === id);
+      if (row) beginEdit(row);
+    },
+    setDeleteNumbers,
+  );
+  async function submit(addAnother = false, draftLines = lines) {
     if (!location) {
       toast.error("Select a location");
       return;
     }
-    if (lines.some(hasInvalidLineValues)) {
+    if (!dueDate) {
+      toast.error("Enter a due date");
+      return;
+    }
+    if (draftLines.length === 0) {
+      toast.error("Add at least one item line");
+      return;
+    }
+    if (draftLines.some(hasInvalidLineValues)) {
       toast.error(
         "Enter a positive quantity, a non-negative net rate, and a discount percent from 0 to 100 for every line",
       );
       return;
     }
     if (hasInvalidAdjustment) {
-      toast.error("Enter non-negative add on and reduction amounts; reduction cannot exceed the final total");
+      toast.error(
+        "Enter non-negative add on and reduction amounts; reduction cannot exceed the final total",
+      );
       return;
     }
     setPosting(true);
     try {
-      const submittedLines = lines.map((line): ChallanInputLine => {
+      const submittedLines = draftLines.map((line): ChallanInputLine => {
         const rate = lineRate(line);
         const quantity = Number(line.quantity);
         const discountPercent = Number(line.discountPercent) || 0;
@@ -555,6 +637,7 @@ export function ChallanPage({
         number,
         type,
         date,
+        dueDate,
         description: challanDescription,
         party,
         location,
@@ -578,6 +661,7 @@ export function ChallanPage({
         setEditingNumber(null);
         setBaseline(null);
         setDate(today());
+        setDueDate(addDays(today(), 30));
         setChallanDescription("");
         setParty("");
         setLocation("");
@@ -604,17 +688,6 @@ export function ChallanPage({
       <PageHeader
         title={type === "PURCHASE" ? "Purchase Challans" : "Sale Challans"}
         description="Select or create catalog items, or use one-off labels that do not change inventory."
-        actions={
-          <Button
-            data-operator-new
-            title="New challan (Ctrl+N)"
-            disabled={reservingNumber || posting}
-            onClick={() => void beginCreate()}
-          >
-            <Plus data-icon="inline-start" />
-            {reservingNumber ? "Preparing…" : "New challan"}
-          </Button>
-        }
       />
       <Dialog
         open={editorOpen}
@@ -635,7 +708,7 @@ export function ChallanPage({
             </DialogDescription>
           </DialogHeader>
           <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto p-6 pb-10">
-            <FieldGroup className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <FieldGroup className="grid grid-cols-1 gap-4 sm:grid-cols-4">
               <FormSectionHeading
                 title={`${type === "PURCHASE" ? "Purchase" : "Sale"} Details`}
               />
@@ -649,8 +722,21 @@ export function ChallanPage({
                 <DatePicker
                   id="challan-date"
                   value={date}
-                  onChange={setDate}
+                  onChange={(value) => {
+                    setDate(value);
+                    setDueDate(addDays(value, 30));
+                  }}
                   required
+                  nextFocusId="challan-due-date"
+                />
+              </Field>
+              <Field label="Due date" id="challan-due-date" required>
+                <DatePicker
+                  id="challan-due-date"
+                  value={dueDate}
+                  onChange={setDueDate}
+                  required
+                  nextFocusId="challan-party"
                 />
               </Field>
               <Field label="Party account" id="challan-party" required>
@@ -673,7 +759,11 @@ export function ChallanPage({
                 value={location}
                 onChange={setLocation}
                 searchable
-                emptyHint={onCreateLocation ? "Add a location to continue." : "Ask an administrator with Locations access to create a location."}
+                emptyHint={
+                  onCreateLocation
+                    ? "Add a location to continue."
+                    : "Ask an administrator with Locations access to create a location."
+                }
                 options={locations}
                 onAdd={onCreateLocation}
                 onDeleteOption={onDeleteLocation}
@@ -695,7 +785,11 @@ export function ChallanPage({
                     setChallanDescription(event.target.value)
                   }
                   onKeyDown={(event) => {
-                    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                    if (
+                      event.key === "Enter" &&
+                      !event.shiftKey &&
+                      !event.nativeEvent.isComposing
+                    ) {
                       event.preventDefault();
                       const firstLine = lines[0];
                       document
@@ -727,7 +821,10 @@ export function ChallanPage({
                 );
                 const previousSale = lastSoldByItem.get(line.itemCode);
                 return (
-                  <div key={index} className="rounded-xl border border-border bg-canvas p-4 text-canvas-foreground">
+                  <div
+                    key={index}
+                    className="rounded-[2px] border border-border bg-canvas p-4 text-canvas-foreground"
+                  >
                     <div className="mb-4 flex justify-end">
                       <Button
                         variant="ghost"
@@ -742,7 +839,7 @@ export function ChallanPage({
                           )
                         }
                       >
-                        <Trash2 />
+                        <Mdl2Icon name="delete" />
                       </Button>
                     </div>
                     <div className="overflow-x-auto pb-1">
@@ -775,11 +872,19 @@ export function ChallanPage({
                           ) : (
                             <Field
                               label="Catalog item"
-                              labelSuffix={line.itemCode && (
-                                <span className="ml-auto text-muted-foreground">
-                                  ({formatQuantity(items.find((item) => item.code === line.itemCode)?.stockQuantity ?? 0)})
-                                </span>
-                              )}
+                              labelSuffix={
+                                line.itemCode && (
+                                  <span className="ml-auto text-muted-foreground">
+                                    (
+                                    {formatQuantity(
+                                      items.find(
+                                        (item) => item.code === line.itemCode,
+                                      )?.stockQuantity ?? 0,
+                                    )}
+                                    )
+                                  </span>
+                                )
+                              }
                               id={`challan-item-${index}`}
                               required
                             >
@@ -787,14 +892,30 @@ export function ChallanPage({
                                 id={`challan-item-${index}`}
                                 nextFocusId={`challan-quantity-${index}`}
                                 value={line.itemCode}
-                                onChange={(value) => void selectCatalogItem(index, value)}
-                                items={(items.filter((item) =>
-                                  (!line.brand || item.brands.includes(line.brand)) &&
-                                  (!line.category || item.categories.includes(line.category))
-                                ).length ? items.filter((item) =>
-                                  (!line.brand || item.brands.includes(line.brand)) &&
-                                  (!line.category || item.categories.includes(line.category))
-                                ) : items)}
+                                onChange={(value) =>
+                                  void selectCatalogItem(index, value)
+                                }
+                                items={
+                                  items.filter(
+                                    (item) =>
+                                      (!line.brand ||
+                                        item.brands.includes(line.brand)) &&
+                                      (!line.category ||
+                                        item.categories.includes(
+                                          line.category,
+                                        )),
+                                  ).length
+                                    ? items.filter(
+                                        (item) =>
+                                          (!line.brand ||
+                                            item.brands.includes(line.brand)) &&
+                                          (!line.category ||
+                                            item.categories.includes(
+                                              line.category,
+                                            )),
+                                      )
+                                    : items
+                                }
                                 showStock
                                 placeholder="Select an item"
                                 clearable
@@ -810,8 +931,37 @@ export function ChallanPage({
                               id={`challan-brand-${index}`}
                               nextFocusId={`challan-category-${index}`}
                               value={line.brand}
-                              onChange={(brand) => setLine(index, { brand, category: "", itemCode: "" })}
-                              options={itemAttributes.brands}
+                              onChange={(brand) =>
+                                brand === SAVE_AND_EXIT_BRAND_OPTION
+                                  ? void submit(
+                                      false,
+                                      isEmptyDraftLine(line)
+                                        ? lines.filter(
+                                            (_, lineIndex) =>
+                                              lineIndex !== index,
+                                          )
+                                        : lines,
+                                    )
+                                  : setLine(index, {
+                                      brand,
+                                      category: "",
+                                      itemCode: "",
+                                    })
+                              }
+                              options={
+                                (editingNumber || lines.length > 1) &&
+                                index === lines.length - 1
+                                  ? [
+                                      SAVE_AND_EXIT_BRAND_OPTION,
+                                      ...itemAttributes.brands,
+                                    ]
+                                  : itemAttributes.brands
+                              }
+                              optionLabel={(brand) =>
+                                brand === SAVE_AND_EXIT_BRAND_OPTION
+                                  ? "Save & exit"
+                                  : brand
+                              }
                               onAdd={(value) =>
                                 addItemAttribute("brand", value)
                               }
@@ -831,12 +981,26 @@ export function ChallanPage({
                               onChange={(category) =>
                                 setLine(index, { category, itemCode: "" })
                               }
-                              options={itemAttributes.categories.filter((category) =>
-                                !items.some((item) => item.brands.length > 0 && item.categories.includes(category)) ||
-                                !line.brand || items.some((item) => item.brands.includes(line.brand) && item.categories.includes(category))
+                              options={itemAttributes.categories.filter(
+                                (category) =>
+                                  !items.some(
+                                    (item) =>
+                                      item.brands.length > 0 &&
+                                      item.categories.includes(category),
+                                  ) ||
+                                  !line.brand ||
+                                  items.some(
+                                    (item) =>
+                                      item.brands.includes(line.brand) &&
+                                      item.categories.includes(category),
+                                  ),
                               )}
                               optionLabel={(category) =>
-                                items.some((item) => item.brands.length > 0 && item.categories.includes(category))
+                                items.some(
+                                  (item) =>
+                                    item.brands.length > 0 &&
+                                    item.categories.includes(category),
+                                )
                                   ? category
                                   : `${category} (no brand linked)`
                               }
@@ -846,9 +1010,6 @@ export function ChallanPage({
                               required={false}
                               searchable
                             />
-                            <p className="mt-1 text-xs text-muted-foreground">
-                              If this brand and category are new for the selected item, choosing it adds the combination to its catalog record.
-                            </p>
                           </div>
                         )}
                         <Field
@@ -863,13 +1024,21 @@ export function ChallanPage({
                             step="any"
                             required
                             value={line.quantity}
+                            onKeyDown={(event) => {
+                              if (event.key === "Enter") {
+                                event.preventDefault();
+                                document
+                                  .getElementById(`challan-discount-percent-${index}`)
+                                  ?.focus();
+                              }
+                            }}
                             onChange={(event) => {
                               const value = event.target.value;
                               setLine(index, {
                                 quantity:
                                   value === ""
                                     ? ""
-                                  : Math.max(0, Number(value)),
+                                    : Math.max(0, Number(value)),
                               });
                             }}
                           />
@@ -879,9 +1048,10 @@ export function ChallanPage({
                                 <p className="text-xs text-muted-foreground">
                                   {previousSale ? (
                                     <>
-                                      Last sold to this customer: {" "}
+                                      Last sold to this customer:{" "}
                                       <strong className="font-medium text-foreground tabular-nums">
-                                        {formatQuantity(previousSale.quantity)} {selectedItem?.unit ?? "units"}
+                                        {formatQuantity(previousSale.quantity)}{" "}
+                                        {selectedItem?.unit ?? "units"}
                                       </strong>{" "}
                                       on {formatDate(previousSale.date)}
                                     </>
@@ -892,11 +1062,13 @@ export function ChallanPage({
                               )}
                               <p className="text-xs text-muted-foreground">
                                 Item quantity after this line:{" "}
-                                {formatQuantity(itemQuantityAfterDraftLine(
-                                  line.itemCode,
-                                  index,
-                                  Number(line.quantity) || 0,
-                                ))}{" "}
+                                {formatQuantity(
+                                  itemQuantityAfterDraftLine(
+                                    line.itemCode,
+                                    index,
+                                    Number(line.quantity) || 0,
+                                  ),
+                                )}{" "}
                                 {selectedItem?.unit ?? "units"}
                               </p>
                             </>
@@ -927,34 +1099,23 @@ export function ChallanPage({
                         ) : (
                           <UiField className="order-4">
                             <FieldLabel>Rate list</FieldLabel>
-                            <div className="flex h-9 items-center rounded-lg border bg-muted/40 px-3 font-medium tabular-nums">
+                            <div className="flex h-10 items-center rounded-[2px] border border-input bg-muted/40 px-3 text-base font-medium tabular-nums">
                               {formatPakistaniNumber(rate)}
                             </div>
                           </UiField>
                         )}
-                        <Field
-                          label="Discount"
-                          id={`challan-discount-${index}`}
-                          className="order-6"
-                        >
-                          <PakistaniNumberInput
-                            id={`challan-discount-${index}`}
-                            aria-label={`Discount per item ${index + 1}`}
-                            min="0"
-                            value={line.discountAmount === "" ? "" : String(line.discountAmount)}
-                            onChange={(value) =>
-                              setLine(index, {
-                                discountAmount: value === "" ? "" : Number(value),
-                              })
-                            }
-                          />
-                        </Field>
+                        <UiField className="order-6">
+                          <FieldLabel>Discount</FieldLabel>
+                          <div className="flex h-10 items-center rounded-[2px] border border-input bg-muted/40 px-3 text-base font-medium tabular-nums">
+                            {formatPakistaniNumber(line.discountAmount)}
+                          </div>
+                        </UiField>
                         <Field
                           label="Disc. %"
                           id={`challan-discount-percent-${index}`}
                           className="order-7"
                         >
-                          <InputGroup className="h-9">
+                          <InputGroup className="h-10">
                             <InputGroupInput
                               id={`challan-discount-percent-${index}`}
                               type="number"
@@ -962,7 +1123,14 @@ export function ChallanPage({
                               max="100"
                               step="any"
                               required
-                              value={line.discountPercent}
+                              value={
+                                focusedDiscountIndex === index ||
+                                line.discountPercent === ""
+                                  ? line.discountPercent
+                                  : Number(line.discountPercent).toFixed(2)
+                              }
+                              onFocus={() => setFocusedDiscountIndex(index)}
+                              onBlur={() => setFocusedDiscountIndex(null)}
                               onChange={(event) =>
                                 setLine(index, {
                                   discountPercent: event.target.value,
@@ -972,7 +1140,9 @@ export function ChallanPage({
                                 if (event.key === "Enter") {
                                   event.preventDefault();
                                   document
-                                    .getElementById(`challan-line-total-${index}`)
+                                    .getElementById(
+                                      `challan-line-total-${index}`,
+                                    )
                                     ?.focus();
                                 }
                               }}
@@ -993,13 +1163,13 @@ export function ChallanPage({
                             aria-label={`Net rate ${index + 1}`}
                             required
                             className="text-right font-medium tabular-nums"
-                            value={line.netRate === "" ? "" : String(line.netRate)}
+                            value={
+                              line.netRate === "" ? "" : String(line.netRate)
+                            }
+                            onFocus={(event) => event.currentTarget.select()}
                             onChange={(value) =>
                               setLine(index, {
-                                netRate:
-                                  value === ""
-                                    ? ""
-                                    : Number(value),
+                                netRate: value === "" ? "" : Number(value),
                               })
                             }
                             onKeyDown={(event) => {
@@ -1095,7 +1265,16 @@ export function ChallanPage({
                       : `Post ${type === "PURCHASE" ? "purchase" : "sale"}`}
                 </Button>
                 {!editingNumber && (
-                  <Button variant="secondary" data-operator-save-and-add onClick={() => void submit(true)} disabled={posting || hasInvalidAdjustment || lines.some(hasInvalidLineValues)}>
+                  <Button
+                    variant="secondary"
+                    data-operator-save-and-add
+                    onClick={() => void submit(true)}
+                    disabled={
+                      posting ||
+                      hasInvalidAdjustment ||
+                      lines.some(hasInvalidLineValues)
+                    }
+                  >
                     {posting ? "Saving…" : "Post and add another"}
                   </Button>
                 )}
@@ -1105,39 +1284,105 @@ export function ChallanPage({
         </DialogContent>
       </Dialog>
       <Card>
-        <CardHeader>
-          <CardTitle className="text-base">Recorded documents</CardTitle>
-          <CardDescription>
-            {rows.length} challan{rows.length === 1 ? "" : "s"}
-          </CardDescription>
+        <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <CardTitle className="text-base">Recorded documents</CardTitle>
+            <CardDescription>
+              {rows.length} challan{rows.length === 1 ? "" : "s"}
+            </CardDescription>
+          </div>
+          <Button
+            data-operator-new
+            title="New challan (Ctrl+N)"
+            disabled={reservingNumber || posting}
+            onClick={() => void beginCreate()}
+          >
+            <Mdl2Icon name="add" data-icon="inline-start" />
+            {reservingNumber ? "Preparing…" : "New challan"}
+          </Button>
         </CardHeader>
         <CardContent>
-          <TableSelectionToolbar count={selectedIds.length} onClear={() => setSelectedIds([])} onDelete={() => setDeleteNumbers(selectedIds)} />
+          <TableSelectionToolbar
+            count={selectedIds.length}
+            onClear={() => setSelectedIds([])}
+            onDelete={() => setDeleteNumbers(selectedIds)}
+          />
           <div className="overflow-x-auto">
-            <Table className="w-full min-w-208 table-fixed">
+            <Table
+              className="w-full table-fixed"
+              renderSummary={(matchingRowKeys) => {
+                const filteredTotal = matchingRowKeys.reduce(
+                  (total, number) => total + (challansByNumber.get(number)?.total ?? 0),
+                  0,
+                );
+                return (
+                  <TableRow className="font-bold">
+                    <TableCell colSpan={6}>Final total</TableCell>
+                    <TableCell className="whitespace-nowrap text-right tabular-nums">
+                      {money(filteredTotal)}
+                    </TableCell>
+                    <TableCell />
+                  </TableRow>
+                );
+              }}
+            >
               <TableHeader>
                 <TableRow>
-                  <TableHead className="w-10"><Checkbox aria-label="Select all challans" checked={rows.length > 0 && rows.every((row) => selectedIds.includes(row.number))} indeterminate={rows.some((row) => selectedIds.includes(row.number)) && !rows.every((row) => selectedIds.includes(row.number))} onCheckedChange={(checked) => toggleAll(checked)} /></TableHead>
-                  <TableHead className="w-[14%]">Number</TableHead>
-                  <TableHead className="w-[14%]">Date</TableHead>
-                  <TableHead className="w-[21%]">Party</TableHead>
-                  <TableHead className="w-[16%]">Location</TableHead>
-                  <TableHead className="w-[15%] text-right">Total</TableHead>
-                  <TableHead className="w-[20%] text-right">Actions</TableHead>
+                  <TableHead className="w-[5%]">
+                    <Checkbox
+                      aria-label="Select all challans"
+                      checked={
+                        rows.length > 0 &&
+                        rows.every((row) => selectedIds.includes(row.number))
+                      }
+                      indeterminate={
+                        rows.some((row) => selectedIds.includes(row.number)) &&
+                        !rows.every((row) => selectedIds.includes(row.number))
+                      }
+                      onCheckedChange={(checked) => toggleAll(checked)}
+                    />
+                  </TableHead>
+                  <TableHead className="w-[10%]">Number</TableHead>
+                  <TableHead className="w-[11%]">Date</TableHead>
+                  <TableHead className="w-[11%]">Due date</TableHead>
+                  <TableHead className="w-[20%]">Party</TableHead>
+                  <TableHead className="w-[14%]">Location</TableHead>
+                  <TableHead className="w-[14%] text-right">Total</TableHead>
+                  <TableHead className="w-[15%] text-right">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {rows.map((row) => (
-                  <TableRow key={row.number} data-state={selectedIds.includes(row.number) ? "selected" : undefined}>
-                    <TableCell><Checkbox aria-label={`Select challan ${row.number}`} checked={selectedIds.includes(row.number)} onCheckedChange={() => toggle(row.number)} /></TableCell>
+                  <TableRow
+                    key={row.number}
+                    data-summary-key={row.number}
+                    data-state={
+                      selectedIds.includes(row.number) ? "selected" : undefined
+                    }
+                  >
+                    <TableCell>
+                      <Checkbox
+                        aria-label={`Select challan ${row.number}`}
+                        checked={selectedIds.includes(row.number)}
+                        onCheckedChange={() => toggle(row.number)}
+                      />
+                    </TableCell>
                     <TableCell className="truncate font-medium">
                       {row.number}
                     </TableCell>
                     <TableCell className="whitespace-nowrap">
                       {formatDate(row.date)}
                     </TableCell>
-                    <TableCell className="truncate" title={accounts.find((account) => account.code === row.party)?.description ?? row.party}>
-                      {accounts.find((account) => account.code === row.party)?.description ?? row.party}
+                    <TableCell className="whitespace-nowrap">
+                      {row.dueDate ? formatDate(row.dueDate) : "—"}
+                    </TableCell>
+                    <TableCell className="whitespace-nowrap">
+                      <span
+                        className="block truncate"
+                        title={accounts.find((account) => account.code === row.party)?.description ?? row.party}
+                      >
+                        {accounts.find((account) => account.code === row.party)?.description ?? row.party}
+                      </span>
                     </TableCell>
                     <TableCell className="truncate" title={row.location}>
                       {row.location}
@@ -1157,7 +1402,7 @@ export function ChallanPage({
                             setPrintPreviewOpen(true);
                           }}
                         >
-                          <PrinterIcon />
+                          <Mdl2Icon name="print" />
                         </Button>
                         <Button
                           variant="ghost"
@@ -1166,7 +1411,7 @@ export function ChallanPage({
                           aria-label={`Edit challan ${row.number}`}
                           onClick={() => beginEdit(row)}
                         >
-                          <Pencil />
+                          <Mdl2Icon name="edit" />
                         </Button>
                         <Button
                           variant="ghost"
@@ -1175,7 +1420,7 @@ export function ChallanPage({
                           aria-label={`Delete challan ${row.number}`}
                           onClick={() => setDeleteNumbers([row.number])}
                         >
-                          <Trash2 />
+                          <Mdl2Icon name="delete" />
                         </Button>
                       </div>
                     </TableCell>
@@ -1184,7 +1429,7 @@ export function ChallanPage({
                 {rows.length === 0 && (
                   <TableRow>
                     <TableCell
-                      colSpan={7}
+                      colSpan={8}
                       className="h-20 text-center text-muted-foreground"
                     >
                       No documents posted yet.
@@ -1207,6 +1452,7 @@ export function ChallanPage({
             reportFilters={[
               `Challan No: ${printChallan.number}`,
               `Date: ${formatDate(printChallan.date)}`,
+              `Due date: ${printChallan.dueDate ? formatDate(printChallan.dueDate) : "—"}`,
               `Location: ${printChallan.location}`,
             ]}
             columns={[
@@ -1229,7 +1475,12 @@ export function ChallanPage({
                 ? [{ label: "Add on", value: money(printChallan.addOn) }]
                 : []),
               ...(printChallan.reduction
-                ? [{ label: "Reduction", value: `−${money(printChallan.reduction)}` }]
+                ? [
+                    {
+                      label: "Reduction",
+                      value: `−${money(printChallan.reduction)}`,
+                    },
+                  ]
                 : []),
             ]}
             challan={{
@@ -1252,6 +1503,7 @@ export function ChallanPage({
             reportFilters={[
               `Challan No: ${printChallan.number}`,
               `Date: ${formatDate(printChallan.date)}`,
+              `Due date: ${printChallan.dueDate ? formatDate(printChallan.dueDate) : "—"}`,
               `Location: ${printChallan.location}`,
             ]}
             columns={[
@@ -1274,7 +1526,12 @@ export function ChallanPage({
                 ? [{ label: "Add on", value: money(printChallan.addOn) }]
                 : []),
               ...(printChallan.reduction
-                ? [{ label: "Reduction", value: `−${money(printChallan.reduction)}` }]
+                ? [
+                    {
+                      label: "Reduction",
+                      value: `−${money(printChallan.reduction)}`,
+                    },
+                  ]
                 : []),
             ]}
             challan={{
@@ -1287,7 +1544,19 @@ export function ChallanPage({
           />
         </>
       )}
-      <BulkDeleteDialog ids={deleteNumbers} label="challan" onOpenChange={(open) => { if (!open) setDeleteNumbers([]); }} onDelete={onDelete} onDeleted={(deleted) => setSelectedIds((current) => current.filter((id) => !deleted.includes(id)))} />
+      <BulkDeleteDialog
+        ids={deleteNumbers}
+        label="challan"
+        onOpenChange={(open) => {
+          if (!open) setDeleteNumbers([]);
+        }}
+        onDelete={onDelete}
+        onDeleted={(deleted) =>
+          setSelectedIds((current) =>
+            current.filter((id) => !deleted.includes(id)),
+          )
+        }
+      />
     </section>
   );
 }

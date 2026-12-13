@@ -1,5 +1,5 @@
 import { createPortal } from "react-dom";
-import { Printer } from "lucide-react";
+import { Mdl2Icon } from "@/components/ui/mdl2-icon";
 import { Button } from "@/components/ui/button";
 import { formatDate } from "@/lib/formatters";
 import {
@@ -12,20 +12,10 @@ import {
 } from "@/components/ui/dialog";
 import type { CompanyProfile } from "@/types";
 
-export function requestPrint() {
-  document.body.classList.add("printing-document");
-  const cleanup = () => document.body.classList.remove("printing-document");
-  window.addEventListener("afterprint", cleanup, { once: true });
-  window.setTimeout(async () => {
-    const images = Array.from(
-      document.querySelectorAll<HTMLImageElement>("#print-root img"),
-    );
-    await Promise.all(
-      images.map((image) => image.decode().catch(() => undefined)),
-    );
-    window.print();
-  }, 80);
-  window.setTimeout(cleanup, 30_000);
+function printDisplayTitle(title: string) {
+  if (title === "Stock Ledger Item Wise") return "Item-wise Stock Balance";
+  if (title === "Stock Ledger") return "Stock Movement Ledger";
+  return title;
 }
 
 export function PrintDocument({
@@ -92,6 +82,8 @@ export function PrintPreviewDialog({
   open,
   onOpenChange,
   onPrint,
+  onExportPdf,
+  pdfExporting = false,
   company,
   logo,
   title,
@@ -105,11 +97,14 @@ export function PrintPreviewDialog({
   landscape = false,
   reportLayout = false,
   reportFilters = [],
+  compactTable = false,
   summaryFigures = [],
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onPrint: () => void;
+  onExportPdf?: () => void | Promise<void>;
+  pdfExporting?: boolean;
   company: CompanyProfile | null;
   logo: string | null;
   title: string;
@@ -129,6 +124,7 @@ export function PrintPreviewDialog({
   landscape?: boolean;
   reportLayout?: boolean;
   reportFilters?: string[];
+  compactTable?: boolean;
   summaryFigures?: Array<{ label: string; value: string }>;
 }) {
   const print = () => {
@@ -138,14 +134,14 @@ export function PrintPreviewDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[96dvh] w-[min(96vw,68rem)] max-w-none sm:max-w-none flex-col gap-0 overflow-hidden p-0">
-        <DialogHeader className="shrink-0 border-b px-5 py-3">
-          <DialogTitle>Print preview · {title}</DialogTitle>
+      <DialogContent className="flex max-h-[96dvh] w-[98vw] max-w-[96rem] sm:max-w-[96rem] flex-col gap-0 overflow-hidden p-0">
+        <DialogHeader className="shrink-0 border-b py-3 pl-5 pr-12">
+          <DialogTitle>Print preview · {printDisplayTitle(title)}</DialogTitle>
           <DialogDescription>
             Review the document details and page layout before printing.
           </DialogDescription>
         </DialogHeader>
-        <div className="min-h-0 flex-1 overflow-auto bg-muted/70 p-2 sm:p-4">
+        <div className={`min-h-0 flex-1 overflow-auto bg-muted p-2 sm:p-4${reportLayout ? " print-preview-report-viewport" : ""}`}>
           <PrintSheet
             preview
             company={company}
@@ -161,10 +157,11 @@ export function PrintPreviewDialog({
             landscape={landscape}
             reportLayout={reportLayout}
             reportFilters={reportFilters}
+            compactTable={compactTable}
             summaryFigures={summaryFigures}
           />
         </div>
-        <DialogFooter className="shrink-0 items-center justify-between border-t p-6">
+        <DialogFooter className="shrink-0 flex-wrap items-center justify-between gap-2 border-t p-4 sm:p-5">
           <p className="mr-auto text-xs text-muted-foreground">
             A4 page · Printed{" "}
             {new Intl.DateTimeFormat("en-GB", {
@@ -175,11 +172,16 @@ export function PrintPreviewDialog({
               minute: "2-digit",
             }).format(new Date())}
           </p>
+          {onExportPdf && (
+            <Button variant="outline" disabled={pdfExporting} onClick={() => void onExportPdf()}>
+              {pdfExporting ? "Preparing PDF…" : "Export PDF"}
+            </Button>
+          )}
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             Close preview
           </Button>
           <Button onClick={print}>
-            <Printer data-icon="inline-start" />
+            <Mdl2Icon name="print" data-icon="inline-start" />
             Print…
           </Button>
         </DialogFooter>
@@ -203,6 +205,7 @@ function PrintSheet({
   landscape = false,
   reportLayout = false,
   reportFilters = [],
+  compactTable = false,
   summaryFigures = [],
 }: {
   company: CompanyProfile | null;
@@ -225,6 +228,7 @@ function PrintSheet({
   landscape?: boolean;
   reportLayout?: boolean;
   reportFilters?: string[];
+  compactTable?: boolean;
   summaryFigures?: Array<{ label: string; value: string }>;
 }) {
   const companyName = company?.name.trim() || "TradeLedger Office";
@@ -236,10 +240,15 @@ function PrintSheet({
       : "",
   ].filter((detail): detail is string => Boolean(detail));
   const challanDate = challan ? formatDate(challan.date) : "";
+  const todayDate = new Intl.DateTimeFormat("en-GB", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+  }).format(new Date());
 
   return (
     <article
-      className={`print-sheet${preview ? " print-preview-sheet" : ""}${challan ? " print-challan" : ""}${landscape && !challan ? " print-landscape" : ""}${reportLayout ? " print-report" : ""}`}
+      className={`print-sheet${preview ? " print-preview-sheet" : ""}${challan ? " print-challan" : ""}${landscape && !challan ? " print-landscape" : ""}${reportLayout ? " print-report" : ""}${preview && compactTable ? " print-report-compact" : ""}`}
     >
       <header className="print-company">
         <div className={reportLayout ? "print-report-brand" : "print-brand"}>
@@ -257,7 +266,8 @@ function PrintSheet({
         </div>
         {reportLayout ? (
           <div className="print-report-title">
-            <h2>{title}</h2>
+            <p className="print-report-date">{todayDate}</p>
+            <h2>{printDisplayTitle(title)}</h2>
             {subtitle && <p>{subtitle}</p>}
           </div>
         ) : challan ? (
@@ -285,7 +295,7 @@ function PrintSheet({
             className="print-report-filter-section"
             aria-label="Applied filters"
           >
-            {!["Stock Report", "Aging Report", "Party Ledger", "PAYMENT", "RECEIPT", "VOUCHER", "JOURNAL VOUCHER", "Purchase Challan", "Sale Challan"].includes(
+            {!["Stock Ledger", "Stock Ledger Item Wise", "Aging Report", "Party Ledger", "PAYMENT", "RECEIPT", "VOUCHER", "JOURNAL VOUCHER", "Purchase Challan", "Sale Challan"].includes(
               title,
             ) && <h3>Filters</h3>}
             <dl className="print-report-filters">
@@ -352,21 +362,26 @@ function PrintSheet({
         </thead>
         <tbody>
           {rows.map((row, index) => (
-            <tr key={index}>
-              {row.map((value, cell) => (
-                <td
-                  className={
-                    numericColumns.includes(columns[cell])
-                      ? "print-number"
-                      : undefined
-                  }
-                  key={cell}
-                >
-                  {/date/i.test(columns[cell] || "") && typeof value === "string" && /^\d{4}-\d{2}-\d{2}/.test(value)
-                    ? formatDate(value)
-                    : value || "—"}
-                </td>
-              ))}
+            <tr className={title === "Stock Ledger Item Wise" && row[0] === "Item Total:" ? "print-item-total" : undefined} key={index}>
+              {title === "Stock Ledger Item Wise" && row[0] === "Item Total:" ? (() => {
+                const totalColumn = columns.findIndex((column) => ["Balance Qty", "Cost Price", "Amount"].includes(column));
+                const locationColumn = columns.indexOf("Location");
+                return row.map((value, cell) => {
+                  if (cell < locationColumn) return cell === 0 ? <td colSpan={Math.max(1, locationColumn)} key={cell}></td> : null;
+                  if (cell > locationColumn && cell < totalColumn) return null;
+                  if (cell === locationColumn) return <td className="print-item-total-label" colSpan={Math.max(1, totalColumn - locationColumn)} key={cell}>Item Total:</td>;
+                  return <td className={`${numericColumns.includes(columns[cell]) ? "print-number" : ""} font-bold`} key={cell}>{value || ""}</td>;
+                });
+              })() : row.map((value, cell) => (
+                  <td
+                    className={`${numericColumns.includes(columns[cell]) ? "print-number" : ""} ${["Brand", "Category", "Description"].includes(columns[cell]) && !value ? "print-attribute-empty" : ""}`}
+                    key={cell}
+                  >
+                    {["Brand", "Category", "Description"].includes(columns[cell]) && !value ? "" : /date/i.test(columns[cell] || "") && typeof value === "string" && /^\d{4}-\d{2}-\d{2}/.test(value)
+                      ? formatDate(value)
+                      : value || "—"}
+                  </td>
+                ))}
             </tr>
           ))}
         </tbody>
@@ -374,9 +389,9 @@ function PrintSheet({
       {reportLayout && summaryFigures.length > 0 && (
         <section
           className="print-report-summary"
-          aria-label="Final report figures"
+          aria-label={title === "Stock Ledger Item Wise" ? "Item-wise stock summary" : "Final report figures"}
         >
-          <h3>Final report figures</h3>
+          {title !== "Stock Ledger Item Wise" && <h3>Final report figures</h3>}
           <dl>
             {summaryFigures.map((figure) => (
               <div key={figure.label}>

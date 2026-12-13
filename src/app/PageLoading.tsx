@@ -1,10 +1,13 @@
+import { ProgressRing } from "@/components/ui/progress-ring";
+
 export function PageLoading() {
   return (
     <div
       role="status"
-      className="grid min-h-32 place-items-center text-sm text-muted-foreground"
+      className="flex min-h-32 flex-col items-center justify-center gap-3 text-sm text-muted-foreground"
     >
-      Loading page…
+      <ProgressRing label="Loading page" />
+      <span>Loading page…</span>
     </div>
   );
 }

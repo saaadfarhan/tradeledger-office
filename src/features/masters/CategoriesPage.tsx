@@ -1,6 +1,6 @@
 import { officeBridge } from "@/api/officeBridge";
 import { useCallback, useEffect, useState } from "react";
-import { Pencil, Plus, Trash2 } from "lucide-react";
+import { Mdl2Icon } from "@/components/ui/mdl2-icon";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -92,23 +92,23 @@ export function CategoriesPage() {
       <PageHeader
         title="Categories"
         description="Manage the categories available from the Items page."
-        actions={
+      />
+      <Card>
+        <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <CardTitle>Item categories</CardTitle>
+            <CardDescription>
+              These saved categories appear in the item category selector.
+            </CardDescription>
+          </div>
           <Button
             data-operator-new
             title="Add category (Ctrl+N)"
             onClick={() => edit()}
           >
-            <Plus data-icon="inline-start" />
+            <Mdl2Icon name="add" data-icon="inline-start" />
             Add category
           </Button>
-        }
-      />
-      <Card>
-        <CardHeader>
-          <CardTitle>Item categories</CardTitle>
-          <CardDescription>
-            These saved categories appear in the item category selector.
-          </CardDescription>
         </CardHeader>
         <CardContent className="grid gap-3">
           <TableSelectionToolbar
@@ -170,7 +170,7 @@ export function CategoriesPage() {
                           aria-label={`Edit ${category.name}`}
                           onClick={() => edit(category)}
                         >
-                          <Pencil />
+                          <Mdl2Icon name="edit" />
                         </Button>
                         <Button
                           variant="ghost"
@@ -178,7 +178,7 @@ export function CategoriesPage() {
                           aria-label={`Delete ${category.name}`}
                           onClick={() => setDeleting([category.name])}
                         >
-                          <Trash2 />
+                          <Mdl2Icon name="delete" />
                         </Button>
                       </div>
                     </TableCell>
@@ -220,7 +220,7 @@ export function CategoriesPage() {
                 onChange={(event) => setValue(event.target.value)}
               />
             </label>
-            <DialogFooter className="mx-0 mb-0 rounded-xl border-t px-4 py-3">
+            <DialogFooter className="mx-0 mb-0 rounded-b-[2px] border-t px-4 py-3">
               {" "}
               <Button
                 type="button"

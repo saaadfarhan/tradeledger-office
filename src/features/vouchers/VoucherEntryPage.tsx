@@ -1,6 +1,6 @@
 import { officeBridge } from "@/api/officeBridge";
 import { Fragment, useEffect, useState } from "react";
-import { CornerDownRight, Minus, Pencil, Plus, Printer, Trash2 } from "lucide-react";
+import { Mdl2Icon } from "@/components/ui/mdl2-icon";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -35,8 +35,8 @@ import { cashAndBankAccounts } from "@/lib/account-hierarchy";
 import {
   PrintDocument,
   PrintPreviewDialog,
-  requestPrint,
 } from "@/features/printing/PrintDocument";
+import { requestPrint } from "@/features/printing/request-print";
 import { Checkbox } from "@/components/ui/checkbox";
 import { BulkDeleteDialog, TableSelectionToolbar, useRowSelection, useTableActionShortcuts } from "@/components/tables/RowSelection";
 import {
@@ -58,8 +58,8 @@ type EntryLine = {
   narration: string;
 };
 
-type EntryType = "VOUCHER" | "JOURNAL VOUCHER";
-const SAVE_AND_EXIT_CHEQUE_OPTION = "Save and exit";
+type EntryType = "VOUCHER" | "JOURNAL VOUCHER" | "PAYMENT" | "RECEIPT";
+const SAVE_AND_EXIT_OPTION = "__voucher_save_and_exit__";
 
 export function VoucherEntryPage({
   type,
@@ -88,6 +88,7 @@ export function VoucherEntryPage({
   const [date, setDate] = useState(today());
   const [reference, setReference] = useState("");
   const [lines, setLines] = useState<EntryLine[]>([{ accountCode: "", debit: "", credit: "", paymentMethod: "CASH", chequeNumber: "", narration: "" }]);
+  const [entryType, setEntryType] = useState<EntryType>(type);
   const [activeLineTab, setActiveLineTab] = useState<"CASH" | "CHEQUE">("CASH");
   const [entryQuery, setEntryQuery] = useState("");
   const [entryChequeFilter, setEntryChequeFilter] = useState("");
@@ -123,7 +124,7 @@ export function VoucherEntryPage({
   const [editing, setEditing] = useState(false);
   const [baseline, setBaseline] = useState<Voucher | null>(null);
   const showJournalLineFields =
-    type === "JOURNAL VOUCHER" && (!editing || baseline?.type !== "VOUCHER");
+    entryType !== "VOUCHER" && (!editing || baseline?.type !== "VOUCHER");
   const [editorOpen, setEditorOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [printVoucher, setPrintVoucher] = useState<Voucher | null>(null);
@@ -141,7 +142,9 @@ export function VoucherEntryPage({
   const [newChequeLine, setNewChequeLine] = useState<number | null>(null);
   const visible = vouchers.filter(
     (voucher) =>
-      ["VOUCHER", "JOURNAL VOUCHER"].includes(voucher.type) &&
+      (type === "JOURNAL VOUCHER"
+        ? ["VOUCHER", "JOURNAL VOUCHER"].includes(voucher.type)
+        : ["PAYMENT", "RECEIPT"].includes(voucher.type)) &&
       (!entryChequeFilter ||
         voucher.chequeNumber === entryChequeFilter ||
         voucher.lines.some(
@@ -255,6 +258,7 @@ export function VoucherEntryPage({
     }
   };
   useEffect(() => {
+    setEntryType(type);
     void clear();
   }, [type]);
   useEffect(() => {
@@ -265,7 +269,14 @@ export function VoucherEntryPage({
     return () => window.cancelAnimationFrame(frame);
   }, [editorOpen]);
   const edit = (voucher: Voucher) => {
+    if (voucher.isAuto) {
+      toast.info(
+        `Voucher ${voucher.number} is a legacy challan-linked record. New challans do not create vouchers.`,
+      );
+      return;
+    }
     setEditorOpen(true);
+    setEntryType(voucher.type);
     setEditing(true);
     setBaseline(voucher);
     setNumber(voucher.number);
@@ -370,7 +381,7 @@ export function VoucherEntryPage({
         date,
         narration: "",
         reference,
-        type: editing && baseline?.type === "VOUCHER" ? "VOUCHER" : type,
+        type: editing && baseline?.type === "VOUCHER" ? "VOUCHER" : entryType,
         paymentMethod: "",
         lines: voucherLines,
         update: editing,
@@ -414,17 +425,24 @@ export function VoucherEntryPage({
     index: number,
     method: "CASH" | "CHEQUE" | undefined,
     updates: Partial<EntryLine>,
-  ) => setLines((current) => index < 0
-    ? [...current, {
-        accountCode: "",
-        debit: "",
-        credit: "",
-        paymentMethod: method ?? "",
-        chequeNumber: "",
-        narration: "",
-        ...updates,
-      }]
-    : current.map((entry, row) => row === index ? { ...entry, ...updates } : entry));
+  ) => {
+    if (
+      "accountCode" in updates ||
+      "debit" in updates ||
+      "credit" in updates
+    )
+      setLines((current) => index < 0
+      ? [...current, {
+          accountCode: "",
+          debit: "",
+          credit: "",
+          paymentMethod: method ?? "",
+          chequeNumber: "",
+          narration: "",
+          ...updates,
+        }]
+      : current.map((entry, row) => row === index ? { ...entry, ...updates } : entry));
+  };
   const selectPaidToAccount = (index: number, accountCode: string) => {
     setLines((current) => {
       return index < 0
@@ -461,28 +479,36 @@ export function VoucherEntryPage({
           }]
         : [];
     return (
-    <div className="overflow-x-auto rounded-md border" onKeyDown={(event) => {
+    <div className="overflow-x-auto rounded-[2px] border" onKeyDown={(event) => {
       if (event.key === "Enter" && event.target instanceof HTMLInputElement)
         event.preventDefault();
     }}>
-          <Table managed={false} className="min-w-[68rem] table-fixed">
+          <Table
+            managed={false}
+            className={`${method === "CHEQUE" ? "min-w-[84rem]" : "min-w-[68rem]"} table-fixed`}
+          >
         <TableHeader>
           <TableRow>
             {method === "CASH" && <TableHead className="w-64">Account <span aria-hidden="true" className="text-destructive">*</span></TableHead>}
-            {method === "CHEQUE" && <><TableHead className="w-56">Cheque ID</TableHead><TableHead>Cheque Of</TableHead><TableHead>Cheque No.</TableHead><TableHead>Cheque Date</TableHead><TableHead>Paid to</TableHead><TableHead>Amount</TableHead><TableHead>Narration</TableHead></>}
+            {method === "CHEQUE" && <><TableHead className="w-56">Cheque ID</TableHead><TableHead className="w-48">Cheque Of</TableHead><TableHead className="w-36">Cheque No.</TableHead><TableHead className="w-36">Cheque Date</TableHead><TableHead className="w-56">Paid to</TableHead><TableHead className="w-32 text-right">Amount</TableHead><TableHead className="w-56">Narration</TableHead></>}
             {method === "CASH" && <><TableHead className="w-36">Debit</TableHead><TableHead className="w-36">Credit</TableHead><TableHead>Narration</TableHead></>}
-            <TableHead className="w-12" />
+            <TableHead className="w-16 pr-5" />
           </TableRow>
         </TableHeader>
         <TableBody>
           {displayLines.map(({ line, index }) => (
             (() => {
-              const chequeLineOrdinal = index < 0
-                ? lines.filter((entry) => entry.paymentMethod === "CHEQUE").length
-                : lines.slice(0, index + 1).filter((entry) => entry.paymentMethod === "CHEQUE").length - 1;
+              const methodLineIndexes = lines
+                .map((entry, entryIndex) => ({ entry, entryIndex }))
+                .filter(({ entry }) => entry.paymentMethod === method);
+              const isLastMethodLine = index < 0
+                ? methodLineIndexes.length === 0
+                : methodLineIndexes.at(-1)?.entryIndex === index;
+              const canSaveAndExit =
+                !editing && methodLineIndexes.length > 1 && isLastMethodLine;
               const chequeOptions = [
-                ...(method === "CHEQUE" && chequeLineOrdinal >= 1
-                  ? [SAVE_AND_EXIT_CHEQUE_OPTION]
+                ...(method === "CHEQUE" && canSaveAndExit
+                  ? [SAVE_AND_EXIT_OPTION]
                   : []),
                 ...cheques.map((cheque) => cheque.number).filter((number) => number === line.chequeNumber || !lines.some((used, usedIndex) => usedIndex !== index && used.paymentMethod === "CHEQUE" && used.chequeNumber === number)),
               ];
@@ -494,15 +520,26 @@ export function VoucherEntryPage({
                   <FormSelect
                     id={`voucher-account-${index < 0 ? `empty-${method}` : index}`}
                     value={line.accountCode}
-                    onChange={(accountCode) => updateEntryLine(index, method, { accountCode })}
-                    options={accounts.map((account) => ({ value: account.code, label: `${account.description} — ${account.code}` }))}
+                    onChange={(accountCode) => {
+                      if (accountCode === SAVE_AND_EXIT_OPTION) {
+                        void submit();
+                        return;
+                      }
+                      updateEntryLine(index, method, { accountCode });
+                    }}
+                    options={[
+                      ...(method === "CASH" && canSaveAndExit
+                        ? [{ value: SAVE_AND_EXIT_OPTION, label: "Save & exit" }]
+                        : []),
+                      ...accounts.map((account) => ({ value: account.code, label: `${account.description} — ${account.code}` })),
+                    ]}
                     placeholder="Select account"
                     searchable
                     emptyHint="Add accounts in Chart of Accounts, then return here."
                   />
                 </TableCell>}
                 {method === "CHEQUE" && (
-                  <TableCell className="w-72 min-w-0 align-top">
+                  <TableCell className="w-56 min-w-0 align-top">
                     <div className="flex min-w-0 items-start gap-1.5">
                         <div className="min-w-0 flex-1">
                         {cheques.length ? (
@@ -511,7 +548,7 @@ export function VoucherEntryPage({
                             value={line.chequeNumber}
                             nextFocusId={`voucher-paid-to-${index < 0 ? lines.length : index}`}
                             onChange={(chequeNumber) => {
-                              if (chequeNumber === SAVE_AND_EXIT_CHEQUE_OPTION) {
+                              if (chequeNumber === SAVE_AND_EXIT_OPTION) {
                                 void submit();
                                 return;
                               }
@@ -520,17 +557,22 @@ export function VoucherEntryPage({
                               });
                             }}
                             options={chequeOptions}
+                            optionLabel={(option) =>
+                              option === SAVE_AND_EXIT_OPTION
+                                ? "Save & exit"
+                                : option
+                            }
                             searchable
                             triggerClassName="[&_[data-slot=select-value]]:min-w-0 [&_[data-slot=select-value]]:overflow-hidden [&_[data-slot=select-value]]:text-ellipsis"
                           />
                         ) : (
-                          <Button id={`voucher-add-cheque-${index < 0 ? "empty" : index}`} type="button" variant="outline" className="h-9 w-full justify-start text-muted-foreground" onClick={() => void beginCreateCheque(index)}>
+                          <Button id={`voucher-add-cheque-${index < 0 ? "empty" : index}`} type="button" variant="outline" className="h-10 w-full justify-start text-muted-foreground" onClick={() => void beginCreateCheque(index)}>
                             Add a new cheque
                           </Button>
                         )}
                       </div>
                       <Button type="button" variant="outline" size="icon" className="shrink-0" aria-label="Add cheque" title="Add cheque without leaving this voucher" onClick={() => void beginCreateCheque(index)}>
-                        <Plus />
+                        <Mdl2Icon name="add" />
                       </Button>
                     </div>
                   </TableCell>
@@ -538,12 +580,12 @@ export function VoucherEntryPage({
                 {method === "CHEQUE" && (() => {
                   const cheque = cheques.find((entry) => entry.number === line.chequeNumber);
                   return <>
-                    <TableCell><Input aria-label={`Cheque Of ${line.chequeNumber}`} value={accounts.find((account) => account.code === cheque?.party)?.description ?? cheque?.party ?? ""} readOnly /></TableCell>
-                    <TableCell><Input aria-label={`Cheque No. ${line.chequeNumber}`} value={cheque?.checkNumber ?? ""} readOnly /></TableCell>
-                    <TableCell><Input aria-label={`Cheque Date ${line.chequeNumber}`} value={cheque?.date ? formatDate(cheque.date) : ""} readOnly /></TableCell>
-                    <TableCell><FormSelect id={`voucher-paid-to-${index < 0 ? "empty" : index}`} value={line.accountCode} onChange={(accountCode) => selectPaidToAccount(index, accountCode)} options={accounts.map((account) => ({ value: account.code, label: `${account.description} — ${account.code}` }))} placeholder="Select account" searchable /></TableCell>
-                    <TableCell><Input aria-label={`Cheque amount ${line.chequeNumber}`} value={cheque ? money(cheque.amount) : ""} readOnly /></TableCell>
-                    <TableCell><Input id={`voucher-narration-${index < 0 ? "empty" : index}`} aria-label={`Narration line ${index + 1}`} value={line.narration} onChange={(event) => updateEntryLine(index, method, { narration: event.target.value })} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addChequeLineAndFocus(); } }} /></TableCell>
+                    <TableCell className="w-48 min-w-0"><Input className="min-w-0 truncate" aria-label={`Cheque Of ${line.chequeNumber}`} title={accounts.find((account) => account.code === cheque?.party)?.description ?? cheque?.party ?? ""} value={accounts.find((account) => account.code === cheque?.party)?.description ?? cheque?.party ?? ""} readOnly /></TableCell>
+                    <TableCell className="w-36 min-w-0"><Input className="min-w-0 tabular-nums" aria-label={`Cheque No. ${line.chequeNumber}`} value={cheque?.checkNumber ?? ""} readOnly /></TableCell>
+                    <TableCell className="w-36 min-w-0"><Input className="min-w-0" aria-label={`Cheque Date ${line.chequeNumber}`} value={cheque?.date ? formatDate(cheque.date) : ""} readOnly /></TableCell>
+                    <TableCell className="w-56 min-w-0"><FormSelect id={`voucher-paid-to-${index < 0 ? "empty" : index}`} value={line.accountCode} onChange={(accountCode) => selectPaidToAccount(index, accountCode)} options={accounts.map((account) => ({ value: account.code, label: `${account.description} — ${account.code}` }))} placeholder="Select account" searchable /></TableCell>
+                    <TableCell className="w-32 min-w-0"><Input className="min-w-0 text-right tabular-nums" aria-label={`Cheque amount ${line.chequeNumber}`} value={cheque ? money(cheque.amount) : ""} readOnly /></TableCell>
+                    <TableCell className="w-56 min-w-0"><Input className="min-w-0" id={`voucher-narration-${index < 0 ? "empty" : index}`} aria-label={`Narration line ${index + 1}`} value={line.narration} onChange={(event) => updateEntryLine(index, method, { narration: event.target.value })} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addChequeLineAndFocus(); } }} /></TableCell>
                   </>;
                 })()}
                 {method === "CASH" && <TableCell className="min-w-0 align-top">
@@ -558,10 +600,12 @@ export function VoucherEntryPage({
                   }} />
                 </TableCell>}
                 {method === "CASH" && <TableCell><Input id={`voucher-cash-narration-${index < 0 ? "empty" : index}`} aria-label={`Narration line ${index + 1}`} value={line.narration} onChange={(event) => updateEntryLine(index, method, { narration: event.target.value })} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addEntryLine(true); } }} /></TableCell>}
-                <TableCell className="align-top">
-                  <Button type="button" size="icon-sm" variant="destructive" className="disabled:opacity-80" aria-label="Remove line" disabled={index < 0 || (!showJournalLineFields && lines.length <= 2)} onClick={() => setLines((current) => current.filter((_, row) => row !== index))}>
-                    <Trash2 />
-                  </Button>
+                <TableCell className="w-16 pr-5 align-top">
+                  <div className="flex justify-end pr-1">
+                    <Button type="button" size="icon-sm" variant="destructive" className="disabled:opacity-80" aria-label="Remove line" disabled={index < 0 || (!showJournalLineFields && lines.length <= 2)} onClick={() => setLines((current) => current.filter((_, row) => row !== index))}>
+                      <Mdl2Icon name="delete" />
+                    </Button>
+                  </div>
                 </TableCell>
               </TableRow>
               );
@@ -575,39 +619,22 @@ export function VoucherEntryPage({
   return (
     <section className="flex flex-col gap-4">
       <PageHeader
-        title="Payment / Receipt"
-        description="Record Cash and Cheque entries."
-        actions={
-          <Button
-            data-operator-new
-            title="New voucher (Ctrl+N)"
-            onClick={() => {
-              void clear().then((reserved) => {
-                if (reserved) setEditorOpen(true);
-              });
-            }}
-          >
-            <Plus data-icon="inline-start" />
-            New entry
-          </Button>
-        }
+        title={type === "JOURNAL VOUCHER" ? "Journal Voucher" : "Payment / Receipt"}
+        description={type === "JOURNAL VOUCHER" ? "Record a journal voucher." : "Record a simple payment or receipt for a party."}
       />
       <Dialog open={editorOpen} onOpenChange={setEditorOpen}>
-        <DialogContent className="flex max-h-[92vh] w-[min(98vw,80rem)] flex-col gap-0 overflow-y-auto p-0 sm:max-w-none">
+        <DialogContent className="flex max-h-[92vh] w-[min(98vw,80rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-none">
           <DialogHeader className="border-b px-6 py-5">
             <DialogTitle>
               {editing
                 ? `Edit ${number}`
-                : "New payment / receipt entry"}
+                : `New ${entryType === "RECEIPT" ? "receipt" : "payment"} entry`}
             </DialogTitle>
             <DialogDescription>
-              Cheque details are filled from the selected cheque. Posting
-              does not automatically account for purchase or sale challans.
+              Enter the party transaction details. Link a cheque record when the payment or receipt uses a cheque.
             </DialogDescription>
           </DialogHeader>
-          <Card className="m-4 shrink-0 border-0 shadow-none">
-            <CardContent className="pt-5">
-              <form
+          <form
                 onSubmit={(event) => { event.preventDefault(); void submit(); }}
                 onKeyDown={(event) => {
                   if (showJournalLineFields && event.key === "Tab") {
@@ -631,8 +658,33 @@ export function VoucherEntryPage({
                     focusFirstActiveLineField();
                   }
                 }}
-                className="flex flex-col gap-4"
+                className="flex min-h-0 flex-1 flex-col"
               >
+                <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-6 py-5">
+                {type !== "JOURNAL VOUCHER" && (
+                  <div className="flex flex-col gap-2">
+                    <span className="text-sm font-medium">Entry type</span>
+                    <div
+                      role="group"
+                      aria-label="Payment or receipt"
+                      className="inline-flex w-fit rounded-md border border-border bg-muted/40 p-1"
+                    >
+                      {(["PAYMENT", "RECEIPT"] as const).map((kind) => (
+                        <Button
+                          key={kind}
+                          type="button"
+                          size="sm"
+                          variant={entryType === kind ? "default" : "ghost"}
+                          aria-pressed={entryType === kind}
+                          onClick={() => setEntryType(kind)}
+                          className="min-w-28"
+                        >
+                          {kind === "PAYMENT" ? "Payment" : "Receipt"}
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+                )}
                 <div className="flex flex-col gap-3">
                     <div className="flex items-center justify-between">
                       <FormSectionHeading
@@ -647,7 +699,7 @@ export function VoucherEntryPage({
                         size="sm"
                         onClick={() => addEntryLine(true)}
                       >
-                        <Plus data-icon="inline-start" />
+                        <Mdl2Icon name="add" data-icon="inline-start" />
                         Add line
                       </Button>
                     </div>
@@ -679,7 +731,8 @@ export function VoucherEntryPage({
                     ) : renderLineTable()}
                   </div>
                 {type !== "JOURNAL VOUCHER" && <FieldGroup className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3"><Field label="Reference" id="voucher-reference"><Input id="voucher-reference" value={reference} onChange={(event) => setReference(event.target.value)} /></Field></FieldGroup>}
-                <DialogFooter className="mt-0 flex-row justify-end gap-2 border-t px-6 py-5 pb-6">
+                </div>
+                <DialogFooter className="mx-0 mb-0 mt-auto shrink-0 flex-row justify-end gap-2 rounded-none border-t bg-muted/60 px-6 py-4">
                   <Button
                     type="button"
                     variant="outline"
@@ -706,9 +759,7 @@ export function VoucherEntryPage({
                         : "Post voucher"}
                   </Button>
                 </DialogFooter>
-              </form>
-            </CardContent>
-          </Card>
+          </form>
         </DialogContent>
       </Dialog>
       <Dialog open={newChequeOpen} onOpenChange={setNewChequeOpen}>
@@ -791,7 +842,7 @@ export function VoucherEntryPage({
               </Field>
             </FieldGroup>
             </div>
-            <DialogFooter className="mt-0 mx-0 mb-0 rounded-b-md px-5 pt-4 pb-6">
+            <DialogFooter className="mt-0 mx-0 mb-0 rounded-b-[2px] px-5 pt-4 pb-6">
               <Button
                 type="button"
                 variant="outline"
@@ -811,26 +862,45 @@ export function VoucherEntryPage({
       </Dialog>
       <Card>
         <CardHeader className="pb-4">
-          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="min-w-0">
               <CardTitle className="text-base">Saved entries</CardTitle>
               <CardDescription className="mt-1">
                 {visible.length} {visible.length === 1 ? "entry" : "entries"}
               </CardDescription>
             </div>
-            <div
-              className={`grid min-w-0 gap-2 ${cheques.length > 0 ? "sm:grid-cols-[minmax(14rem,1fr)_10rem]" : "sm:grid-cols-[minmax(14rem,1fr)]"} lg:w-[32rem] lg:shrink-0`}
+            <Button
+              data-operator-new
+              title="New voucher (Ctrl+N)"
+              onClick={() => {
+                void clear().then((reserved) => {
+                  if (reserved) setEditorOpen(true);
+                });
+              }}
             >
-              <Input
-                data-operator-search
-                title="Focus search (Ctrl+F)"
-                id="saved-voucher-search"
-                aria-label="Search saved entries"
-                value={entryQuery}
-                onChange={(event) => setEntryQuery(event.target.value)}
-                placeholder="Search entries"
-                className="min-w-0"
-              />
+              <Mdl2Icon name="add" data-icon="inline-start" />
+              New entry
+            </Button>
+          </div>
+        </CardHeader>
+        <CardContent className="grid gap-3 pt-0">
+          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+            <div
+              className={`grid min-w-0 gap-2 ${cheques.length > 0 ? "sm:grid-cols-[minmax(14rem,1fr)_10rem] lg:w-[32rem]" : "sm:grid-cols-[minmax(14rem,24rem)] lg:w-full lg:max-w-sm"} lg:shrink-0`}
+            >
+              <div className="relative min-w-0">
+                <Mdl2Icon name="search" className="absolute top-1/2 left-3 size-5 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  data-operator-search
+                  title="Focus search (Ctrl+F)"
+                  id="saved-voucher-search"
+                  aria-label="Search saved entries"
+                  value={entryQuery}
+                  onChange={(event) => setEntryQuery(event.target.value)}
+                  placeholder="Search entries"
+                  className="h-10 min-w-0 pl-10"
+                />
+              </div>
               {cheques.length > 0 && (
                 <FormSelect
                   id="saved-voucher-cheque-filter"
@@ -845,12 +915,8 @@ export function VoucherEntryPage({
                 />
               )}
             </div>
-          </div>
-        </CardHeader>
-        <CardContent className="grid gap-3 pt-0">
-          <div className="flex flex-wrap items-center justify-between gap-2">
             <TableSelectionToolbar count={selectedIds.length} onDelete={() => setDeleteVouchers(selectedIds)} onClear={() => setSelectedIds([])} />
-            <div className="flex items-center gap-2">
+            <div className="flex shrink-0 items-center gap-2">
               <Button type="button" variant="outline" size="sm" onClick={() => {
                 setExpandedVouchers(new Set(visible.map((voucher) => voucher.number)));
                 setExpandedPaymentGroups(new Set(visible.flatMap((voucher) => [
@@ -860,7 +926,7 @@ export function VoucherEntryPage({
                 ])));
                 setExpandedPaymentLines(new Set(visible.flatMap((voucher) => voucher.lines.map((_, index) => `${voucher.number}:${index}`))));
               }}>
-                <Plus data-icon="inline-start" />
+                <Mdl2Icon name="add" data-icon="inline-start" />
                 Expand all
               </Button>
               <Button type="button" variant="outline" size="sm" onClick={() => {
@@ -868,21 +934,21 @@ export function VoucherEntryPage({
                 setExpandedPaymentGroups(new Set());
                 setExpandedPaymentLines(new Set());
               }}>
-                <Minus data-icon="inline-start" />
+                <Mdl2Icon name="remove" data-icon="inline-start" />
                 Collapse all
               </Button>
             </div>
           </div>
           <div className="overflow-x-auto">
-            <Table filterable={false} className="min-w-[68rem] table-fixed">
+            <Table filterable={false} className="w-full min-w-[78rem] table-fixed">
               <TableHeader>
                 <TableRow>
                   <TableHead className="w-10"><Checkbox aria-label="Select all vouchers" checked={visible.length > 0 && selectedIds.length === visible.length} indeterminate={selectedIds.length > 0 && selectedIds.length < visible.length} onCheckedChange={(checked) => toggleAll(checked === true)} /></TableHead>
-                  <TableHead>Date</TableHead>
-                  <TableHead>Number</TableHead>
+                  <TableHead className="w-28">Date</TableHead>
+                  <TableHead className="w-48">Number</TableHead>
                   <TableHead className="w-[28rem]">Cash / Cheque lines</TableHead>
-                  <TableHead className="text-right">Debit</TableHead>
-                  <TableHead className="text-right">Credit</TableHead>
+                  <TableHead className="w-40 text-right">Debit</TableHead>
+                  <TableHead className="w-40 text-right">Credit</TableHead>
                   <TableHead className="w-32 text-right">Actions</TableHead>
                 </TableRow>
               </TableHeader>
@@ -898,9 +964,9 @@ export function VoucherEntryPage({
                     <Fragment key={voucher.number}>
                     <TableRow data-state={selectedIds.includes(voucher.number) ? "selected" : undefined}>
                       <TableCell><Checkbox aria-label={`Select voucher ${voucher.number}`} checked={selectedIds.includes(voucher.number)} onCheckedChange={() => toggle(voucher.number)} /></TableCell>
-                      <TableCell>{formatDate(voucher.date)}</TableCell>
+                      <TableCell className="whitespace-nowrap">{formatDate(voucher.date)}</TableCell>
                       <TableCell className="font-medium">
-                        <div className="flex items-center gap-1">
+                        <div className="flex min-w-0 items-center gap-1 whitespace-nowrap">
                           <Button
                             type="button"
                             variant="ghost"
@@ -915,13 +981,18 @@ export function VoucherEntryPage({
                               return next;
                             })}
                           >
-                            {expanded ? <Minus /> : <Plus />}
+                            {expanded ? <Mdl2Icon name="remove" /> : <Mdl2Icon name="add" />}
                           </Button>
                           {voucher.number}
+                          {voucher.isAuto && (
+                            <span className="ml-1 rounded-[2px] border border-border px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-muted-foreground">
+                              AUTO
+                            </span>
+                          )}
                         </div>
                       </TableCell>
-                      <TableCell className="w-[28rem]">
-                        <span className="text-sm text-muted-foreground">{voucherLines.length} cash / cheque {voucherLines.length === 1 ? "line" : "lines"}</span>
+                      <TableCell className="w-[28rem] min-w-0">
+                        <span className="block truncate text-sm text-muted-foreground" title={voucherLines.map((line) => accounts.find((account) => account.code === line.accountCode)?.description ?? line.accountCode).join(", ")}>{voucherLines.length} cash / cheque {voucherLines.length === 1 ? "line" : "lines"}{voucherLines.length ? ` · ${voucherLines.map((line) => accounts.find((account) => account.code === line.accountCode)?.description ?? line.accountCode).join(", ")}` : ""}</span>
                       </TableCell>
                       <TableCell className="text-right tabular-nums">
                         {money(total)}
@@ -941,25 +1012,27 @@ export function VoucherEntryPage({
                               setPrintPreviewOpen(true);
                             }}
                           >
-                            <Printer />
+                            <Mdl2Icon name="print" />
                           </Button>
                           <Button
                             size="icon-sm"
                             variant="ghost"
-                            title="Edit voucher"
+                            title={voucher.isAuto ? "Edit the linked challan to change this voucher" : "Edit voucher"}
                             aria-label="Edit voucher"
+                            disabled={voucher.isAuto}
                             onClick={() => edit(voucher)}
                           >
-                            <Pencil />
+                            <Mdl2Icon name="edit" />
                           </Button>
                           <Button
                             size="icon-sm"
                             variant="ghost"
-                            title="Delete voucher"
+                            title={voucher.isAuto ? "Delete the linked challan to remove this voucher" : "Delete voucher"}
                             aria-label="Delete voucher"
+                            disabled={voucher.isAuto}
                             onClick={() => setDeleteVouchers([voucher.number])}
                           >
-                            <Trash2 />
+                            <Mdl2Icon name="delete" />
                           </Button>
                         </div>
                       </TableCell>
@@ -999,9 +1072,9 @@ export function VoucherEntryPage({
                                     return next;
                                   })}
                                 >
-                                  {groupExpanded ? <Minus /> : <Plus />}
+                                  {groupExpanded ? <Mdl2Icon name="remove" /> : <Mdl2Icon name="add" />}
                                 </Button>
-                                <CornerDownRight className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                                <Mdl2Icon name="cornerDownRight" className="size-4 shrink-0 text-muted-foreground" />
                                 <span>{groupLabel}</span>
                                 <span className="text-sm font-normal text-muted-foreground">({groupLines.length} {groupLines.length === 1 ? "line" : "lines"})</span>
                               </div>
@@ -1038,7 +1111,7 @@ export function VoucherEntryPage({
                                           return next;
                                         })}
                                       >
-                                        {lineExpanded ? <Minus /> : <Plus />}
+                                        {lineExpanded ? <Mdl2Icon name="remove" /> : <Mdl2Icon name="add" />}
                                       </Button>
                                       <span className="min-w-0 truncate">{account?.description ?? line.accountCode}</span>
                                       {method === "CHEQUE" && line.chequeNumber && <span className="shrink-0 text-muted-foreground">· {line.chequeNumber}</span>}
@@ -1082,7 +1155,7 @@ export function VoucherEntryPage({
                       colSpan={7}
                       className="h-20 text-center text-muted-foreground"
                     >
-                      No entries have been posted.
+                      No payment or receipt entries have been posted.
                     </TableCell>
                   </TableRow>
                 )}

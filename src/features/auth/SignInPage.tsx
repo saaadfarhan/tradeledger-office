@@ -110,7 +110,18 @@ export function SignInPage({
             }),
       );
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not sign in");
+      const message =
+        cause instanceof Error
+          ? cause.message
+          : typeof cause === "string"
+            ? cause
+            : cause &&
+                typeof cause === "object" &&
+                "message" in cause &&
+                typeof cause.message === "string"
+              ? cause.message
+              : "Could not sign in";
+      setError(message || "Could not sign in");
     } finally {
       setSubmitting(false);
     }
@@ -194,7 +205,7 @@ export function SignInPage({
   const needsLocalApproval =
     connection.mode === "local" && !installation?.authorized;
   const ownerApprovalPanel = (
-    <div className="grid min-w-0 gap-3 rounded-md border p-3 sm:p-4">
+    <div className="grid min-w-0 gap-3 rounded-[2px] border p-3 sm:p-4">
       <p className="text-sm font-medium">Company owner approval</p>
       <p className="text-sm text-muted-foreground">
         This computer needs one-time approval before anyone can sign in or
@@ -271,7 +282,7 @@ export function SignInPage({
       <div className="grid w-full max-w-5xl min-w-0 gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(20rem,0.9fr)]">
         <Card className="order-1 min-w-0 lg:col-start-2 lg:row-start-1">
           <CardHeader className="p-4 sm:p-6">
-            <div className="mb-2 grid size-11 place-items-center overflow-hidden rounded-xl border bg-white p-0.5 shadow-sm">
+            <div className="mb-2 grid size-11 place-items-center overflow-hidden rounded-[2px] border bg-white p-0.5">
               <img
                 src={appLogo}
                 alt="TradeLedger Office logo"
@@ -406,7 +417,7 @@ export function SignInPage({
                     by your administrator. Confirm both with them before
                     connecting.
                   </p>
-                  <div className="grid min-w-0 gap-2 rounded-md border p-3">
+                  <div className="grid min-w-0 gap-2 rounded-[2px] border p-3">
                     <p className="text-sm font-medium">Device access</p>
                     <p className="text-xs text-muted-foreground">
                       Your administrator provides a device file and a one-time

@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import { format } from "date-fns"
 import { cn } from "cn"
 import {
   DayPicker,
@@ -10,7 +11,7 @@ import {
 } from "react-day-picker"
 
 import { Button, buttonVariants } from "@/components/ui/button"
-import { ChevronLeftIcon, ChevronRightIcon, ChevronDownIcon } from "lucide-react"
+import { Mdl2Icon } from "@/components/ui/mdl2-icon"
 
 function Calendar({
   className,
@@ -21,9 +22,11 @@ function Calendar({
   locale,
   formatters,
   components,
+  onDayEnter,
   ...props
 }: React.ComponentProps<typeof DayPicker> & {
   buttonVariant?: React.ComponentProps<typeof Button>["variant"]
+  onDayEnter?: () => void
 }) {
   const defaultClassNames = getDefaultClassNames()
 
@@ -144,25 +147,25 @@ function Calendar({
             />
           )
         },
-        Chevron: ({ className, orientation, ...props }) => {
+        Chevron: ({ className, orientation }) => {
           if (orientation === "left") {
             return (
-              <ChevronLeftIcon className={cn("size-4", className)} {...props} />
+              <Mdl2Icon name="chevronLeft" className={cn("size-4", className)} />
             )
           }
 
           if (orientation === "right") {
             return (
-              <ChevronRightIcon className={cn("size-4", className)} {...props} />
+              <Mdl2Icon name="chevronRight" className={cn("size-4", className)} />
             )
           }
 
           return (
-            <ChevronDownIcon className={cn("size-4", className)} {...props} />
+            <Mdl2Icon name="chevronDown" className={cn("size-4", className)} />
           )
         },
         DayButton: ({ ...props }) => (
-          <CalendarDayButton locale={locale} {...props} />
+          <CalendarDayButton locale={locale} onDayEnter={onDayEnter} {...props} />
         ),
         WeekNumber: ({ children, ...props }) => {
           return (
@@ -185,8 +188,13 @@ function CalendarDayButton({
   day,
   modifiers,
   locale,
+  onDayEnter,
+  onKeyDown,
   ...props
-}: React.ComponentProps<typeof DayButton> & { locale?: Partial<Locale> }) {
+}: React.ComponentProps<typeof DayButton> & {
+  locale?: Partial<Locale>
+  onDayEnter?: () => void
+}) {
   const defaultClassNames = getDefaultClassNames()
 
   const ref = React.useRef<HTMLButtonElement>(null)
@@ -196,9 +204,23 @@ function CalendarDayButton({
 
   return (
     <Button
+      ref={ref}
       variant="ghost"
       size="icon"
       data-day={day.date.toLocaleDateString(locale?.code)}
+      data-date={format(day.date, "yyyy-MM-dd")}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" && onDayEnter && !event.defaultPrevented) {
+          // Route Enter through the same click/selection path that mouse
+          // selection uses, while marking it for the post-close focus handoff.
+          event.preventDefault()
+          event.stopPropagation()
+          onDayEnter()
+          event.currentTarget.click()
+          return
+        }
+        onKeyDown?.(event)
+      }}
       data-selected-single={
         modifiers.selected &&
         !modifiers.range_start &&

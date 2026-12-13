@@ -1,6 +1,6 @@
 import { officeBridge } from "@/api/officeBridge";
 import { useEffect, useState } from "react";
-import { Pencil, Plus, Trash2 } from "lucide-react";
+import { Mdl2Icon } from "@/components/ui/mdl2-icon";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -104,7 +104,16 @@ export function LocationsPage({
       <PageHeader
         title="Locations"
         description="Add and manage the locations used by inventory and challan entries."
-        actions={
+      />
+      <Card>
+        <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0">
+            <CardTitle className="text-base">Locations</CardTitle>
+            <CardDescription>
+              {locations.length} saved location{locations.length === 1 ? "" : "s"}{" "}
+              · locations with recorded activity cannot be deleted
+            </CardDescription>
+          </div>
           <Button
             data-operator-new
             title="Add location (Ctrl+N)"
@@ -114,18 +123,9 @@ export function LocationsPage({
               setEditorOpen(true);
             }}
           >
-            <Plus data-icon="inline-start" />
+            <Mdl2Icon name="add" data-icon="inline-start" />
             Add location
           </Button>
-        }
-      />
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">Locations</CardTitle>
-          <CardDescription>
-            {locations.length} saved location{locations.length === 1 ? "" : "s"}{" "}
-            · locations with recorded activity cannot be deleted
-          </CardDescription>
         </CardHeader>
         <CardContent className="grid gap-3">
           <TableSelectionToolbar count={selectedIds.length} onClear={() => setSelectedIds([])} onDelete={() => setDeletingLocations(selectedIds)} />
@@ -165,7 +165,7 @@ export function LocationsPage({
                             setEditorOpen(true);
                           }}
                         >
-                          <Pencil />
+                          <Mdl2Icon name="edit" />
                         </Button>
                         <Button
                           variant="ghost"
@@ -175,7 +175,7 @@ export function LocationsPage({
                           disabled={row.movements > 0}
                           onClick={() => setDeletingLocations([row.name])}
                         >
-                          <Trash2 />
+                          <Mdl2Icon name="delete" />
                         </Button>
                       </div>
                     </TableCell>
@@ -249,9 +249,9 @@ export function LocationsPage({
                 disabled={saving || !name.trim()}
               >
                 {editingName ? (
-                  <Pencil data-icon="inline-start" />
+                  <Mdl2Icon name="edit" data-icon="inline-start" />
                 ) : (
-                  <Plus data-icon="inline-start" />
+                  <Mdl2Icon name="add" data-icon="inline-start" />
                 )}
                 {saving
                   ? "Saving…"
@@ -383,7 +383,18 @@ export function OpeningBalancesPage({
       <PageHeader
         title="Item Opening Balances"
         description="Record starting stock as an auditable inventory movement."
-        actions={
+      />
+      <Card>
+        <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0">
+            <CardTitle className="text-base">
+              Recorded opening movements
+            </CardTitle>
+            <CardDescription>
+              {rows.length} entry{rows.length === 1 ? "" : "ies"} · each saved
+              entry contributes to location stock
+            </CardDescription>
+          </div>
           <Button
             data-operator-new
             title="Add opening balance (Ctrl+N)"
@@ -393,20 +404,9 @@ export function OpeningBalancesPage({
             }}
             disabled={!items.length}
           >
-            <Plus data-icon="inline-start" />
+            <Mdl2Icon name="add" data-icon="inline-start" />
             Add opening balance
           </Button>
-        }
-      />
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">
-            Recorded opening movements
-          </CardTitle>
-          <CardDescription>
-            {rows.length} entry{rows.length === 1 ? "" : "ies"} · each saved
-            entry contributes to location stock
-          </CardDescription>
         </CardHeader>
         <CardContent className="grid gap-3">
           <TableSelectionToolbar count={selectedIds.length} onClear={() => setSelectedIds([])} onDelete={() => setDeleteOpeningIds(selectedIds)} />
@@ -447,7 +447,7 @@ export function OpeningBalancesPage({
                         aria-label={`Edit opening balance ${row.id}`}
                         onClick={() => beginEdit(row)}
                       >
-                        <Pencil />
+                        <Mdl2Icon name="edit" />
                       </Button>
                       <Button
                         variant="ghost"
@@ -455,7 +455,7 @@ export function OpeningBalancesPage({
                         aria-label={`Delete opening balance ${row.id}`}
                         onClick={() => setDeleteOpeningIds([String(row.id)])}
                       >
-                        <Trash2 />
+                        <Mdl2Icon name="delete" />
                       </Button>
                     </div>
                   </TableCell>
@@ -740,7 +740,16 @@ export function TransferPage({
       <PageHeader
         title="Stock Transfer"
         description="Move available quantity between locations without changing total office stock."
-        actions={
+      />
+      <Card>
+        <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0">
+            <CardTitle className="text-base">Recent transfer movements</CardTitle>
+            <CardDescription>
+              Each transfer appears as one outbound and one inbound stock
+              movement.
+            </CardDescription>
+          </div>
           <Button
             data-operator-new
             title="Transfer stock (Ctrl+N)"
@@ -756,18 +765,9 @@ export function TransferPage({
             }}
             disabled={!items.length || locations.length < 2}
           >
-            <Plus data-icon="inline-start" />
+            <Mdl2Icon name="add" data-icon="inline-start" />
             Transfer stock
           </Button>
-        }
-      />
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">Recent transfer movements</CardTitle>
-          <CardDescription>
-            Each transfer appears as one outbound and one inbound stock
-            movement.
-          </CardDescription>
         </CardHeader>
         <CardContent>
           <div className="overflow-x-auto">
@@ -801,7 +801,7 @@ export function TransferPage({
                     <TableCell>
                       <div className="flex justify-end gap-1">
                         <Button variant="ghost" size="icon-sm" aria-label={`Edit ${row.document}`} onClick={() => beginEdit(row)}>
-                          <Pencil />
+                          <Mdl2Icon name="edit" />
                         </Button>
                         <Button
                           variant="ghost"
@@ -812,7 +812,7 @@ export function TransferPage({
                               void onDeleteTransfer(row.document).catch((error) => toast.error(error instanceof Error ? error.message : "Could not delete transfer"));
                           }}
                         >
-                          <Trash2 />
+                          <Mdl2Icon name="delete" />
                         </Button>
                       </div>
                     </TableCell>

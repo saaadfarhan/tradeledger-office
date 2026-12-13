@@ -9,7 +9,6 @@ export type Page =
   | "purchase"
   | "sale"
   | "cheques"
-  | "journal"
   | "payment"
   | "paymentView"
   | "reports"
@@ -32,7 +31,6 @@ export const pageNames: Record<Page, string> = {
   purchase: "Purchase Challans",
   sale: "Sale Challans",
   cheques: "Cheque Detail",
-  journal: "Journal Voucher",
   payment: "Payment / Receipt",
   paymentView: "Payment / Receipt (view only)",
   reports: "Reports",
@@ -62,7 +60,6 @@ export const permissionPages: Page[] = [
   "cheques",
   "purchase",
   "sale",
-  "journal",
   "payment",
   "paymentView",
   "reports",

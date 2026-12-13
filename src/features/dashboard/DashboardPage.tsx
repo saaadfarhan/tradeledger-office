@@ -1,10 +1,5 @@
 import { useEffect, useState } from "react";
-import {
-  ArrowDownToLine,
-  ArrowUpFromLine,
-  Building2,
-  Package,
-} from "lucide-react";
+import { Mdl2Icon, type Mdl2GlyphName } from "@/components/ui/mdl2-icon";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -64,16 +59,16 @@ export function DashboardPage({
     ...(allowedPages.includes("items") ? [{
       label: "Total Items",
       value: dashboard?.counts.items ?? "—",
-      icon: Package,
+      icon: "package" as Mdl2GlyphName,
       note: "In the item list",
-    }, { label: "Stock Value", value: money(items.reduce((sum, item) => sum + item.stockQuantity * item.purchaseRate, 0)), icon: Building2, note: "At purchase rates" }] : []),
+    }, { label: "Stock Value", value: money(items.reduce((sum, item) => sum + item.stockQuantity * item.purchaseRate, 0)), icon: "building" as Mdl2GlyphName, note: "At purchase rates" }] : []),
     ...(allowedPages.includes("sale") ? [{
       label: "Today's Sales",
       value:
         dashboard?.counts.salesToday == null
           ? "—"
           : money(dashboard.counts.salesToday),
-      icon: ArrowUpFromLine,
+      icon: "upload" as Mdl2GlyphName,
     }] : []),
     ...(allowedPages.includes("purchase") ? [{
       label: "Today's Purchases",
@@ -81,7 +76,7 @@ export function DashboardPage({
         dashboard?.counts.purchasesToday == null
           ? "—"
           : money(dashboard.counts.purchasesToday),
-      icon: ArrowDownToLine,
+      icon: "download" as Mdl2GlyphName,
     }] : []),
   ];
   const week = Array.from({ length: 7 }, (_, index) => {
@@ -94,27 +89,27 @@ export function DashboardPage({
   const hasWeekActivity = chartMax > 0;
   return (
     <section className="flex flex-col gap-5">
-      <header className="flex flex-col justify-between gap-4 border-b border-border/70 pb-4 sm:flex-row sm:items-start">
+      <header className="flex flex-col justify-between gap-4 border-b border-border/70 pb-5 sm:flex-row sm:items-start">
           <div className="min-w-0">
-            <p className="text-xs font-medium text-muted-foreground">{localDate} · {localTime}</p>
-            <h1 className="mt-1 text-2xl font-semibold tracking-tight">Hello, {username}</h1>
-            <p className="mt-1 text-sm text-muted-foreground">Your office activity at a glance.</p>
+            <p className="text-sm font-medium text-muted-foreground">{localDate} · {localTime}</p>
+            <h1 className="font-heading mt-1 text-3xl font-light tracking-tight">Hello, {username}</h1>
+            <p className="mt-1.5 text-base text-muted-foreground">Your office activity at a glance.</p>
           </div>
           <div className="w-full min-w-0 sm:w-[min(30rem,48%)]">
             <CompanyBusinessCard company={company} logo={logo} />
           </div>
       </header>
       <section aria-label="Office summary" className={`grid gap-3 sm:grid-cols-2 ${stats.length >= 4 ? "xl:grid-cols-4" : "xl:grid-cols-3"}`}>
-        {stats.map(({ label, value, icon: Icon, note }, index) => (
+        {stats.map(({ label, value, icon, note }, index) => (
           <Card key={label} className="transition-colors hover:border-primary/25">
-            <CardContent className="flex items-center justify-between gap-3 p-4 sm:p-5">
+            <CardContent className="flex items-center justify-between gap-4 p-5 sm:p-6">
               <div className="min-w-0">
-                <p className="text-sm text-muted-foreground">{label}</p>
-                <p className="mt-2 truncate text-xl font-semibold tracking-tight tabular-nums">{value}</p>
-                <p className="mt-1 text-xs text-muted-foreground">{note ?? "Today"}</p>
+                <p className="text-base text-muted-foreground">{label}</p>
+                <p className="mt-2 truncate text-2xl font-semibold tracking-tight tabular-nums">{value}</p>
+                <p className="mt-1 text-sm text-muted-foreground">{note ?? "Today"}</p>
               </div>
-              <div className={`grid size-9 shrink-0 place-items-center rounded-xl ${index === 1 ? "bg-accent text-accent-foreground" : index === 0 ? "bg-primary/10 text-primary" : "bg-muted text-muted-foreground"}`}>
-                <Icon className="size-4" />
+              <div className={`grid size-12 shrink-0 place-items-center rounded-[2px] ${index === 1 ? "bg-accent text-accent-foreground" : index === 0 ? "bg-primary/10 text-primary" : "bg-muted text-muted-foreground"}`}>
+                <Mdl2Icon name={icon} className="size-5" />
               </div>
             </CardContent>
           </Card>
@@ -123,21 +118,21 @@ export function DashboardPage({
       {(allowedPages.includes("sale") || allowedPages.includes("purchase")) && <Card size="sm">
         <CardHeader><CardTitle className="text-base">{allowedPages.includes("sale") && allowedPages.includes("purchase") ? "Sales and purchases" : allowedPages.includes("sale") ? "Sales activity" : "Purchase activity"} · last 7 days</CardTitle><CardDescription>Daily totals from posted challans.</CardDescription></CardHeader>
         <CardContent>
-          <div className="mb-4 flex flex-wrap gap-x-5 gap-y-2 text-sm">{allowedPages.includes("sale") && <span className="flex items-center gap-2"><i className="size-2.5 rounded-sm bg-primary"/>Sales</span>}{allowedPages.includes("purchase") && <span className="flex items-center gap-2"><i className="size-2.5 rounded-sm bg-muted-foreground/40"/>Purchases</span>}</div>
+          <div className="mb-4 flex flex-wrap gap-x-5 gap-y-2 text-sm">{allowedPages.includes("sale") && <span className="flex items-center gap-2"><i className="size-2.5 rounded-[2px] bg-primary"/>Sales</span>}{allowedPages.includes("purchase") && <span className="flex items-center gap-2"><i className="size-2.5 rounded-[2px] bg-muted-foreground/40"/>Purchases</span>}</div>
           {hasWeekActivity ? (
             <div aria-label="Daily transaction bar chart" className="grid h-40 grid-cols-7 items-end gap-2 sm:h-48 sm:gap-5">
               {week.map((day) => (
                 <div key={day.iso} className="flex h-full min-w-0 flex-col items-center justify-end gap-2">
                   <div className="flex h-[calc(100%-1.5rem)] w-full items-end justify-center gap-1">
-                    {allowedPages.includes("sale") && <Tooltip><TooltipTrigger render={<div aria-label={`Sales ${money(day.sales)}`} role="img" tabIndex={0} className="w-2/5 rounded-t-sm bg-primary outline-none focus-visible:ring-2 focus-visible:ring-ring" style={{ height: day.sales ? `${Math.max(4, day.sales / chartMax * 100)}%` : "0%" }} />} /><TooltipContent>Sales · {day.label}: {money(day.sales)}</TooltipContent></Tooltip>}
-                    {allowedPages.includes("purchase") && <Tooltip><TooltipTrigger render={<div aria-label={`Purchases ${money(day.purchases)}`} role="img" tabIndex={0} className="w-2/5 rounded-t-sm bg-muted-foreground/40 outline-none focus-visible:ring-2 focus-visible:ring-ring" style={{ height: day.purchases ? `${Math.max(4, day.purchases / chartMax * 100)}%` : "0%" }} />} /><TooltipContent>Purchases · {day.label}: {money(day.purchases)}</TooltipContent></Tooltip>}
+                    {allowedPages.includes("sale") && <Tooltip><TooltipTrigger render={<div aria-label={`Sales ${money(day.sales)}`} role="img" tabIndex={0} className="w-2/5 rounded-t-[2px] bg-primary outline-none focus-visible:ring-2 focus-visible:ring-ring" style={{ height: day.sales ? `${Math.max(4, day.sales / chartMax * 100)}%` : "0%" }} />} /><TooltipContent>Sales · {day.label}: {money(day.sales)}</TooltipContent></Tooltip>}
+                    {allowedPages.includes("purchase") && <Tooltip><TooltipTrigger render={<div aria-label={`Purchases ${money(day.purchases)}`} role="img" tabIndex={0} className="w-2/5 rounded-t-[2px] bg-muted-foreground/40 outline-none focus-visible:ring-2 focus-visible:ring-ring" style={{ height: day.purchases ? `${Math.max(4, day.purchases / chartMax * 100)}%` : "0%" }} />} /><TooltipContent>Purchases · {day.label}: {money(day.purchases)}</TooltipContent></Tooltip>}
                   </div>
                   <span className="text-xs text-muted-foreground">{day.label}</span>
                   <span className="sr-only">{allowedPages.includes("sale") ? `Sales ${money(day.sales)}; ` : ""}{allowedPages.includes("purchase") ? `purchases ${money(day.purchases)}` : ""}</span>
                 </div>
               ))}
             </div>
-          ) : <p className="rounded-lg bg-muted/60 px-4 py-6 text-center text-sm text-muted-foreground">No sales or purchases recorded in the last seven days.</p>}
+          ) : <p className="rounded-[2px] bg-muted/60 px-4 py-8 text-center text-base text-muted-foreground">No sales or purchases recorded in the last seven days.</p>}
         </CardContent>
       </Card>}
       {dashboard?.canSeeRecent && (
@@ -223,33 +218,33 @@ export function DashboardPage({
                 {
                   page: "purchase" as const,
                   label: "New purchase challan",
-                  icon: ArrowDownToLine,
+                  icon: "download" as Mdl2GlyphName,
                 },
                 {
                   page: "sale" as const,
                   label: "New sale challan",
-                  icon: ArrowUpFromLine,
+                  icon: "upload" as Mdl2GlyphName,
                 },
                 {
                   page: "accounts" as const,
                   label: "Manage accounts",
-                  icon: Building2,
+                  icon: "building" as Mdl2GlyphName,
                 },
                 {
                   page: "items" as const,
                   label: "Manage items",
-                  icon: Package,
+                  icon: "package" as Mdl2GlyphName,
                 },
               ]
                 .filter(({ page }) => allowedPages.includes(page))
-                .map(({ page, label, icon: Icon }) => (
+                .map(({ page, label, icon }) => (
                   <Button
                     key={page}
                     variant={page === "purchase" ? "default" : page === "sale" ? "secondary" : "outline"}
                     className="justify-start"
                     onClick={() => onNavigate(page)}
                   >
-                    <Icon className="mr-2 size-4" />
+                    <Mdl2Icon name={icon} className="mr-2 size-4" />
                     {label}
                   </Button>
                 ))}
@@ -317,11 +312,11 @@ export function CompanyBusinessCard({
         className="flex min-w-0 items-start gap-2"
         aria-label="Company information"
       >
-        <span className="mt-0.5 grid size-8 shrink-0 place-items-center overflow-hidden rounded-md bg-muted text-muted-foreground">
+        <span className="mt-0.5 grid size-8 shrink-0 place-items-center overflow-hidden rounded-[2px] bg-muted text-muted-foreground">
           {logo ? (
             <img src={logo} alt="" className="size-full object-contain p-1" />
           ) : (
-            <Building2 className="size-4" />
+            <Mdl2Icon name="building" className="size-4" />
           )}
         </span>
         <div className="grid min-w-0 gap-1">
@@ -348,11 +343,11 @@ export function CompanyBusinessCard({
   return (
     <Card className="w-full">
       <CardHeader className="flex flex-row items-center gap-4 p-5 sm:p-6">
-        <span className="grid size-16 shrink-0 place-items-center overflow-hidden rounded-lg border bg-muted/50 text-muted-foreground">
+        <span className="grid size-16 shrink-0 place-items-center overflow-hidden rounded-[2px] border bg-muted/50 text-muted-foreground">
           {logo ? (
             <img src={logo} alt="" className="size-full object-contain p-2" />
           ) : (
-            <Building2 aria-hidden="true" className="size-8" />
+            <Mdl2Icon name="building" className="size-8" />
           )}
         </span>
         <CardTitle className="min-w-0 break-words text-lg leading-snug sm:text-xl">

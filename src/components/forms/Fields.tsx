@@ -14,7 +14,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Button } from "@/components/ui/button";
-import { ChevronDown, Pencil, Plus, Trash2, X } from "lucide-react";
+import { Mdl2Icon } from "@/components/ui/mdl2-icon";
 import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
 import {
@@ -138,7 +138,7 @@ export function SearchableItemSelect({
                 role="combobox"
                 aria-expanded={open}
                 disabled={disabled || !hasItems}
-                className="h-9 w-full justify-between px-3 font-normal"
+                className="h-10 w-full justify-between px-3 text-base font-normal"
               />
             }
           >
@@ -155,7 +155,7 @@ export function SearchableItemSelect({
                   ? placeholder
                   : "No catalog items available"}
             </span>
-            <ChevronDown data-icon="inline-end" />
+            <Mdl2Icon name="chevronDown" data-icon="inline-end" />
           </PopoverTrigger>
           <PopoverContent
             align="start"
@@ -225,7 +225,7 @@ export function SearchableItemSelect({
               onChange("");
             }}
           >
-            <X />
+            <Mdl2Icon name="cancel" />
           </Button>
         )}
       </div>
@@ -254,6 +254,7 @@ export function FormSelect({
   disableWhenEmpty = true,
   searchable = false,
   saveOnLast = false,
+  includeEmptyOption = false,
 }: {
   id?: string;
   value: string;
@@ -270,9 +271,12 @@ export function FormSelect({
   disableWhenEmpty?: boolean;
   searchable?: boolean;
   saveOnLast?: boolean;
+  includeEmptyOption?: boolean;
 }) {
   const [open, setOpen] = React.useState(false);
-  const selectableOptions = options.filter((option) => option.value !== "");
+  const selectableOptions = options.filter(
+    (option) => includeEmptyOption || option.value !== "",
+  );
   const hasChoices = selectableOptions.length > 0;
   const shouldSearch = searchable || selectableOptions.length >= 8;
   const isDisabled = disabled || (disableWhenEmpty && !hasChoices);
@@ -299,7 +303,7 @@ export function FormSelect({
             aria-expanded={open}
             aria-label={ariaLabel ?? placeholder}
             disabled={isDisabled}
-            className={`h-9 w-full min-w-0 justify-between px-3 font-normal ${triggerClassName ?? ""}`}
+            className={`h-10 w-full min-w-0 justify-between px-3 text-base font-normal ${triggerClassName ?? ""}`}
           />
         }
       >
@@ -313,7 +317,7 @@ export function FormSelect({
           {selectedOption?.label ??
             (hasChoices ? placeholder : (emptyLabel ?? "No options available"))}
         </span>
-        <ChevronDown data-icon="inline-end" />
+        <Mdl2Icon name="chevronDown" data-icon="inline-end" />
       </PopoverTrigger>
       <PopoverContent
         align="start"
@@ -375,7 +379,7 @@ export function FormSelect({
       <SelectTrigger
         id={id}
         aria-label={ariaLabel}
-        className={`${hasClearOption ? "h-9 w-full pr-3" : "h-9 w-full"} ${triggerClassName ?? ""}`}
+        className={`${hasClearOption ? "h-10 w-full pr-3" : "h-10 w-full"} text-base ${triggerClassName ?? ""}`}
       >
         <SelectValue
           className={hasClearOption ? "mr-8" : undefined}
@@ -422,7 +426,7 @@ export function FormSelect({
               onChange("");
             }}
           >
-            <X />
+            <Mdl2Icon name="cancel" />
           </Button>
         )}
       </div>
@@ -695,7 +699,7 @@ export function PersistentSelectField({
                   setPickerOpen(true);
                 }
               }}
-              className={`flex min-h-9 h-auto w-full min-w-0 items-center justify-between gap-2 rounded-lg border border-input bg-transparent px-2.5 py-1 text-sm transition-colors outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30 ${triggerClassName ?? ""}`}
+              className={`flex min-h-10 h-auto w-full min-w-0 items-center justify-between gap-2 rounded-[2px] border border-input bg-background px-3 py-1.5 text-base transition-colors outline-none hover:border-foreground/60 focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring ${triggerClassName ?? ""}`}
             />
           ) : (
             <Button
@@ -705,7 +709,7 @@ export function PersistentSelectField({
               role="combobox"
               aria-expanded={pickerOpen}
               onFocus={handlePickerTriggerFocus}
-              className={`min-h-9 h-auto w-full min-w-0 justify-between px-3 py-1.5 font-normal ${triggerClassName ?? ""}`}
+              className={`h-10 w-full min-w-0 justify-between px-3 font-normal ${triggerClassName ?? ""}`}
             />
           )
         }
@@ -722,12 +726,12 @@ export function PersistentSelectField({
           {multiple
             ? selectedValues.length
               ? selectedValues.map((selected) => (
-                  <span key={selected} className="inline-flex max-w-full items-center gap-1 truncate rounded-md border bg-secondary py-0.5 pl-1.5 pr-1 text-xs leading-4 text-secondary-foreground">
+                  <span key={selected} className="inline-flex max-w-full items-center gap-1 truncate rounded-[2px] border bg-secondary py-0.5 pl-1.5 pr-1 text-xs leading-4 text-secondary-foreground">
                     {selected}
                     <button
                       type="button"
                       aria-label={`Remove ${selected} from ${label?.toLowerCase() || "selection"}`}
-                      className="inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-secondary-foreground hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      className="inline-flex size-4 shrink-0 items-center justify-center rounded-[2px] text-secondary-foreground hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       onClick={(event) => {
                         event.preventDefault();
                         event.stopPropagation();
@@ -736,14 +740,14 @@ export function PersistentSelectField({
                       }}
                       onKeyDown={(event) => event.stopPropagation()}
                     >
-                      <X className="size-3" />
+                      <Mdl2Icon name="cancel" className="size-3" />
                     </button>
                   </span>
                 ))
               : `Select ${label?.toLowerCase() || "options"}`
             : (value ? optionLabel?.(value) ?? value : `Select ${label?.toLowerCase() || "option"}`)}
         </span>
-        <ChevronDown data-icon="inline-end" />
+        <Mdl2Icon name="chevronDown" data-icon="inline-end" />
       </PopoverTrigger>
       <PopoverContent
         align="start"
@@ -818,14 +822,14 @@ export function PersistentSelectField({
                 const previousIsSelected = multiple && index > 0 && selectedValues.some((selected) => selected.toLocaleLowerCase() === options[index - 1].toLocaleLowerCase());
                 const nextIsSelected = multiple && index < options.length - 1 && selectedValues.some((selected) => selected.toLocaleLowerCase() === options[index + 1].toLocaleLowerCase());
                 const selectedRounding = isSelected && multiple
-                  ? `${previousIsSelected ? "rounded-t-none" : "rounded-t-md"} ${nextIsSelected ? "rounded-b-none" : "rounded-b-md"}`
+                  ? `${previousIsSelected ? "rounded-t-none" : "rounded-t-[2px]"} ${nextIsSelected ? "rounded-b-none" : "rounded-b-[2px]"}`
                   : "";
                 return <CommandItem
                   key={option}
                   value={option}
                   data-checked={!multiple && isSelected}
                   data-value-selected={multiple && isSelected ? "true" : undefined}
-                  className={`${selectedRounding} ${onDeleteOption || onRenameOption ? "[&>svg:last-child]:hidden" : ""} data-[value-selected=true]:bg-input/30 data-[value-selected=true]:text-foreground data-selected:bg-input/50`}
+                  className={`${selectedRounding} ${onDeleteOption || onRenameOption ? "[&>svg:last-child]:hidden" : ""} data-[value-selected=true]:bg-accent data-[value-selected=true]:text-accent-foreground data-selected:bg-accent data-selected:text-accent-foreground`}
                   onSelect={() => {
                     commitOption(option, true);
                     if (!multiple) {
@@ -842,7 +846,7 @@ export function PersistentSelectField({
                       type="button"
                       aria-label={`Rename ${option}`}
                       title={`Rename ${option}`}
-                      className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      className="inline-flex size-7 items-center justify-center rounded-[2px] text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       onPointerDown={(event) => event.stopPropagation()}
                       onClick={(event) => {
                         event.preventDefault();
@@ -853,7 +857,7 @@ export function PersistentSelectField({
                         setEditOpen(true);
                       }}
                     >
-                      <Pencil className="size-3.5" />
+                      <Mdl2Icon name="edit" className="size-3.5" />
                     </button>
                   )}
                   {onDeleteOption && (
@@ -861,7 +865,7 @@ export function PersistentSelectField({
                       type="button"
                       aria-label={`Delete ${option}`}
                       title={`Delete ${option} from saved ${label?.toLowerCase() || "options"}`}
-                      className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      className="inline-flex size-7 shrink-0 items-center justify-center rounded-[2px] text-muted-foreground hover:bg-destructive/10 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       onPointerDown={(event) => event.stopPropagation()}
                       onClick={(event) => {
                         event.preventDefault();
@@ -889,7 +893,7 @@ export function PersistentSelectField({
                           );
                       }}
                     >
-                      <Trash2 className="size-3.5" />
+                      <Mdl2Icon name="delete" className="size-3.5" />
                     </button>
                   )}
                     </span>
@@ -903,11 +907,11 @@ export function PersistentSelectField({
           <button
             type="button"
             disabled={saving}
-            className="mx-1 mb-1 flex min-h-9 items-center gap-2 rounded-lg border-t border-border px-3 pt-2 text-left font-medium text-primary hover:bg-accent hover:text-accent-foreground disabled:cursor-not-allowed disabled:opacity-50"
+            className="mx-1 mb-1 flex min-h-10 items-center gap-2 rounded-[2px] border-t border-border px-3 pt-2 text-left font-medium text-primary hover:bg-accent hover:text-accent-foreground disabled:cursor-not-allowed disabled:opacity-50"
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => void saveOption(searchQuery, true)}
           >
-            <Plus className="size-4 shrink-0" />
+            <Mdl2Icon name="add" className="size-4 shrink-0" />
             <span className="min-w-0 truncate">
               Add “{searchQuery.trim()}” to list
             </span>
@@ -949,7 +953,7 @@ export function PersistentSelectField({
               setOpen(true);
             }}
           >
-            <Plus />
+            <Mdl2Icon name="add" />
           </Button>
         )}
       </div>
