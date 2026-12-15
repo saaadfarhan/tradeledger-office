@@ -162,6 +162,20 @@ export interface Mdl2IconProps extends React.HTMLAttributes<HTMLSpanElement> {
  * Renders a Fluent System icon in a square Em box. The wrapper keeps the
  * original `data-mdl2-icon` hook so existing sizing rules keep working, and
  * directional glyphs mirror automatically in right-to-left layouts.
+ *
+ * The default box is 1.125em rather than a fixed rem size, so an icon measures
+ * itself against the text it sits beside and never dwarfs its label: ~19px next
+ * to 17px body text, ~16px next to a 14px table cell. Because it is `em`, the
+ * Settings text size still moves type and icons together.
+ *
+ * `translate-y-[0.08em]` is an optical correction, not a layout hack: a flex
+ * row centres the icon box on the text's *line box*, but the ink of a label
+ * sits below the middle of that line box (leading is split evenly over a font
+ * whose ascent is far larger than its descent). Measured in Chromium at the
+ * default scale, a centred icon lands 1px above the label's optical centre at
+ * 17px and 2.5px above it at 14px; ~0.08em puts it back on the label's centre.
+ * Call sites that supply their own translate (for example the absolutely
+ * positioned search glyphs) override this class.
  */
 export function Mdl2Icon({
   name,
@@ -178,7 +192,7 @@ export function Mdl2Icon({
       aria-label={ariaLabel}
       role={ariaLabel ? "img" : undefined}
       className={cn(
-        "mdl2-icon pointer-events-none inline-flex size-[1.375rem] shrink-0 select-none items-center justify-center leading-none",
+        "mdl2-icon pointer-events-none inline-flex size-[1.125em] shrink-0 translate-y-[0.08em] select-none items-center justify-center leading-none",
         (name === "cornerDownRight" ||
           name === "arrowLeft" ||
           name === "arrowRight" ||

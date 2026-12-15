@@ -49,7 +49,8 @@ Windows 10 ramp (scaled to a 17px default):
 
 | Role | Size / line | Weight |
 |---|---|---|
-| Page title / greeting | 34 / 40 | 300 (Light) |
+| Dashboard greeting | 32 / 40 | 400 |
+| Page title | 24 / 32 | 400 |
 | Section title | 24 / 28 | 400 |
 | Subtitle | 20 / 24 | 400 |
 | Body | 17 / 26 | 400 |
@@ -59,6 +60,17 @@ Windows 10 ramp (scaled to a 17px default):
 Selawik Light/Semilight/Regular/Semibold/Bold are bundled (SIL OFL). Windows
 uses the locally installed Segoe UI faces first. The user's text-size preference
 is respected because the root uses a percentage, not a fixed pixel size.
+
+Settings exposes that percentage as an interface scale from 100% to 125%
+(default 106% ≈ 17px). `--ui-text-scale` multiplies the root font size and every
+size in the app is relative to it, icons included: `Mdl2Icon` defaults to a
+`1.125em` box, so an icon renders at roughly its own text size (~19px beside 17px
+body text, ~16px beside a 14px table cell) rather than at a fixed pixel size
+that dwarfs the label when the scale changes.
+
+Titles use 400 rather than the 300 of the original Metro ramp. Light display
+weights at 32px were the most common legibility complaint about Metro; in a
+dense records app the page title has to stay readable while the user scans.
 
 ## Layout and adaptive behaviour
 
@@ -87,6 +99,13 @@ The native window minimum is 640×560 so compact states are reachable.
   rendered as SVG and sized in `em`. The semantic `Mdl2Icon name="…"` API is
   unchanged from the earlier Segoe MDL2 implementation.
 
+Two Metro habits are deliberately reversed because they hurt desktop use:
+
+- **Visible scrollbars.** `.app-workspace` keeps a thin scrollbar and a stable
+  gutter, so a page that continues below the fold looks scrollable.
+- **Hover boundaries on commands.** Ghost/app-bar buttons gain a 1px border on
+  hover. Navigation rows stay a flat fill, as in the Win10 nav pane.
+
 ## Accessibility
 
 - All interactive controls are keyboard reachable with a 2px focus rectangle.
@@ -96,7 +115,8 @@ The native window minimum is 640×560 so compact states are reachable.
 - `prefers-reduced-motion` disables page transitions and slows progress
   animations.
 - `forced-colors` maps borders, focus, and progress to system colours.
-- High-contrast and custom text-size modes are persisted per computer.
+- High-contrast and custom text-size modes are persisted per computer. The
+  text-size scale runs 100–125% and moves type and icons together.
 
 ## Internationalization and RTL
 

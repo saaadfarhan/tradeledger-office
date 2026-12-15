@@ -28,9 +28,10 @@ import { PageHeader } from "@/components/layout/PageHeader";
 import { Kbd } from "@/components/ui/kbd";
 import {
   ACCENT_PRESETS,
-  TEXT_SCALE_OPTIONS,
+  TEXT_SCALE_MAX,
+  TEXT_SCALE_MIN,
+  textScalePixels,
   type ContrastMode,
-  type Direction,
   type TextScale,
   type ThemeMode,
 } from "@/lib/theme";
@@ -44,8 +45,6 @@ export function SettingsPage({
   onAccentColorChange,
   textScale,
   onTextScaleChange,
-  direction,
-  onDirectionChange,
 }: {
   themeMode: ThemeMode;
   onThemeModeChange: (mode: ThemeMode) => void;
@@ -55,8 +54,6 @@ export function SettingsPage({
   onAccentColorChange: (color: string) => void;
   textScale: TextScale;
   onTextScaleChange: (scale: TextScale) => void;
-  direction: Direction;
-  onDirectionChange: (direction: Direction) => void;
 }) {
   const [pageSize, setPageSize] = useState(readTablePageSize);
   const updatePageSize = (value: string) => {
@@ -143,7 +140,7 @@ export function SettingsPage({
                       className="grid size-9 place-items-center rounded-[2px] border-2 border-border text-white outline-none transition-transform hover:scale-105 focus-visible:border-ring"
                       style={{ backgroundColor: preset.value }}
                     >
-                      {selected && <Mdl2Icon name="accept" />}
+                      {selected && <Mdl2Icon name="accept" className="translate-y-0" />}
                     </button>
                   );
                 },
@@ -192,65 +189,29 @@ export function SettingsPage({
             </p>
           </Field>
           <Field label="Text size" id="settings-text-scale">
-            <Select
-              value={String(textScale)}
-              onValueChange={(value) => {
-                const next = Number(value) as TextScale;
-                if (TEXT_SCALE_OPTIONS.includes(next)) onTextScaleChange(next);
-              }}
-            >
-              <SelectTrigger id="settings-text-scale" className="h-10 w-full max-w-xs">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectGroup>
-                  {TEXT_SCALE_OPTIONS.map((scale) => (
-                    <SelectItem key={scale} value={String(scale)}>
-                      {scale === 100
-                        ? "Compact (100%)"
-                        : scale === 106
-                          ? "Default (106%)"
-                          : "Large (118%)"}
-                    </SelectItem>
-                  ))}
-                </SelectGroup>
-              </SelectContent>
-            </Select>
-            <p className="text-xs text-muted-foreground">
-              Scales the whole interface while respecting the Windows text-size
-              setting.
-            </p>
-          </Field>
-          <Field label="Layout direction" id="settings-direction">
-            <div
-              role="radiogroup"
-              aria-label="Layout direction"
-              className="flex w-full max-w-xs gap-2"
-            >
-              <Button
-                type="button"
-                variant={direction === "ltr" ? "default" : "outline"}
-                className="flex-1 justify-center"
-                aria-pressed={direction === "ltr"}
-                onClick={() => onDirectionChange("ltr")}
-              >
-                <Mdl2Icon name="arrowRight" data-icon="inline-start" />
-                Left to right
-              </Button>
-              <Button
-                type="button"
-                variant={direction === "rtl" ? "default" : "outline"}
-                className="flex-1 justify-center"
-                aria-pressed={direction === "rtl"}
-                onClick={() => onDirectionChange("rtl")}
-              >
-                <Mdl2Icon name="arrowLeft" data-icon="inline-start" />
-                Right to left
-              </Button>
+            <div className="flex w-full max-w-xs flex-col gap-1.5">
+              <input
+                id="settings-text-scale"
+                type="range"
+                data-slot="text-scale-slider"
+                min={TEXT_SCALE_MIN}
+                max={TEXT_SCALE_MAX}
+                step={1}
+                value={textScale}
+                aria-valuetext={`${textScale}% — about ${textScalePixels(textScale)}px`}
+                onChange={(event) => onTextScaleChange(Number(event.target.value))}
+              />
+              <div className="flex items-baseline justify-between text-xs text-muted-foreground tabular-nums">
+                <span>{TEXT_SCALE_MIN}%</span>
+                <span className="font-medium text-foreground">
+                  {textScale}% · {textScalePixels(textScale)}px
+                </span>
+                <span>{TEXT_SCALE_MAX}%</span>
+              </div>
             </div>
             <p className="text-xs text-muted-foreground">
-              Mirrors directional icons and navigation rails. Localized strings
-              can be layered on top without further layout changes.
+              Scales text and icons together from one root percentage, so the
+              Windows text-size setting still applies on top of it.
             </p>
           </Field>
         </CardContent>

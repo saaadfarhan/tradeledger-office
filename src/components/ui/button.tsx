@@ -15,7 +15,7 @@ const buttonVariants = cva(
         secondary:
           "border-border bg-secondary text-secondary-foreground hover:bg-[color-mix(in_srgb,var(--secondary),var(--foreground)_10%)] aria-expanded:bg-secondary aria-expanded:text-secondary-foreground",
         ghost:
-          "hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground",
+          "hover:border-border hover:bg-muted hover:text-foreground aria-expanded:border-border aria-expanded:bg-muted aria-expanded:text-foreground",
         destructive:
           "border-destructive bg-destructive text-destructive-foreground hover:border-[color-mix(in_srgb,var(--destructive),black_12%)] hover:bg-[color-mix(in_srgb,var(--destructive),black_12%)] focus-visible:border-destructive/60 focus-visible:ring-destructive/30",
         link: "text-primary underline-offset-4 hover:underline",
@@ -26,10 +26,10 @@ const buttonVariants = cva(
         xs: "h-8 gap-1 px-2.5 text-xs has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2 [&_svg:not([class*='size-'])]:size-3.5",
         sm: "h-9 gap-1.5 px-3 text-sm has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2 [&_svg:not([class*='size-'])]:size-4",
         lg: "h-11 gap-2 px-5 text-base has-data-[icon=inline-end]:pr-4 has-data-[icon=inline-start]:pl-4",
-        icon: "size-10",
-        "icon-xs": "size-8 [&_svg:not([class*='size-'])]:size-4",
-        "icon-sm": "size-9 [&_svg:not([class*='size-'])]:size-5",
-        "icon-lg": "size-11",
+        icon: "size-10 text-base",
+        "icon-xs": "size-8 text-base [&_svg:not([class*='size-'])]:size-4",
+        "icon-sm": "size-9 text-base [&_svg:not([class*='size-'])]:size-5",
+        "icon-lg": "size-11 text-base",
       },
     },
     defaultVariants: {
@@ -52,7 +52,7 @@ function Button({
   const button = (
     <ButtonPrimitive
       data-slot="button"
-      className={cn(buttonVariants({ variant, size, className }))}
+      className={cn(buttonVariants({ variant, size, className }), iconSize && "[&_[data-mdl2-icon]]:translate-y-0")}
       title={hasTooltip ? undefined : title}
       {...props}
     />

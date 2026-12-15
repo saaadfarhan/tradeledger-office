@@ -16,7 +16,7 @@ const Checkbox = React.forwardRef<
     )}
     {...props}
   >
-    <CheckboxPrimitive.Indicator className="flex items-center justify-center text-current">
+    <CheckboxPrimitive.Indicator className="flex items-center justify-center text-current [&_[data-mdl2-icon]]:translate-y-0">
       {props.indeterminate ? <Mdl2Icon name="remove" className="size-4" /> : <Mdl2Icon name="check" className="size-4" />}
     </CheckboxPrimitive.Indicator>
   </CheckboxPrimitive.Root>

@@ -92,7 +92,7 @@ export function DashboardPage({
       <header className="flex flex-col justify-between gap-4 border-b border-border/70 pb-5 sm:flex-row sm:items-start">
           <div className="min-w-0">
             <p className="text-sm font-medium text-muted-foreground">{localDate} · {localTime}</p>
-            <h1 className="font-heading mt-1 text-3xl font-light tracking-tight">Hello, {username}</h1>
+            <h1 className="font-heading mt-1 text-3xl font-normal tracking-tight">Hello, {username}</h1>
             <p className="mt-1.5 text-base text-muted-foreground">Your office activity at a glance.</p>
           </div>
           <div className="w-full min-w-0 sm:w-[min(30rem,48%)]">
@@ -108,8 +108,8 @@ export function DashboardPage({
                 <p className="mt-2 truncate text-2xl font-semibold tracking-tight tabular-nums">{value}</p>
                 <p className="mt-1 text-sm text-muted-foreground">{note ?? "Today"}</p>
               </div>
-              <div className={`grid size-12 shrink-0 place-items-center rounded-[2px] ${index === 1 ? "bg-accent text-accent-foreground" : index === 0 ? "bg-primary/10 text-primary" : "bg-muted text-muted-foreground"}`}>
-                <Mdl2Icon name={icon} className="size-5" />
+              <div className={`grid size-12 shrink-0 place-items-center rounded-[2px] [&_[data-mdl2-icon]]:translate-y-0 ${index === 1 ? "bg-accent text-accent-foreground" : index === 0 ? "bg-primary/10 text-primary" : "bg-muted text-muted-foreground"}`}>
+                <Mdl2Icon name={icon} />
               </div>
             </CardContent>
           </Card>
@@ -241,10 +241,10 @@ export function DashboardPage({
                   <Button
                     key={page}
                     variant={page === "purchase" ? "default" : page === "sale" ? "secondary" : "outline"}
-                    className="justify-start"
+                    className="justify-start gap-3 text-base"
                     onClick={() => onNavigate(page)}
                   >
-                    <Mdl2Icon name={icon} className="mr-2 size-4" />
+                    <Mdl2Icon name={icon} />
                     {label}
                   </Button>
                 ))}
@@ -312,7 +312,7 @@ export function CompanyBusinessCard({
         className="flex min-w-0 items-start gap-2"
         aria-label="Company information"
       >
-        <span className="mt-0.5 grid size-8 shrink-0 place-items-center overflow-hidden rounded-[2px] bg-muted text-muted-foreground">
+        <span className="mt-0.5 grid size-8 shrink-0 place-items-center overflow-hidden rounded-[2px] bg-muted text-muted-foreground [&_[data-mdl2-icon]]:translate-y-0">
           {logo ? (
             <img src={logo} alt="" className="size-full object-contain p-1" />
           ) : (
@@ -343,7 +343,7 @@ export function CompanyBusinessCard({
   return (
     <Card className="w-full">
       <CardHeader className="flex flex-row items-center gap-4 p-5 sm:p-6">
-        <span className="grid size-16 shrink-0 place-items-center overflow-hidden rounded-[2px] border bg-muted/50 text-muted-foreground">
+        <span className="grid size-16 shrink-0 place-items-center overflow-hidden rounded-[2px] border bg-muted/50 text-muted-foreground [&_[data-mdl2-icon]]:translate-y-0">
           {logo ? (
             <img src={logo} alt="" className="size-full object-contain p-2" />
           ) : (

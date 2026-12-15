@@ -6,6 +6,7 @@ import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { readTablePageSize, TABLE_PAGE_SIZE_EVENT } from "@/lib/preferences"
+import { compareTableText } from "@/lib/table-sort"
 
 function rowText(node: React.ReactNode): string {
   if (typeof node === "string" || typeof node === "number") return String(node)
@@ -122,30 +123,6 @@ function Table({
   }
   const isSummaryGroupEnd = (row: React.ReactNode) =>
     React.isValidElement<Record<string, unknown>>(row) && row.props["data-summary-group-end"] === "true"
-  const sortKeys = (
-    keys: string[],
-    byKey: Map<string, React.ReactNode>,
-    index: number,
-    direction: "asc" | "desc",
-  ) => {
-    const groups: string[][] = []
-    let group: string[] = []
-    for (const key of keys) {
-      group.push(key)
-      if (isSummaryGroupEnd(byKey.get(key))) {
-        groups.push(group)
-        group = []
-      }
-    }
-    if (group.length) groups.push(group)
-    groups.sort((a, b) => {
-      const aRow = byKey.get(a.find((key) => !isSummaryGroupEnd(byKey.get(key))) ?? a[0])
-      const bRow = byKey.get(b.find((key) => !isSummaryGroupEnd(byKey.get(key))) ?? b[0])
-      if (!aRow || !bRow) return 0
-      return compareCell(cellsForRow(aRow)[index], cellsForRow(bRow)[index], direction)
-    })
-    return groups.flat()
-  }
   const findHeaders = (): Array<{ key: string; index: number; sortable: boolean }> => {
     const headers: Array<{ key: string; index: number; sortable: boolean }> = []
     const visit = (node: React.ReactNode) => {
@@ -161,10 +138,10 @@ function Table({
                 headers.push({
                   key,
                   index,
-                  sortable: sorting && head.props.sortable !== false && !/^actions?$|^controls?$|^movement$/i.test(key),
+                  sortable: sorting && Boolean(key) && head.props.sortable !== false && !/^actions?$|^controls?$|^movement$/i.test(key),
                 })
+                index++
               }
-              index++
             })
           })
         }
@@ -174,68 +151,52 @@ function Table({
     visit(children)
     return headers
   }
-  const sortableHeaders = React.useMemo(findHeaders, [children])
+  const sortableHeaders = React.useMemo(findHeaders, [children, sorting])
   React.useEffect(() => {
-    if (sort || !sortableHeaders.length) return
-    const dateHeader = sortableHeaders.find(({ key, sortable }) => sortable && /date|issued|created/i.test(key))
-    if (dateHeader) setSort({ key: dateHeader.key, direction: "desc" })
-  }, [sortableHeaders, sort])
-  const [rowOrder, setRowOrder] = React.useState<string[]>([])
-  React.useEffect(() => {
-    const nextKeys = dataRows.map(rowKey)
-    if (preserveOrder) {
-      setRowOrder(nextKeys)
+    if (!sorting || !sortableHeaders.length) {
+      if (sort) setSort(null)
       return
     }
-    setRowOrder((previous) => {
-      const previousSet = new Set(previous)
-      const existing = previous.filter((key) => nextKeys.includes(key))
-      const added = nextKeys.filter((key) => !previousSet.has(key))
-      return [...added, ...existing]
-    })
-  }, [dataRows, preserveOrder])
+    // A saved or previous sort key can disappear when the table's columns change
+    // (for example when switching between reports). Fall back to the date column
+    // instead of silently showing unsorted rows with no active indicator.
+    if (sort && sortableHeaders.some(({ key, sortable }) => sortable && key === sort.key)) return
+    const dateHeader = sortableHeaders.find(({ key, sortable }) => sortable && /date|issued|created/i.test(key))
+    setSort(dateHeader ? { key: dateHeader.key, direction: "asc" } : null)
+  }, [sortableHeaders, sort, sorting])
   const orderedRows = React.useMemo(() => {
-    if (preserveOrder) return dataRows
-    const byKey = new Map(dataRows.map((row) => [rowKey(row), row]))
-    const ordered = rowOrder.map((key) => byKey.get(key)).filter((row) => row !== undefined) as React.ReactNode[]
-    for (const row of dataRows) if (!ordered.includes(row)) ordered.push(row)
-    return ordered
-  }, [dataRows, rowOrder, preserveOrder])
-  const compareCell = (a: React.ReactNode, b: React.ReactNode, direction: "asc" | "desc") => {
-    const av = rowText(a).trim()
-    const bv = rowText(b).trim()
-    const numericValue = (value: string) => {
-      const cleaned = value.replace(/[,\s_%]/g, "").replace(/[^0-9.-]/g, "")
-      return cleaned && Number.isFinite(Number(cleaned)) ? Number(cleaned) : null
-    }
-    const an = numericValue(av)
-    const bn = numericValue(bv)
-    let result = 0
-    if (an !== null && bn !== null) result = an - bn
-    else {
-      const dateValue = (value: string) => {
-        const iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(value)
-        if (iso) return Date.UTC(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]))
-        const display = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(value)
-        if (display) return Date.UTC(Number(display[3]), Number(display[2]) - 1, Number(display[1]))
-        return Number.NaN
-      }
-      const ad = dateValue(av)
-      const bd = dateValue(bv)
-      result = Number.isFinite(ad) && Number.isFinite(bd)
-        ? ad - bd
-        : av.localeCompare(bv, undefined, { numeric: true, sensitivity: "base" })
-    }
-    return direction === "asc" ? result : -result
-  }
-  const initialSortApplied = React.useRef(false)
-  React.useEffect(() => {
-    if (initialSortApplied.current || !sort || !sortableHeaders.length) return
+    if (!sorting || preserveOrder || !sort) return dataRows
     const header = sortableHeaders.find((candidate) => candidate.key === sort.key && candidate.sortable)
-    if (!header) return
-    initialSortApplied.current = true
-    setRowOrder((previous) => sortKeys(previous, new Map(dataRows.map((row) => [rowKey(row), row])), header.index, sort.direction))
-  }, [sort, sortableHeaders])
+    if (!header) return dataRows
+    // Rows form a multi-row record only when they end with a summary marker.
+    // Without markers every row is its own record; treating them as one group
+    // would make sorting a no-op because there is only a single group to sort.
+    const groups: React.ReactNode[][] = []
+    if (dataRows.some(isSummaryGroupEnd)) {
+      let group: React.ReactNode[] = []
+      for (const row of dataRows) {
+        group.push(row)
+        if (isSummaryGroupEnd(row)) {
+          groups.push(group)
+          group = []
+        }
+      }
+      if (group.length) groups.push(group)
+    } else {
+      for (const row of dataRows) groups.push([row])
+    }
+    groups.sort((a, b) => {
+      const aRow = a.find((row) => !isSummaryGroupEnd(row)) ?? a[0]
+      const bRow = b.find((row) => !isSummaryGroupEnd(row)) ?? b[0]
+      if (!aRow || !bRow) return 0
+      return compareTableText(
+        rowText(cellsForRow(aRow)[header.index]),
+        rowText(cellsForRow(bRow)[header.index]),
+        sort.direction,
+      )
+    })
+    return groups.flat()
+  }, [dataRows, preserveOrder, sorting, sort, sortableHeaders])
   const onSort = (key: string) => {
     const header = sortableHeaders.find((candidate) => candidate.key === key)
     if (!header?.sortable) return
@@ -244,10 +205,10 @@ function Table({
       direction: sort?.key === key && sort.direction === "asc" ? "desc" : "asc",
     }
     setSort(next)
+    setPage(0)
     if (storageKey) {
       try { window.sessionStorage.setItem(storageKey, JSON.stringify(next)) } catch {}
     }
-    setRowOrder((previous) => sortKeys(previous, new Map(dataRows.map((row) => [rowKey(row), row])), header.index, next.direction))
   }
   const searchableRows = React.useMemo(() => orderedRows.map((row) => ({ row, text: rowText(row).toLowerCase() })), [orderedRows])
   const normalizedFilter = filter.trim().toLowerCase()
@@ -280,9 +241,10 @@ function Table({
   const transformed = (node: React.ReactNode): React.ReactNode => React.Children.map(node, (child) => {
     if (!React.isValidElement<{ children?: React.ReactNode }>(child)) return child
     if (child.type === TableBody) {
+      const fallbackRow = noMatchRow ?? emptyRow
       const resultRows = matching.length
         ? visibleRows
-        : [noMatchRow ?? emptyRow].filter((row): row is React.ReactNode => row !== null && row !== undefined)
+        : fallbackRow ? [fallbackRow] : []
       return React.cloneElement(child, {}, [...resultRows, ...pinnedSummaryRows])
     }
     if (child.type === TableHeader) {
@@ -292,7 +254,7 @@ function Table({
         const heads = React.Children.map(headerRow.props.children, (head) => {
           if (!React.isValidElement<Record<string, unknown>>(head) || head.type !== TableHead) return head
           const key = rowText(head.props.children as React.ReactNode).trim()
-          const sortable = sorting && head.props.sortable !== false && !/^actions?$|^controls?$|^movement$/i.test(key)
+          const sortable = sorting && Boolean(key) && head.props.sortable !== false && !/^actions?$|^controls?$|^movement$/i.test(key)
           const cloned = React.cloneElement(head, { _sortKey: key, _sortIndex: index, _sortable: sortable })
           index++
           return cloned
@@ -312,7 +274,7 @@ function Table({
     <TableSortContext.Provider value={{ sort, onSort }}>
     <div className="flex w-full flex-col gap-3">
       {managed && <div className="flex flex-wrap items-center justify-between gap-2">
-        {toolbarStart ?? (filterable ? <div className="relative min-w-48 flex-1 sm:max-w-sm"><Mdl2Icon name="search" className="absolute top-1/2 left-3 size-5 -translate-y-1/2 text-muted-foreground" /><Input data-operator-search title="Focus search (Ctrl+F)" aria-label="Filter table rows" className="h-10 pl-10" placeholder="Filter these records…" value={filter} onChange={(event) => { setFilter(event.target.value); setPage(0) }} /></div> : <span />)}
+        {toolbarStart ?? (filterable ? <div className="relative min-w-48 flex-1 sm:max-w-sm"><Mdl2Icon name="search" className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" /><Input data-operator-search title="Focus search (Ctrl+F)" aria-label="Filter table rows" className="h-10 min-w-0 pl-10 focus-visible:ring-0" placeholder="Filter these records…" value={filter} onChange={(event) => { setFilter(event.target.value); setPage(0) }} /></div> : <span />)}
         <div className="flex flex-wrap items-center justify-end gap-2 text-sm text-muted-foreground">
           <span>{from}–{to} of {matching.length}</span>
           <Button type="button" variant="outline" size="icon-sm" aria-label="Previous table page" disabled={currentPage === 0} onClick={() => setPage((value) => Math.max(0, value - 1))}><Mdl2Icon name="chevronLeft" /></Button><span className="tabular-nums">{currentPage + 1} / {pageCount}</span><Button type="button" variant="outline" size="icon-sm" aria-label="Next table page" disabled={currentPage + 1 >= pageCount} onClick={() => setPage((value) => Math.min(pageCount - 1, value + 1))}><Mdl2Icon name="chevronRight" /></Button>
@@ -371,6 +333,7 @@ function TableRow({ className, ...props }: React.ComponentProps<"tr">) {
 
 function TableHead({
   className,
+  onClick,
   sortable: sortableProp,
   _sortKey,
   _sortIndex,
@@ -393,7 +356,7 @@ function TableHead({
     <span className="inline-flex items-center gap-1">
       {props.children}
       {sortable && sortKey && (
-        <span className={cn("inline-flex transition-opacity", active ? "text-primary opacity-100" : "opacity-0 group-hover:opacity-70")} aria-hidden="true">
+        <span className={cn("inline-flex", active ? "text-primary" : "text-muted-foreground group-hover:text-foreground")} aria-hidden="true">
           {active
             ? sort?.direction === "asc" ? <Mdl2Icon name="chevronUp" /> : <Mdl2Icon name="chevronDown" />
             : <Mdl2Icon name="sort" />}
@@ -401,17 +364,26 @@ function TableHead({
       )}
     </span>
   )
+  const sortHint = sortable && sortKey
+    ? active
+      ? `Sorted ${sort?.direction === "asc" ? "ascending" : "descending"} — click to reverse`
+      : `Sort by ${sortKey}`
+    : undefined
   return (
     <th
       data-slot="table-head"
       aria-sort={sortKey ? ariaSort : undefined}
+      title={sortHint}
       className={cn(
         "group h-9 border-r border-[var(--table-border)] px-3 text-left align-middle font-semibold whitespace-nowrap last:border-r-0 [&:has([role=checkbox])]:pr-0",
         sortable && sortKey && "cursor-pointer select-none transition-colors hover:text-foreground",
         className
       )}
-      onClick={sortable && sortKey ? () => onSort(sortKey) : undefined}
       {...props}
+      onClick={sortable && sortKey ? (event) => {
+        onClick?.(event)
+        onSort(sortKey)
+      } : onClick}
     >
       {sortKey ? content : props.children}
     </th>

@@ -106,7 +106,7 @@ export function CommandBar({
                   onClick={action.onSelect}
                   className="gap-2.5 px-2.5 py-2"
                 >
-                  <Mdl2Icon name={action.icon} className="size-5 shrink-0" />
+                  <Mdl2Icon name={action.icon} className="shrink-0" />
                   <span className="flex-1 truncate">{action.label}</span>
                   {action.shortcut && (
                     <span className="ml-auto text-xs text-muted-foreground">

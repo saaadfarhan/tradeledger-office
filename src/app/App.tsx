@@ -1185,7 +1185,7 @@ export function App() {
       className="h-auto w-full justify-start rounded-none px-4 py-3 text-left hover:bg-muted/60"
       onClick={() => navigate(record.page)}
     >
-      <Mdl2Icon name="search" className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+      <Mdl2Icon name="search" className="size-4 shrink-0 text-muted-foreground" />
       <span className="min-w-0 flex-1">
         <span className="block truncate text-sm font-medium text-foreground">
           {record.title}
@@ -2161,8 +2161,6 @@ export function App() {
                   onAccentColorChange={setAccentColor}
                   textScale={textScale}
                   onTextScaleChange={setTextScale}
-                  direction={direction}
-                  onDirectionChange={setDirection}
                 />
               )}
               {page === "manual" && <ManualPage />}
@@ -2233,7 +2231,7 @@ export function App() {
                             }}
                           >
                             <Mdl2Icon name="history" />
-                            {name}
+                            {reportNavigationItems.find((report) => report.name === name)?.label ?? name}
                             <CommandShortcut>Report</CommandShortcut>
                           </CommandItem>
                         ))}

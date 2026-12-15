@@ -170,6 +170,7 @@ export function PrintPreviewDialog({
               year: "numeric",
               hour: "2-digit",
               minute: "2-digit",
+              hour12: true,
             }).format(new Date())}
           </p>
           {onExportPdf && (
@@ -244,6 +245,9 @@ function PrintSheet({
     day: "2-digit",
     month: "2-digit",
     year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true,
   }).format(new Date());
 
   return (
@@ -285,6 +289,7 @@ function PrintSheet({
                 year: "numeric",
                 hour: "2-digit",
                 minute: "2-digit",
+                hour12: true,
               }).format(new Date())}{" "}
               PKT
             </p>
@@ -298,7 +303,7 @@ function PrintSheet({
             {!["Stock Ledger", "Stock Ledger Item Wise", "Aging Report", "Party Ledger", "PAYMENT", "RECEIPT", "VOUCHER", "JOURNAL VOUCHER", "Purchase Challan", "Sale Challan"].includes(
               title,
             ) && <h3>Filters</h3>}
-            <dl className="print-report-filters">
+            <dl className={`print-report-filters ${title === "Stock Ledger" ? "stock-ledger-report-filters" : ""}`}>
               {reportFilters.map((filter) => {
                 const separator = filter.indexOf(":");
                 const label =
@@ -391,7 +396,6 @@ function PrintSheet({
           className="print-report-summary"
           aria-label={title === "Stock Ledger Item Wise" ? "Item-wise stock summary" : "Final report figures"}
         >
-          {title !== "Stock Ledger Item Wise" && <h3>Final report figures</h3>}
           <dl>
             {summaryFigures.map((figure) => (
               <div key={figure.label}>

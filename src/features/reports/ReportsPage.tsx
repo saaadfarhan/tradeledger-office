@@ -405,8 +405,9 @@ export function ReportsPage({
   const isAsOfReport = AS_OF_REPORTS.includes(reportName);
   const isStockLedgerReport =
     reportName === "Stock Ledger" || reportName === "Stock Ledger Item Wise";
+  const showStockLedgerPartyRate = reportName === "Stock Ledger";
   const usesLedgerSummaryStyle = isStockLedgerReport || reportName === "Party Ledger";
-  const compactStockTable = Boolean(appliedCriteria && !appliedCriteria.brand && !appliedCriteria.category);
+  const compactStockTable = Boolean(appliedCriteria && reportName === "Stock Ledger");
   const fromDate = appliedCriteria?.from ?? "";
   const toDate = isAsOfReport
     ? appliedCriteria?.to || karachiToday()
@@ -451,6 +452,9 @@ export function ReportsPage({
         return [...seen];
       })()
     : (REPORT_COLUMNS[reportName] ?? ["Result"])).filter((column) =>
+      !(reportName === "Stock Ledger" && column === "Item" && rows.length > 0 &&
+        rows.every((row) => row.Item === rows[0].Item)) &&
+      !(reportName === "Stock Ledger" && appliedCriteria?.location && column === "Location") &&
       !(reportName === "Stock Ledger Item Wise" && column === "Item Code") &&
       !(reportName === "Stock Ledger Item Wise" && appliedCriteria?.item && column === "Description"),
     );
@@ -462,11 +466,15 @@ export function ReportsPage({
     if (showStockCategoryColumn && !columns.includes("Category")) columns.push("Category");
     if (reportName === "Stock Ledger Item Wise" && !columns.includes("Location")) columns.push("Location");
     if (reportName === "Stock Ledger") {
-      if (!columns.includes("Item")) columns.push("Item");
-      if (!columns.includes("Location")) columns.push("Location");
+      if (!showStockLedgerPartyRate && !columns.includes("Item")) columns.push("Item");
+      if (!appliedCriteria?.location && !columns.includes("Location")) columns.push("Location");
+      if (showStockLedgerPartyRate) {
+        if (!columns.includes("Party")) columns.push("Party");
+        if (!columns.includes("Rate")) columns.push("Rate");
+      }
     }
     const order = reportName === "Stock Ledger"
-      ? ["Brand", "Category", "Item", "Date", "Document No.", "Location"]
+      ? ["Brand", "Category", "Item", "Date", "Document No.", "Party", "Rate", "Location"]
       : ["Brand", "Category", "Item Code", "Description", "Type", "PC No.", "Location"];
     columns.sort((a, b) => {
       const ai = order.indexOf(a), bi = order.indexOf(b);
@@ -496,7 +504,13 @@ export function ReportsPage({
       return `${money(Math.abs(value))} ${value < 0 ? "Cr." : "Dr."}`;
     }
     if (/quantity|\bqty\b|\blines\b|days outstanding/i.test(column) || stockBalance) {
-      if (/quantity|\bqty\b|balance/i.test(column)) return formatQuantity(value);
+      if (/quantity|\bqty\b|balance/i.test(column)) {
+        // Accounting convention: a negative stock balance reads as (12), not -12.
+        if (column === "Final Quantity" && value < -1e-8) {
+          return `(${formatQuantity(Math.abs(value))})`;
+        }
+        return formatQuantity(value);
+      }
       return new Intl.NumberFormat(undefined, {
         maximumFractionDigits: 0,
       }).format(value);
@@ -652,8 +666,8 @@ export function ReportsPage({
   const appliedFilters = [
     isAsOfReport
       ? appliedCriteria?.to ? `As of ${toDate}` : ""
-      : appliedCriteria?.from ? `Date from: ${appliedCriteria.from}` : "",
-    !isAsOfReport && appliedCriteria?.to ? `Date to: ${appliedCriteria.to}` : "",
+      : appliedCriteria?.from ? `Date from: ${formatDate(appliedCriteria.from)}` : "",
+    !isAsOfReport && appliedCriteria?.to ? `Date to: ${formatDate(appliedCriteria.to)}` : "",
     appliedCriteria?.party
       ? `Party: ${selectedParty?.description ?? appliedCriteria?.party}`
       : "",
@@ -683,9 +697,9 @@ export function ReportsPage({
     ? stockLedgerPrintFilters
     : [
         isAsOfReport
-          ? appliedCriteria?.to ? `As of date: ${toDate}` : ""
-          : appliedCriteria?.from ? `Date from: ${appliedCriteria.from}` : "",
-        !isAsOfReport && appliedCriteria?.to ? `Date to: ${appliedCriteria.to}` : "",
+          ? appliedCriteria?.to ? `As of date: ${formatDate(toDate)}` : ""
+          : appliedCriteria?.from ? `Date from: ${formatDate(appliedCriteria.from)}` : "",
+        !isAsOfReport && appliedCriteria?.to ? `Date to: ${formatDate(appliedCriteria.to)}` : "",
         appliedCriteria?.party ? `Party: ${selectedParty?.description ?? appliedCriteria.party}` : "",
         appliedCriteria?.brand ? `Brand: ${appliedCriteria.brand}` : "",
         appliedCriteria?.category ? `Category: ${appliedCriteria.category}` : "",
@@ -1965,6 +1979,16 @@ function buildReport(
           [["Stock Ledger", "Item Ledger"].includes(name)
             ? "Final Quantity"
             : "Balance"]: current,
+          ...(name === "Stock Ledger"
+            ? {
+                Party: sourceChallan ? accountDescription(sourceChallan.party) : "",
+                Rate: sourceLine
+                  ? sourceChallan?.type === "SALE"
+                    ? sourceLine.saleRate
+                    : sourceLine.purchaseRate || sourceLine.rate
+                  : "",
+              }
+            : {}),
         });
       return rows;
     }, []);

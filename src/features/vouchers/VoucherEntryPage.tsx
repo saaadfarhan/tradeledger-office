@@ -889,7 +889,7 @@ export function VoucherEntryPage({
               className={`grid min-w-0 gap-2 ${cheques.length > 0 ? "sm:grid-cols-[minmax(14rem,1fr)_10rem] lg:w-[32rem]" : "sm:grid-cols-[minmax(14rem,24rem)] lg:w-full lg:max-w-sm"} lg:shrink-0`}
             >
               <div className="relative min-w-0">
-                <Mdl2Icon name="search" className="absolute top-1/2 left-3 size-5 -translate-y-1/2 text-muted-foreground" />
+                <Mdl2Icon name="search" className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
                 <Input
                   data-operator-search
                   title="Focus search (Ctrl+F)"

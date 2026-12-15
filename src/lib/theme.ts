@@ -20,8 +20,28 @@ export const ACCENT_PRESETS = [
   { id: "purple", label: "Purple", value: "#b4009e" },
 ] as const;
 
-export const TEXT_SCALE_OPTIONS = [100, 106, 118] as const;
-export type TextScale = (typeof TEXT_SCALE_OPTIONS)[number];
+/**
+ * Interface scale as a percentage of the browser base size. Everything on
+ * screen — type, icons, row heights, padding — is derived from the root font
+ * size, so one number moves them all together.
+ *
+ * The default 106% is the 17px Windows body size. The range stops at 125% so
+ * dense report tables stay usable; 100% is the browser's own base size.
+ */
+export const TEXT_SCALE_MIN = 100;
+export const TEXT_SCALE_MAX = 125;
+export const TEXT_SCALE_DEFAULT = 106;
+export type TextScale = number;
+
+export function clampTextScale(value: number): TextScale {
+  if (!Number.isFinite(value)) return TEXT_SCALE_DEFAULT;
+  return Math.min(TEXT_SCALE_MAX, Math.max(TEXT_SCALE_MIN, Math.round(value)));
+}
+
+/** Approximate body-text size in px, for the Settings label only. */
+export function textScalePixels(scale: TextScale) {
+  return Math.round((16 * scale) / 100);
+}
 
 function readStorage(key: string) {
   try {
@@ -77,10 +97,11 @@ export function readAccentColor(): string {
 }
 
 export function readTextScale(): TextScale {
-  const saved = Number(readStorage(TEXT_SCALE_KEY));
-  return (TEXT_SCALE_OPTIONS as readonly number[]).includes(saved)
-    ? (saved as TextScale)
-    : 106;
+  const saved = readStorage(TEXT_SCALE_KEY);
+  const scale = Number(saved);
+  return saved !== null && Number.isFinite(scale)
+    ? clampTextScale(scale)
+    : TEXT_SCALE_DEFAULT;
 }
 
 export function readDirection(): Direction {
@@ -243,7 +264,10 @@ export function applyTheme(
   root.dataset.contrastMode = contrast;
   root.dataset.direction = direction;
   root.dir = direction;
-  root.style.fontSize = `${textScale}%`;
+  // One root percentage drives every rem/em size in the app. Setting font-size
+  // inline (as this used to) fought the stylesheet's 106.25% base and made the
+  // stored preference and the rendered size disagree.
+  root.style.setProperty("--ui-text-scale", String(textScale / 100));
 
   applyAccentColor(root, accent, theme, resolvedContrast);
 }
