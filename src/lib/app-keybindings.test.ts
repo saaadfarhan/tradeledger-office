@@ -65,3 +65,9 @@ test("navigation, command, and editing shortcuts resolve to actions", () => {
   assert.equal(key("z", { ctrlKey: true }), "undo");
   assert.equal(key("a", { ctrlKey: true }), "selectAll");
 });
+
+test("challan final cost utility shortcut uses Ctrl+Shift+L", () => {
+  assert.equal(key("l", { ctrlKey: true, shiftKey: true }), "finalCostUtility");
+  assert.equal(key("l", { ctrlKey: true }), null);
+  assert.ok(APP_KEYBINDINGS.some((binding) => binding.action === "finalCostUtility"));
+});

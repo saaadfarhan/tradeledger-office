@@ -11,7 +11,7 @@ export function parseTableDate(value: string): number {
       Number(iso[6] ?? 0),
     )
   }
-  const display = /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:[,\s]+(\d{1,2}):(\d{2}))?$/.exec(trimmed)
+  const display = /^(\d{1,2})[-/](\d{1,2})[-/](\d{4})(?:[,\s]+(\d{1,2}):(\d{2}))?$/.exec(trimmed)
   if (display) {
     return Date.UTC(
       Number(display[3]),

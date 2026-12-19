@@ -278,7 +278,7 @@ export function SignInPage({
   );
 
   return (
-    <main className="grid min-h-svh w-full place-items-center overflow-y-auto bg-muted/30 px-3 py-4 sm:px-6 sm:py-8">
+    <main className="win10-page grid min-h-svh w-full place-items-center overflow-y-auto bg-muted/30 px-3 py-4 sm:px-6 sm:py-8">
       <div className="grid w-full max-w-5xl min-w-0 gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(20rem,0.9fr)]">
         <Card className="order-1 min-w-0 lg:col-start-2 lg:row-start-1">
           <CardHeader className="p-4 sm:p-6">

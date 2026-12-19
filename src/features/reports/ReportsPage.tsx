@@ -36,10 +36,13 @@ import {
   PrintPreviewDialog,
 } from "@/features/printing/PrintDocument";
 import { requestPrint } from "@/features/printing/request-print";
+import { resolveSalePurchaseRate } from "@/lib/sale-purchase-rate.ts";
+import { buildSalesProfitabilityRows } from "@/lib/sales-profitability.ts";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Field, FormSelect } from "@/components/forms/Fields";
 import { formatDate, formatMoney as money, formatQuantity } from "@/lib/formatters";
 import { createXlsx } from "@/lib/xlsx";
+import { REPORT_NAMES } from "@/lib/report-names";
 import {
   Dialog,
   DialogContent,
@@ -85,10 +88,12 @@ type ReportDestination = "items" | "accounts";
 const AS_OF_REPORTS = [
   "Aging Report",
   "Stock Ledger Item Wise",
+  "Stock Valuation Summary",
 ];
 const REPORT_DISPLAY_NAMES: Record<string, string> = {
   "Stock Ledger": "Stock Movement Ledger",
   "Stock Ledger Item Wise": "Item-wise Stock Balance",
+  "Stock Valuation Summary": "Stock Valuation Summary",
 };
 function displayReportName(name: string) {
   return REPORT_DISPLAY_NAMES[name] ?? name;
@@ -241,8 +246,13 @@ const REPORT_COLUMNS: Record<string, string[]> = {
     "PC No.",
     "Balance Qty",
     "Cost Price",
+    "Rate List",
+    "Discount %",
     "Amount",
   ],
+  "Party Wise Item Detail": ["Type", "Ref #", "Date", "Sales Quantity", "Sales Rate List", "Sales Discount %", "Sales Amount"],
+  "Sales Profitability Report": ["Date", "Ref #", "Item", "Quantity", "Purchase rate", "Sale rate", "Purchase amount", "Profit", "Profit %"],
+  "Stock Valuation Summary": ["Brand", "Category", "Item", "Rate list", "Location", "Quantity", "Cost", "Amount", "Discount %"],
   "Post Dated Cheques": ["Number", "Date", "Party", "Bank", "Amount", "Status"],
   "Returned Cheques": ["Number", "Date", "Party", "Bank", "Amount", "Status"],
   "Item Ledger": [
@@ -403,11 +413,14 @@ export function ReportsPage({
   const [printPreviewOpen, setPrintPreviewOpen] = useState(false);
   const [pdfExporting, setPdfExporting] = useState(false);
   const isAsOfReport = AS_OF_REPORTS.includes(reportName);
+  const isChallanRegister = reportName === "Party Wise Item Detail";
+  const isSalesProfitReport = reportName === "Sales Profitability Report";
   const isStockLedgerReport =
-    reportName === "Stock Ledger" || reportName === "Stock Ledger Item Wise";
+    reportName === "Stock Ledger" || reportName === "Stock Ledger Item Wise" || reportName === "Stock Valuation Summary";
   const showStockLedgerPartyRate = reportName === "Stock Ledger";
-  const usesLedgerSummaryStyle = isStockLedgerReport || reportName === "Party Ledger";
-  const compactStockTable = Boolean(appliedCriteria && reportName === "Stock Ledger");
+  const usesLedgerSummaryStyle = isStockLedgerReport || reportName === "Party Ledger" || isChallanRegister || isSalesProfitReport;
+  // Every report preview uses the compact table style so wide ledgers stay readable.
+  const compactReportTable = Boolean(appliedCriteria);
   const fromDate = appliedCriteria?.from ?? "";
   const toDate = isAsOfReport
     ? appliedCriteria?.to || karachiToday()
@@ -456,15 +469,19 @@ export function ReportsPage({
         rows.every((row) => row.Item === rows[0].Item)) &&
       !(reportName === "Stock Ledger" && appliedCriteria?.location && column === "Location") &&
       !(reportName === "Stock Ledger Item Wise" && column === "Item Code") &&
+      !(reportName === "Stock Ledger Item Wise" && column === "Rate List" && appliedCriteria?.item) &&
       !(reportName === "Stock Ledger Item Wise" && appliedCriteria?.item && column === "Description"),
     );
-  const hasStockAttributeColumns = ["Stock Ledger", "Stock Ledger Item Wise"].includes(reportName);
+  const hasStockAttributeColumns = ["Stock Ledger", "Stock Ledger Item Wise", "Stock Valuation Summary"].includes(reportName);
   const showStockBrandColumn = hasStockAttributeColumns && !appliedCriteria?.brand;
   const showStockCategoryColumn = hasStockAttributeColumns && !appliedCriteria?.category;
   if (hasStockAttributeColumns) {
     if (showStockBrandColumn && !columns.includes("Brand")) columns.push("Brand");
     if (showStockCategoryColumn && !columns.includes("Category")) columns.push("Category");
     if (reportName === "Stock Ledger Item Wise" && !columns.includes("Location")) columns.push("Location");
+    if (reportName === "Stock Valuation Summary") {
+      columns.splice(0, columns.length, ...REPORT_COLUMNS[reportName]);
+    }
     if (reportName === "Stock Ledger") {
       if (!showStockLedgerPartyRate && !columns.includes("Item")) columns.push("Item");
       if (!appliedCriteria?.location && !columns.includes("Location")) columns.push("Location");
@@ -473,7 +490,9 @@ export function ReportsPage({
         if (!columns.includes("Rate")) columns.push("Rate");
       }
     }
-    const order = reportName === "Stock Ledger"
+    const order = reportName === "Stock Valuation Summary"
+      ? [...REPORT_COLUMNS[reportName]]
+      : reportName === "Stock Ledger"
       ? ["Brand", "Category", "Item", "Date", "Document No.", "Party", "Rate", "Location"]
       : ["Brand", "Category", "Item Code", "Description", "Type", "PC No.", "Location"];
     columns.sort((a, b) => {
@@ -483,7 +502,7 @@ export function ReportsPage({
   }
   const isNumericColumn = (column: string) =>
     rows.some((row) => typeof row[column] === "number") ||
-    /amount|balance|debit|credit|quantity|\bqty\b|cost price|rate|purchase|sale|total|receipt|payment|days outstanding|current|days|^lines$/i.test(column);
+    /amount|balance|debit|credit|quantity|\bqty\b|cost price|rate|purchase|sale|total|receipt|payment|days outstanding|current|days|^lines$|^cost$/i.test(column);
   const formatValue = (column: string, value: number) => {
     const stockBalance =
       [
@@ -498,6 +517,7 @@ export function ReportsPage({
       "Item Ledger",
       "Stock Ledger Date Wise",
       "Stock Ledger Item Wise",
+      "Stock Valuation Summary",
     ].includes(reportName);
     if (column === "Balance" && !isStockQuantityReport) {
       if (Math.abs(value) < 1e-8) return "—";
@@ -515,14 +535,26 @@ export function ReportsPage({
         maximumFractionDigits: 0,
       }).format(value);
     }
+    if (column === "Discount %") return new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(value);
     return money(value);
   };
+  const formatPercent = (value: number) =>
+    value < 0 ? `(${Math.abs(value).toFixed(2)}%)` : `${value.toFixed(2)}%`;
   const selectedParty = accounts.find(
     (account) => account.code === appliedCriteria?.party,
   );
   const selectedItem = items.find(
     (item) => item.code === appliedCriteria?.item,
   );
+  const repeatedRateList = (() => {
+    if (reportName !== "Stock Ledger Item Wise" || appliedCriteria?.item) return null;
+    const rates = [...new Set(
+      rows
+        .filter((row) => !row.__isTotalRow && typeof row["Rate List"] === "number")
+        .map((row) => row["Rate List"] as number),
+    )];
+    return rates.length === 1 ? rates[0] : null;
+  })();
   const exactFilterValues = [
     appliedCriteria?.party,
     appliedCriteria?.party ? selectedParty?.description : "",
@@ -571,7 +603,7 @@ export function ReportsPage({
       })
     : [];
   const printColumns =
-    reportName === "Stock Ledger Item Wise"
+    ["Stock Ledger Item Wise", "Stock Valuation Summary"].includes(reportName)
       ? columns
       : rows.length
         ? columns.filter((column) => {
@@ -593,7 +625,7 @@ export function ReportsPage({
         : columns;
   const printableColumns = printColumns.length ? printColumns : columns;
   const reportFigures = (() => {
-    if (!["Stock Ledger", "Stock Ledger Item Wise", "Aging Report", "Party Ledger"].includes(reportName)) return null;
+    if (!["Stock Ledger", "Stock Ledger Item Wise", "Stock Valuation Summary", "Aging Report", "Party Ledger"].includes(reportName)) return null;
     const sum = (key: string, sourceRows = rows) =>
       sourceRows.reduce((total, row) => total + (typeof row[key] === "number" ? row[key] as number : 0), 0);
     const endingBalances = new Map<string, number>();
@@ -601,19 +633,47 @@ export function ReportsPage({
       const group = String(row.__partyCode ?? row.Party ?? "");
       if (group && typeof row.Balance === "number") endingBalances.set(group, row.Balance);
     }
+    if (reportName === "Stock Valuation Summary") {
+      const quantity = sum("Quantity");
+      const amount = sum("Amount");
+      const discountedRows = rows.filter((row) => Number(row["Discount %"] ?? 0) !== 0);
+      const listValue = discountedRows.reduce((total, row) => total + Number(row.Quantity ?? 0) * Number(row["Rate list"] ?? 0), 0);
+      const discountedAmount = discountedRows.reduce((total, row) => total + Number(row.Amount ?? 0), 0);
+      return [
+        { label: "Quantity", value: quantity },
+        { label: "Cost", value: quantity ? amount / quantity : 0 },
+        { label: "Amount", value: amount },
+        { label: "Discount %", value: listValue ? ((listValue - discountedAmount) * 100) / listValue : 0 },
+      ];
+    }
     if (reportName === "Stock Ledger Item Wise") {
       const lotRows = rows.filter((row) => !row.__isTotalRow);
+      const totalListValue = lotRows.reduce((total, row) => {
+        const quantity = typeof row["Balance Qty"] === "number" ? row["Balance Qty"] : 0;
+        const rateList = typeof row["Rate List"] === "number" ? row["Rate List"] : 0;
+        return total + quantity * rateList;
+      }, 0);
+      const totalStockCost = sum("Amount", lotRows);
       return [
         { label: "Balance Qty", value: sum("Balance Qty", lotRows) },
-        { label: "Amount", value: sum("Amount", lotRows) },
-        { label: "Average Cost Price", value: sum("Amount", lotRows) / (sum("Balance Qty", lotRows) || 1) },
+        { label: "Average Cost Price", value: totalStockCost / (sum("Balance Qty", lotRows) || 1) },
+        { label: "Discount %", value: totalListValue === 0 ? 0 : ((totalListValue - totalStockCost) * 100) / totalListValue },
+        { label: "Amount", value: totalStockCost },
       ];
     }
     if (isStockLedgerReport) {
       const endingQuantities = new Map<string, number>();
+      const latestMovementOrder = new Map<string, number>();
       for (const row of rows) {
-        const group = `${row.Item ?? ""}\u0000${row.Location ?? ""}`;
-        if (typeof row["Final Quantity"] === "number") endingQuantities.set(group, row["Final Quantity"]);
+        const group = String(row.Item ?? "");
+        const movementOrder = typeof row.__stockMovementOrder === "number" ? row.__stockMovementOrder : -1;
+        if (
+          typeof row["Final Quantity"] === "number" &&
+          movementOrder >= (latestMovementOrder.get(group) ?? -1)
+        ) {
+          endingQuantities.set(group, row["Final Quantity"]);
+          latestMovementOrder.set(group, movementOrder);
+        }
       }
       return [
         { label: "Quantity In", value: sum("Quantity In") },
@@ -633,11 +693,72 @@ export function ReportsPage({
       .map((row) => String(row["Item Code"] ?? ""))
       .filter(Boolean),
     ).size > 1;
-  const basePrintRows = rows.length
+  const screenRows = reportName === "Stock Valuation Summary"
+    ? (() => {
+        const grouped = new Map<string, ReportRow[]>();
+        for (const row of rows) {
+          const key = `${row.Brand ?? ""}\u0000${row.Category ?? ""}\u0000${row.Item ?? ""}`;
+          grouped.set(key, [...(grouped.get(key) ?? []), row]);
+        }
+        return [...grouped.values()].flatMap((group) => {
+          const visibleRows = group.map((row, index) => index === 0 ? row : {
+            ...row, Brand: "", Category: "", Item: "",
+          });
+          const quantity = group.reduce((sum, row) => sum + Number(row.Quantity ?? 0), 0);
+          const amount = group.reduce((sum, row) => sum + Number(row.Amount ?? 0), 0);
+          const listValue = group.reduce((sum, row) => sum + Number(row.Quantity ?? 0) * Number(row["Rate list"] ?? 0), 0);
+          return [...visibleRows, {
+            Brand: "", Category: "", Item: "", Location: "Item Total:",
+            Quantity: quantity, Cost: quantity ? amount / quantity : 0, Amount: amount,
+            "Discount %": listValue ? ((listValue - amount) * 100) / listValue : 0,
+            __isTotalRow: 1,
+          }];
+        });
+      })()
+    : rows;
+  const basePrintRows = reportName === "Stock Valuation Summary" && rows.length
+    ? (() => {
+        const printRows: string[][] = [];
+        const itemGroups = new Map<string, ReportRow[]>();
+        for (const row of rows) {
+          const key = `${row.Brand ?? ""}\u0000${row.Category ?? ""}\u0000${row.Item ?? ""}`;
+          itemGroups.set(key, [...(itemGroups.get(key) ?? []), row]);
+        }
+        for (const group of itemGroups.values()) {
+          group.forEach((row, index) => {
+            printRows.push(printableColumns.map((column) => {
+              if (index > 0 && ["Brand", "Category", "Item"].includes(column)) return "";
+              const value = row[column];
+              if (column === "Discount %" && typeof value === "number") return `${formatValue(column, value)}%`;
+              return typeof value === "number" ? formatValue(column, value) : String(value ?? "");
+            }));
+          });
+          const quantity = group.reduce((sum, row) => sum + Number(row.Quantity ?? 0), 0);
+          const amount = group.reduce((sum, row) => sum + Number(row.Amount ?? 0), 0);
+          const listValue = group.reduce((sum, row) => sum + Number(row.Quantity ?? 0) * Number(row["Rate list"] ?? 0), 0);
+          const subtotal = printableColumns.map((column, index) => {
+            if (index === 0) return "Item Total:";
+            if (column === "Quantity") return formatValue(column, quantity);
+            if (column === "Cost") return formatValue(column, quantity ? amount / quantity : 0);
+            if (column === "Amount") return formatValue(column, amount);
+            if (column === "Discount %") return `${formatValue(column, listValue ? ((listValue - amount) * 100) / listValue : 0)}%`;
+            return "";
+          });
+          printRows.push(subtotal);
+        }
+        return printRows;
+      })()
+    : rows.length
     ? rows.map((row) =>
         printableColumns.map((column) => {
           if (row.__isTotalRow && printableColumns[0] === column) return "Item Total:";
           const value = row[column];
+          if (
+            (["Stock Ledger Item Wise", "Stock Valuation Summary"].includes(reportName) && column === "Discount %" || ["Party Wise Item Detail", "Sales Profitability Report"].includes(reportName) && column.endsWith("%")) &&
+            typeof value === "number"
+          ) {
+            return formatPercent(value);
+          }
           return typeof value === "number"
             ? formatValue(column, value)
             : String(value ?? "");
@@ -656,16 +777,102 @@ export function ReportsPage({
       }, {})
     : null;
   const printRows = basePrintRows;
-  const printSummaryFigures = reportFigures?.map((figure) => ({
+  const partyItemDetailTotals = reportName === "Party Wise Item Detail" ? (() => {
+    const salesAmount = rows.reduce((sum, row) => sum + Number(row["Sales Amount"] ?? 0), 0);
+    const purchaseAmount = rows.reduce((sum, row) => {
+      const challan = challans.find((entry) => entry.number === String(row["Ref #"] ?? ""));
+      const itemCode = String(row.__itemCode ?? "");
+      const line = challan?.lines.find((entry) => entry.itemCode === itemCode);
+      if (!line) return sum;
+      const item = items.find((entry) => entry.code === itemCode);
+      return sum + resolveSalePurchaseRate({
+        line,
+        item,
+        purchaseChallans: challans,
+        saleDate: challan?.date,
+      }) * Number(row["Sales Quantity"] ?? 0);
+    }, 0);
+    const profit = purchaseAmount - salesAmount;
+    return [
+      { label: "Total purchase amount", value: purchaseAmount },
+      { label: "Total sales amount", value: salesAmount },
+      { label: "Total profit", value: profit },
+      { label: "Avg profit %", value: purchaseAmount ? profit * 100 / purchaseAmount : 0 },
+      { label: "Total sales quantity", value: rows.reduce((sum, row) => sum + Number(row["Sales Quantity"] ?? 0), 0) },
+    ];
+  })() : [];
+  const salesProfitTotals = isSalesProfitReport ? rows.reduce<{
+    quantity: number;
+    purchaseAmount: number;
+    profit: number;
+  }>(
+    (totals, row) => ({
+      quantity: totals.quantity + Number(row.Quantity ?? 0),
+      purchaseAmount: totals.purchaseAmount + Number(row["Purchase amount"] ?? 0),
+      profit: totals.profit + Number(row.Profit ?? 0),
+    }),
+    { quantity: 0, purchaseAmount: 0, profit: 0 },
+  ) : { quantity: 0, purchaseAmount: 0, profit: 0 };
+  const salesProfitPercent = salesProfitTotals.purchaseAmount
+    ? salesProfitTotals.profit * 100 / salesProfitTotals.purchaseAmount
+    : 0;
+  const printSummaryFigures = isSalesProfitReport
+    ? [
+        { label: "Total quantity", value: formatValue("Quantity", salesProfitTotals.quantity) },
+        { label: "Total purchase amount", value: formatValue("Amount", salesProfitTotals.purchaseAmount) },
+        { label: "Total profit", value: formatValue("Amount", salesProfitTotals.profit) },
+        { label: "Profit %", value: formatPercent(salesProfitPercent) },
+      ]
+    : reportName === "Party Wise Item Detail"
+    ? partyItemDetailTotals.map((figure) => ({ label: figure.label, value: `${formatValue(figure.label.endsWith("quantity") ? "Quantity" : "Amount", figure.value)}${figure.label.endsWith("%") ? "%" : ""}` }))
+    : reportFigures?.map((figure) => ({
     label: figure.label,
-    value: formatValue(figure.label === "Final Balance" ? "Balance" : figure.label, figure.value),
+    value: `${formatValue(figure.label === "Final Balance" ? "Balance" : figure.label, figure.value)}${figure.label === "Discount %" ? "%" : ""}`,
   })) ?? [];
-  const exportRows = reportFiguresRow ? [...rows, reportFiguresRow] : rows;
+  if (reportName === "Stock Valuation Summary") printSummaryFigures.length = 0;
+  if (reportName === "Stock Valuation Summary") {
+    const discountFigure = printSummaryFigures.find((figure) => figure.label === "Discount %");
+    if (discountFigure) {
+      const amountFigureIndex = printSummaryFigures.findIndex((figure) => figure.label === "Amount");
+      printSummaryFigures.splice(amountFigureIndex + 1, 0, discountFigure);
+      printSummaryFigures.splice(printSummaryFigures.findIndex((figure, index) => figure.label === "Discount %" && index !== amountFigureIndex + 1), 1);
+    }
+  }
+  const salesProfitTotalRow: ReportRow | null = isSalesProfitReport ? {
+    Date: "Final totals",
+    Quantity: salesProfitTotals.quantity,
+    "Purchase amount": salesProfitTotals.purchaseAmount,
+    Profit: salesProfitTotals.profit,
+    "Profit %": salesProfitPercent,
+  } : null;
+  const exportRows = salesProfitTotalRow
+    ? [...rows, salesProfitTotalRow]
+    : reportFiguresRow ? [...rows, reportFiguresRow] : rows;
   const selectedBrand = appliedCriteria?.brand ?? "";
   const selectedCategory = appliedCriteria?.category ?? "";
+  const partyWiseItemDetailFilters = [
+    appliedCriteria?.party
+      ? `Party: ${selectedParty?.description ?? appliedCriteria.party}`
+      : "",
+    appliedCriteria?.from && appliedCriteria?.to
+      ? `Date: ${formatDate(appliedCriteria.from)} - ${formatDate(appliedCriteria.to)}`
+      : appliedCriteria?.from
+        ? `Date from: ${formatDate(appliedCriteria.from)}`
+        : appliedCriteria?.to
+          ? `Date to: ${formatDate(appliedCriteria.to)}`
+          : "",
+    selectedBrand ? `Brand: ${selectedBrand}` : "",
+    selectedCategory ? `Category: ${selectedCategory}` : "",
+    appliedCriteria?.item
+      ? `Item: ${selectedItem ? `${selectedItem.description} (${selectedItem.code})` : appliedCriteria.item}`
+      : "",
+    appliedCriteria?.item && selectedItem
+      ? `Rate list: ${money(selectedItem.purchaseRate)}`
+      : "",
+  ].filter(Boolean);
   const appliedFilters = [
     isAsOfReport
-      ? appliedCriteria?.to ? `As of ${toDate}` : ""
+      ? appliedCriteria?.to ? `As of ${formatDate(toDate)}` : ""
       : appliedCriteria?.from ? `Date from: ${formatDate(appliedCriteria.from)}` : "",
     !isAsOfReport && appliedCriteria?.to ? `Date to: ${formatDate(appliedCriteria.to)}` : "",
     appliedCriteria?.party
@@ -676,24 +883,32 @@ export function ReportsPage({
     appliedCriteria?.item
       ? `Item: ${selectedItem ? `${selectedItem.description} (${selectedItem.code})` : appliedCriteria.item}`
       : "",
+    reportName === "Stock Ledger Item Wise" && (appliedCriteria?.item && selectedItem || repeatedRateList !== null)
+      ? `Rate List: ${money(selectedItem?.purchaseRate ?? repeatedRateList ?? 0)}`
+      : "",
     appliedCriteria?.location ? `Location: ${appliedCriteria.location}` : "",
     appliedCriteria?.filter.trim()
       ? `Text contains “${appliedCriteria.filter.trim()}”`
       : "",
     ...repeatedColumnFilters,
   ].filter(Boolean);
-  const visibleFilters = appliedFilters;
+  const visibleFilters = isChallanRegister ? partyWiseItemDetailFilters : appliedFilters;
   const stockLedgerPrintFilters = [
     appliedCriteria?.brand ? `Brand: ${appliedCriteria.brand}` : "",
     appliedCriteria?.category ? `Category: ${appliedCriteria.category}` : "",
     appliedCriteria?.item
       ? `Item: ${selectedItem ? `${selectedItem.description} (${selectedItem.code})` : appliedCriteria.item}`
       : "",
+    reportName === "Stock Ledger Item Wise" && (appliedCriteria?.item && selectedItem || repeatedRateList !== null)
+      ? `Rate List: ${money(selectedItem?.purchaseRate ?? repeatedRateList ?? 0)}`
+      : "",
     appliedCriteria?.location ? `Location: ${appliedCriteria.location}` : "",
     appliedCriteria?.from ? `Date from: ${formatDate(appliedCriteria.from)}` : "",
     appliedCriteria?.to ? `Date to: ${formatDate(appliedCriteria.to)}` : "",
   ].filter(Boolean);
-  const reportPrintFilters = isStockLedgerReport
+  const reportPrintFilters = isChallanRegister
+    ? partyWiseItemDetailFilters
+    : isStockLedgerReport
     ? stockLedgerPrintFilters
     : [
         isAsOfReport
@@ -704,21 +919,28 @@ export function ReportsPage({
         appliedCriteria?.brand ? `Brand: ${appliedCriteria.brand}` : "",
         appliedCriteria?.category ? `Category: ${appliedCriteria.category}` : "",
         appliedCriteria?.item ? `Item: ${selectedItem ? `${selectedItem.description} (${selectedItem.code})` : appliedCriteria.item}` : "",
+        reportName === "Stock Ledger Item Wise" && (appliedCriteria?.item && selectedItem || repeatedRateList !== null)
+          ? `Rate List: ${money(selectedItem?.purchaseRate ?? repeatedRateList ?? 0)}`
+          : "",
         appliedCriteria?.location ? `Location: ${appliedCriteria.location}` : "",
         appliedCriteria?.filter.trim() ? `Search: ${appliedCriteria.filter.trim()}` : "",
         ...repeatedColumnFilters,
       ].filter(Boolean);
   const printSubtitle =
-    reportName === "Stock Ledger Item Wise" && appliedCriteria
+    ["Stock Ledger Item Wise", "Stock Valuation Summary"].includes(reportName) && appliedCriteria
       ? `${appliedCriteria.location || "All Locations"} As On ${formatDate(toDate)}`
       : "";
   const exportSubtitle = [...appliedFilters, `Records: ${rows.length}`].join("  |  ");
   const caution =
     reportName === "Party Ledger"
       ? "Transactions include readable party and item details, references, and a running balance."
+      : isChallanRegister
+        ? "Shows challan entries matching the selected filters."
+      : isSalesProfitReport
+        ? "Shows sales quantity, resolved purchase cost, and profit for each sale line in the selected period."
       : reportName === "Aging Report"
         ? "Party balances show challan totals, recorded payments or receipts, and remaining amounts. Due Date is informational only."
-        : reportName === "Stock Ledger Item Wise"
+        : ["Stock Ledger Item Wise", "Stock Valuation Summary"].includes(reportName)
           ? `${appliedCriteria?.location || "All Locations"} As On ${formatDate(toDate)}`
           : isStockLedgerReport
             ? "Calculates running quantity from stock movements matching the selected item, brand, category, location, and period."
@@ -857,26 +1079,10 @@ export function ReportsPage({
         }}
       />
       {onSelectReport && (
-        <nav aria-label="Report categories" className="flex items-center gap-6 border-b border-border">
-          {(["Party Ledger", "Stock Ledger", "Stock Ledger Item Wise", "Aging Report"] as const).map((tab) => {
-            const active = reportName === tab;
-            return (
-              <button
-                key={tab}
-                type="button"
-                aria-current={active ? "page" : undefined}
-                onClick={() => onSelectReport(tab)}
-                className={`relative pb-2.5 text-base transition-colors ${
-                  active
-                    ? "font-semibold text-foreground after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:bg-primary"
-                    : "font-normal text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                {displayReportName(tab)}
-              </button>
-            );
-          })}
-        </nav>
+        <div className="flex items-center gap-3 border-b border-border pb-3">
+          <span className="shrink-0 text-sm font-medium text-muted-foreground">Switch report</span>
+          <FormSelect id="report-page-picker" value={reportName} onChange={onSelectReport} options={REPORT_NAMES.map((name) => ({ value: name, label: displayReportName(name) }))} placeholder="Choose a report" ariaLabel="Switch report" clearable={false} searchable triggerClassName="h-10 max-w-sm" />
+        </div>
       )}
       <Dialog
         open={filterDialogOpen}
@@ -892,7 +1098,7 @@ export function ReportsPage({
         }}
       >
         <DialogContent
-          className="w-[min(94vw,36rem)] max-w-none overflow-hidden p-0 sm:max-w-none"
+          className={`${isChallanRegister ? "w-[min(94vw,52rem)]" : "w-[min(94vw,36rem)]"} max-w-none overflow-hidden p-0 sm:max-w-none`}
           showCloseButton
         >
           <DialogHeader>
@@ -906,9 +1112,9 @@ export function ReportsPage({
               title={isStockLedgerReport ? "Stock criteria" : "Report criteria"}
               className="w-full"
             />
-            <FieldGroup className="-m-1 grid max-h-[60vh] grid-cols-1 gap-4 overflow-y-auto p-1 sm:grid-cols-2">
-            {["Party Activity Report", "Party Ledger", "Aging Report"].includes(reportName) ? (
-              <Field label="Party" id="dialog-report-party" className="sm:col-span-2">
+            <FieldGroup className={`-m-1 grid max-h-[60vh] grid-cols-1 gap-4 overflow-y-auto p-1 sm:grid-cols-2 ${isChallanRegister ? "xl:grid-cols-3" : ""}`}>
+            {["Party Activity Report", "Party Ledger", "Aging Report"].includes(reportName) || isChallanRegister ? (
+              <Field label="Party" id="dialog-report-party" className={isChallanRegister ? "sm:col-span-2 xl:col-span-3" : "sm:col-span-2"}>
                 <FormSelect
                   id="dialog-report-party"
                   value={partyFilter}
@@ -932,7 +1138,7 @@ export function ReportsPage({
                 />
               </Field>
             ) : null}
-            {isStockLedgerReport ? (
+            {isStockLedgerReport || isChallanRegister ? (
               <>
                 <Field label="Brand" id="dialog-report-brand">
                   <FormSelect
@@ -989,7 +1195,7 @@ export function ReportsPage({
                     searchable
                   />
                 </Field>
-                <Field label="Location" id="dialog-report-location">
+                {isStockLedgerReport ? <Field label="Location" id="dialog-report-location">
                   <FormSelect
                     id="dialog-report-location"
                     value={locationFilter}
@@ -1005,27 +1211,29 @@ export function ReportsPage({
                     clearable
                     searchable
                   />
-                </Field>
+                </Field> : null}
               </>
             ) : null}
-            {!isAsOfReport ? (
-              <Field label="Date from:" id="dialog-report-from" className="sm:col-span-2">
+            <div className={isChallanRegister ? "grid gap-4 sm:col-span-2 sm:grid-cols-2 xl:col-span-3" : "contents"}>
+              {!isAsOfReport ? (
+                <Field label="Date from:" id="dialog-report-from" className={isChallanRegister ? "" : "sm:col-span-2"}>
+                  <DatePicker
+                    id="dialog-report-from"
+                    value={from}
+                    onChange={setFrom}
+                    nextFocusId="dialog-report-to"
+                  />
+                </Field>
+              ) : null}
+              <Field label={isAsOfReport ? "As of date" : "Date to:"} id="dialog-report-to" className={isChallanRegister ? "" : "sm:col-span-2"}>
                 <DatePicker
-                  id="dialog-report-from"
-                  value={from}
-                  onChange={setFrom}
-                  nextFocusId="dialog-report-to"
+                  id="dialog-report-to"
+                  value={to}
+                  onChange={setTo}
+                  nextFocusId="dialog-report-apply"
                 />
               </Field>
-            ) : null}
-            <Field label={isAsOfReport ? "As of date" : "Date to:"} id="dialog-report-to" className="sm:col-span-2">
-              <DatePicker
-                id="dialog-report-to"
-                value={to}
-                onChange={setTo}
-                nextFocusId="dialog-report-apply"
-              />
-            </Field>
+            </div>
             {invalidDateRange ? (
               <p className="text-sm text-destructive sm:col-span-2">
                 Start date must be on or before the end date.
@@ -1076,9 +1284,7 @@ export function ReportsPage({
         <Card className="min-w-0">
           <CardHeader className="flex flex-col gap-2 p-4 sm:flex-row sm:items-start sm:justify-between">
             <div className="min-w-0 flex-1">
-              <CardTitle className={usesLedgerSummaryStyle ? "text-xl" : "text-base"}>
-                {usesLedgerSummaryStyle ? displayReportName(reportName) : `${rows.length} result${rows.length === 1 ? "" : "s"}`}
-              </CardTitle>
+              <CardTitle className="text-base">{rows.length} result{rows.length === 1 ? "" : "s"}</CardTitle>
               <CardDescription className="mt-1">{caution}</CardDescription>
             </div>
             {!usesLedgerSummaryStyle && visibleFilters.length > 0 && (
@@ -1111,6 +1317,17 @@ export function ReportsPage({
               <Table
                 className={`min-w-3xl ${isStockLedgerReport ? "[&_th]:font-bold [&_th]:uppercase [&_th]:tracking-wide" : ""}`}
                 filterable={false}
+                groupStartIndices={reportName === "Stock Ledger"
+                  ? rows.flatMap((row, index) => row.__isOpeningBalanceRow ? [index] : [])
+                  : []}
+                sortWithinSingleGroup={reportName === "Stock Ledger Item Wise"}
+                suppressRepeatedColumns={
+                  reportName === "Stock Ledger"
+                    ? ["Brand", "Category", "Item"]
+                    : reportName === "Stock Ledger Item Wise"
+                      ? ["Brand", "Category"]
+                      : []
+                }
                 toolbarStart={usesLedgerSummaryStyle && visibleFilters.length > 0 ? (
                   <div className="flex min-w-0 flex-1 flex-wrap gap-1.5" aria-label="Applied report filters">
                     {visibleFilters.map((appliedFilter) => {
@@ -1132,24 +1349,30 @@ export function ReportsPage({
                 ) : undefined}
               >
                 <TableHeader>
+            {reportName === "Party Wise Item Detail" && <TableRow>
+                    <TableHead colSpan={3} />
+                    <TableHead colSpan={3} className="border-x-2 border-t-2 border-b-0 border-amber-700 bg-amber-100 text-center font-extrabold uppercase tracking-widest text-amber-950 dark:border-amber-400 dark:bg-amber-950 dark:text-amber-100">Sales</TableHead>
+                    <TableHead className="border-t-2 border-amber-700 bg-amber-100 dark:border-amber-400 dark:bg-amber-950" />
+                  </TableRow>}
                   <TableRow>
-                    {columns.map((column) => (
-                      <TableHead className={`px-4 py-3 ${isNumericColumn(column) ? "text-right" : ""}`} key={column}>
+                    {columns.map((column, index) => (
+                      <TableHead className={`px-4 py-3 ${reportName === "Party Wise Item Detail" ? `border-b-2 font-bold ${index >= 3 && index <= 5 ? "border-x border-amber-700 bg-amber-50 text-amber-950 dark:border-amber-400 dark:bg-amber-950/50 dark:text-amber-100" : ""} text-center` : isNumericColumn(column) || column === "Location" ? "text-center" : ""}`} key={column}>
                         {column}
                       </TableHead>
                     ))}
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {rows.map((row, index) => (
+                  {screenRows.map((row, index) => (
                     <TableRow
                       key={index}
-                      data-summary-group-end={reportName === "Stock Ledger Item Wise" && row.__isTotalRow ? "true" : undefined}
-                      className={row.__isTotalRow ? "bg-transparent" : undefined}
+                      data-group-start={row.__isOpeningBalanceRow ? "true" : undefined}
+                      data-summary-group-end={["Stock Ledger Item Wise", "Stock Valuation Summary"].includes(reportName) && row.__isTotalRow ? "true" : undefined}
+                      className={row.__isTotalRow ? "bg-transparent" : row.__isOpeningBalanceRow ? "bg-muted/40 font-bold [&>td]:border-t-2 [&>td]:border-t-foreground/30 [&>td]:pt-4" : undefined}
                     >
                       {columns.map((column, columnIndex) => {
                         const totalLabelSpan = row.__isTotalRow
-                          ? columns.findIndex((candidate) => ["Balance Qty", "Cost Price", "Amount"].includes(candidate))
+                          ? columns.findIndex((candidate) => reportName === "Stock Valuation Summary" ? candidate === "Quantity" : ["Balance Qty", "Cost Price", "Amount"].includes(candidate))
                           : -1;
                         if (row.__isTotalRow && columnIndex > 0 && columnIndex < totalLabelSpan) return null;
                         if (row.__isTotalRow && columnIndex === 0) {
@@ -1217,7 +1440,7 @@ export function ReportsPage({
                                 : null;
                         return (
                           <TableCell
-                            className={`px-4 py-3 align-top ${(["Brand", "Category", "Description"].includes(column) && !value) ? "border-0" : ""} ${isNumericColumn(column) ? "text-right tabular-nums" : ""} ${row.__isTotalRow ? "border-0 font-bold" : ""}`}
+                          className={`px-4 py-3 align-top ${(["Brand", "Category", "Description"].includes(column) && !value) ? "border-0" : ""} ${reportName === "Party Wise Item Detail" || isNumericColumn(column) || column === "Location" ? "text-center" : ""} ${isNumericColumn(column) ? "tabular-nums" : ""} ${row.__isTotalRow ? "border-0 font-bold" : ""}`}
                             key={column}
                           >
                             {partyItemReferences.length ? (
@@ -1259,6 +1482,10 @@ export function ReportsPage({
                                   Code: {reference.code}
                                 </span>}
                               </div>
+                            ) : (["Stock Ledger Item Wise", "Stock Valuation Summary"].includes(reportName) && column === "Discount %" || ["Party Wise Item Detail", "Sales Profitability Report"].includes(reportName) && column.endsWith("%")) && typeof value === "number" ? (
+                              <span className="tabular-nums">
+                                {formatPercent(value)}
+                              </span>
                             ) : typeof value === "number" ? (
                               <span className="tabular-nums">
                                 {formatValue(column, value)}
@@ -1283,7 +1510,19 @@ export function ReportsPage({
                       </TableCell>
                     </TableRow>
                   )}
-                  {hasMultipleStockItems && reportFigures && (
+                  {reportName === "Party Wise Item Detail" && <TableRow data-summary-row="true" className="bg-transparent font-bold">
+                    <TableCell colSpan={3} className="border-x-0 border-b-0 border-t-2 border-t-foreground/30 px-2 py-2">Master totals</TableCell>
+                    <TableCell className="border-x-0 border-b-0 border-t-2 border-t-foreground/30 px-2 py-2 text-center tabular-nums">Sales quantity: {formatValue("Quantity", partyItemDetailTotals[4].value)}</TableCell>
+                    <TableCell colSpan={3} className="border-x-0 border-b-0 border-t-2 border-t-foreground/30 px-2 py-2 text-center tabular-nums">Total purchase amount: {formatValue("Amount", partyItemDetailTotals[0].value)} · Total sales amount: {formatValue("Amount", partyItemDetailTotals[1].value)} · Total profit: {formatValue("Amount", partyItemDetailTotals[2].value)} · Avg profit %: {partyItemDetailTotals[3].value.toFixed(2)}%</TableCell>
+                  </TableRow>}
+                  {isSalesProfitReport && <TableRow data-summary-row="true" className="bg-transparent font-bold">
+                    <TableCell className="border-x-0 border-b-0 border-t-2 border-t-foreground/30 px-2 py-2">Master totals</TableCell>
+                    <TableCell colSpan={2} className="border-x-0 border-b-0 border-t-2 border-t-foreground/30 px-2 py-2 text-center tabular-nums">Quantity: {formatValue("Quantity", salesProfitTotals.quantity)}</TableCell>
+                    <TableCell colSpan={2} className="border-x-0 border-b-0 border-t-2 border-t-foreground/30 px-2 py-2 text-center tabular-nums">Purchase amount: {formatValue("Amount", salesProfitTotals.purchaseAmount)}</TableCell>
+                    <TableCell colSpan={2} className="border-x-0 border-b-0 border-t-2 border-t-foreground/30 px-2 py-2 text-center tabular-nums">Profit: {formatValue("Amount", salesProfitTotals.profit)}</TableCell>
+                    <TableCell colSpan={2} className="border-x-0 border-b-0 border-t-2 border-t-foreground/30 px-2 py-2 text-center tabular-nums">Profit %: {formatPercent(salesProfitPercent)}</TableCell>
+                  </TableRow>}
+                  {(hasMultipleStockItems || reportName === "Stock Ledger Item Wise") && reportFigures && (
                     <TableRow data-summary-row="true" className="bg-transparent">
                       {columns.map((column, index) => {
                         const figure = reportFigures.find((entry) => entry.label === column);
@@ -1294,9 +1533,9 @@ export function ReportsPage({
                           <TableCell
                             key={column}
                             colSpan={index === 0 ? Math.max(1, firstTotalColumn) : undefined}
-                            className={`border-x-0 border-b-0 border-t-2 border-t-foreground/30 px-4 py-2 ${isNumericColumn(column) ? "text-right tabular-nums font-bold" : ""}`}
+                            className={`border-x-0 border-b-0 border-t-2 border-t-foreground/30 px-4 py-2 ${isNumericColumn(column) ? "text-center tabular-nums font-bold" : ""}`}
                           >
-                            {figure ? formatValue(column, figure.value) : column === "Cost Price" && averageCost ? formatValue(column, averageCost.value) : ""}
+                            {figure ? `${formatValue(column, figure.value)}${column === "Discount %" ? "%" : ""}` : column === "Cost Price" && averageCost ? formatValue(column, averageCost.value) : ""}
                           </TableCell>
                         );
                       })}
@@ -1335,7 +1574,7 @@ export function ReportsPage({
         rows={printRows}
         numericColumns={printableColumns.filter(isNumericColumn)}
         reportLayout
-        compactTable={compactStockTable}
+        compactTable={compactReportTable}
         reportFilters={reportPrintFilters}
         summaryFigures={printSummaryFigures}
       />
@@ -1383,6 +1622,41 @@ function buildReport(
         `${row.number} ${row.party} ${accountDescription(row.party)} ${row.location} ${row.lines.map((line) => `${line.itemCode} ${line.itemLabel ?? ""} ${items.find((item) => item.code === line.itemCode)?.description ?? ""}`).join(" ")}`,
       ),
   );
+  if (name === "Sales Profitability Report") {
+    return buildSalesProfitabilityRows(challans, items, from, to);
+  }
+  if (name === "Party Wise Item Detail") {
+    return challans
+      .filter((challan) =>
+        challan.type === "SALE" &&
+        dated(challan.date) &&
+        (!partyFilter || challan.party === partyFilter),
+      )
+      .flatMap((challan) => {
+        const matchingLines = challan.lines.filter((line) => {
+          const item = items.find((record) => record.code === line.itemCode);
+          return (!itemFilter || line.itemCode === itemFilter) &&
+            (!brandFilter || line.brand.trim() === brandFilter || (!line.brand.trim() && item?.brands?.includes(brandFilter))) &&
+            (!categoryFilter || line.category.trim() === categoryFilter || (!line.category.trim() && item?.categories?.includes(categoryFilter))) &&
+            has(`${line.itemCode} ${line.itemLabel ?? ""} ${item?.description ?? ""} ${line.brand} ${line.category}`);
+        });
+        if (!matchingLines.length || !has(`${challan.number} ${challan.party} ${accountDescription(challan.party)} ${challan.date} ${challan.type}`)) return [];
+        return matchingLines.map((line) => {
+        const receipt = false;
+          return {
+            __itemCode: line.itemCode,
+            Type: receipt ? "PC" : "SC",
+            "Ref #": challan.number,
+            Date: challan.date,
+            "Sales Quantity": line.quantity,
+            "Sales Rate List": line.saleRate,
+            "Sales Discount %": line.discountPercent,
+            "Sales Amount": line.amount,
+          };
+        });
+      })
+      .sort((a, b) => String(a.Date).localeCompare(String(b.Date)) || String(a["Ref #"]).localeCompare(String(b["Ref #"]), undefined, { numeric: true }));
+  }
   const allMoves = movements;
   const allVoucherLines = vouchers
     .filter((voucher) => !voucher.isAuto)
@@ -1737,7 +2011,7 @@ function buildReport(
         closing,
       };
     });
-  if (name === "Stock Ledger Item Wise") {
+  if (["Stock Ledger Item Wise", "Stock Valuation Summary"].includes(name)) {
     type StockLot = {
       itemCode: string;
       location: string;
@@ -1748,12 +2022,13 @@ function buildReport(
       brand: string;
       category: string;
     };
-    const sorted = [...allMoves]
+  const sorted = [...allMoves]
       .filter((movement) => throughTo(movement.date))
       .sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id);
     const queues = new Map<string, StockLot[]>();
     const transferCosts = new Map<string, number>();
     const pendingSales = new Map<string, number>();
+    const salesByItem = new Map<string, number>();
 
     for (const movement of sorted) {
       const key = `${movement.itemCode}\u0000${movement.location}`;
@@ -1779,7 +2054,7 @@ function buildReport(
               : movement.type === "TRANSFER IN"
                 ? "TR"
                 : movement.type;
-        const pending = pendingSales.get(key) ?? 0;
+        const pending = movement.type === "TRANSFER IN" ? pendingSales.get(key) ?? 0 : 0;
         const available = Math.max(0, movement.quantity - pending);
         pendingSales.set(key, Math.max(0, pending - movement.quantity));
         if (available <= 1e-8) continue;
@@ -1793,7 +2068,13 @@ function buildReport(
           brand: (sourceLine?.brand ?? movement.brand ?? "").trim(),
           category: (sourceLine?.category ?? movement.category ?? "").trim(),
         });
+      } else if (movement.quantity < 0 && movement.type === "SALE") {
+        salesByItem.set(
+          movement.itemCode,
+          (salesByItem.get(movement.itemCode) ?? 0) + Math.abs(movement.quantity),
+        );
       } else if (movement.quantity < 0) {
+        if (movement.type !== "TRANSFER OUT") continue;
         let remainingOut = Math.abs(movement.quantity);
         let consumedQty = 0;
         let consumedAmount = 0;
@@ -1806,9 +2087,6 @@ function buildReport(
           consumedAmount += take * head.costPrice;
           if (head.qty <= 1e-8) queue.shift();
         }
-        if (remainingOut > 1e-8) {
-          pendingSales.set(key, (pendingSales.get(key) ?? 0) + remainingOut);
-        }
         if (movement.type === "TRANSFER OUT" && consumedQty > 1e-8) {
           transferCosts.set(
             `${movement.document}\u0000${movement.itemCode}`,
@@ -1816,6 +2094,57 @@ function buildReport(
           );
         }
       }
+    }
+
+    for (const [itemCode, saleQuantity] of salesByItem) {
+      const purchaseLots = [...queues.values()]
+        .flat()
+        .filter((lot) => lot.itemCode === itemCode && lot.type === "PC")
+        .sort((a, b) => a.docNo.localeCompare(b.docNo, undefined, { numeric: true }));
+      let remainingSale = saleQuantity;
+      for (const lot of purchaseLots) {
+        const deducted = Math.min(lot.qty, remainingSale);
+        lot.qty -= deducted;
+        remainingSale -= deducted;
+        if (remainingSale <= 1e-8) break;
+      }
+    }
+
+    if (name === "Stock Valuation Summary") {
+      const summary = new Map<string, ReportRow>();
+      for (const queue of queues.values()) {
+        for (const lot of queue) {
+          if (lot.qty <= 1e-8 || (itemFilter && lot.itemCode !== itemFilter) || (locationFilter && lot.location !== locationFilter)) continue;
+          const sourceChallan = challans.find((challan) => challan.number === lot.docNo);
+          const sourceLine = sourceChallan?.lines.find((line) => line.itemCode === lot.itemCode);
+          const movement = sorted.find((entry) => entry.document === lot.docNo && entry.itemCode === lot.itemCode && entry.quantity > 0);
+          const item = items.find((record) => record.code === lot.itemCode);
+          // Stored movement/challan attributes may be empty strings. Treat those
+          // as missing so opening lots can inherit the item's saved attributes.
+          const brand = [sourceLine?.brand, movement?.brand, lot.brand, item?.brands?.[0]]
+            .find((value) => value?.trim())?.trim() ?? "";
+          const category = [sourceLine?.category, movement?.category, lot.category, item?.categories?.[0]]
+            .find((value) => value?.trim())?.trim() ?? "";
+          if ((brandFilter && brand !== brandFilter) || (categoryFilter && category !== categoryFilter)) continue;
+          const description = item?.description ?? lot.itemCode;
+          if (!has(`${brand} ${category} ${lot.itemCode} ${description} ${lot.location}`)) continue;
+          const key = `${brand}\u0000${category}\u0000${lot.itemCode}\u0000${lot.location}`;
+          const row = summary.get(key) ?? {
+            Brand: brand, Category: category, Item: `${description} (${lot.itemCode})`,
+            "Rate list": item?.purchaseRate ?? 0, Location: lot.location,
+            Quantity: 0, Cost: 0, Amount: 0, "Discount %": 0,
+          };
+          row.Quantity = Number(row.Quantity) + lot.qty;
+          row.Amount = Number(row.Amount) + lot.qty * lot.costPrice;
+          summary.set(key, row);
+        }
+      }
+      return [...summary.values()].map((row) => {
+        const quantity = Number(row.Quantity), amount = Number(row.Amount), rateList = Number(row["Rate list"]);
+        row.Cost = quantity ? amount / quantity : 0;
+        row["Discount %"] = rateList ? ((rateList * quantity - amount) * 100) / (rateList * quantity) : 0;
+        return row;
+      }).sort((a, b) => String(a.Brand).localeCompare(String(b.Brand)) || String(a.Category).localeCompare(String(b.Category)) || String(a.Item).localeCompare(String(b.Item), undefined, { numeric: true }) || String(a.Location).localeCompare(String(b.Location)));
     }
 
     const lotsByItem = new Map<string, StockLot[]>();
@@ -1826,28 +2155,30 @@ function buildReport(
         if (locationFilter && lot.location !== locationFilter) continue;
         const sourceChallan = challans.find((challan) => challan.number === lot.docNo);
         const sourceLine = sourceChallan?.lines.find((line) => line.itemCode === lot.itemCode);
-        const movement = sorted.find(
-          (entry) => entry.document === lot.docNo && entry.itemCode === lot.itemCode && entry.quantity > 0,
-        );
+        const movement = sorted.find((entry) => entry.document === lot.docNo && entry.itemCode === lot.itemCode && entry.quantity > 0);
         const item = items.find((record) => record.code === lot.itemCode);
         const brand = (sourceLine?.brand ?? movement?.brand ?? "").trim();
         const category = (sourceLine?.category ?? movement?.category ?? "").trim();
-        const matchesBrand =
-          !brandFilter ||
-          (brand
-            ? brand === brandFilter
-            : Boolean(item?.brands?.some((entry) => entry.trim() === brandFilter)));
-        const matchesCategory =
-          !categoryFilter ||
-          (category
-            ? category === categoryFilter
-            : Boolean(item?.categories?.some((entry) => entry.trim() === categoryFilter)));
+        const matchesBrand = !brandFilter || (brand ? brand === brandFilter : Boolean(item?.brands?.some((entry) => entry.trim() === brandFilter)));
+        const matchesCategory = !categoryFilter || (category ? category === categoryFilter : Boolean(item?.categories?.some((entry) => entry.trim() === categoryFilter)));
         if (!matchesBrand || !matchesCategory) continue;
-        const itemDescription = item?.description ?? "";
-        if (!has(`${lot.itemCode} ${itemDescription} ${lot.docNo} ${lot.type} ${lot.location}`)) continue;
+        if (!has(`${lot.itemCode} ${item?.description ?? ""} ${lot.docNo} ${lot.type} ${lot.location}`)) continue;
         const existing = lotsByItem.get(lot.itemCode) ?? [];
         existing.push(lot);
         lotsByItem.set(lot.itemCode, existing);
+      }
+    }
+
+    // Attribute labels describe the item. If its first remaining lot is an
+    // opening balance, carry the item's saved attributes onto that row.
+    for (const lots of lotsByItem.values()) {
+      const item = items.find((record) => record.code === lots[0]?.itemCode);
+      const firstBrand = lots.find((lot) => lot.brand)?.brand ?? item?.brands?.[0] ?? "";
+      const firstCategory = lots.find((lot) => lot.category)?.category ?? item?.categories?.[0] ?? "";
+      const openingLot = lots.find((lot) => lot.type === "OP");
+      if (openingLot) {
+        openingLot.brand ||= firstBrand;
+        openingLot.category ||= firstCategory;
       }
     }
 
@@ -1856,19 +2187,21 @@ function buildReport(
       a.localeCompare(b, undefined, { numeric: true }),
     );
     for (const itemCode of sortedItemCodes) {
-      const lots = lotsByItem.get(itemCode) ?? [];
+      const lots = [...(lotsByItem.get(itemCode) ?? [])].sort((a, b) =>
+        a.docNo.localeCompare(b.docNo, undefined, { numeric: true }),
+      );
       const item = items.find((record) => record.code === itemCode);
       const itemDescription = item?.description ?? itemCode;
+      const rateList = item?.purchaseRate ?? 0;
       let totalQty = 0;
       let totalAmount = 0;
       lots.forEach((lot, lotIndex) => {
         const amount = lot.qty * lot.costPrice;
-        const previousLot = lotIndex > 0 ? lots[lotIndex - 1] : undefined;
         totalQty += lot.qty;
         totalAmount += amount;
         rows.push({
-          ...(!brandFilter ? { Brand: previousLot?.brand === lot.brand ? "" : lot.brand } : {}),
-          ...(!categoryFilter ? { Category: previousLot?.category === lot.category ? "" : lot.category } : {}),
+          ...(!brandFilter ? { Brand: lot.brand } : {}),
+          ...(!categoryFilter ? { Category: lot.category } : {}),
           Location: lot.location,
           "Item Code": lotIndex === 0 ? itemCode : "",
           Description: lotIndex === 0 ? itemDescription : "",
@@ -1876,6 +2209,11 @@ function buildReport(
           "PC No.": lot.docNo,
           "Balance Qty": lot.qty,
           "Cost Price": lot.costPrice,
+          "Rate List": rateList,
+          "Discount %": (() => {
+            if (rateList === 0) return 0;
+            return ((rateList - lot.costPrice) * 100) / rateList;
+          })(),
           Amount: amount,
         });
       });
@@ -1889,6 +2227,10 @@ function buildReport(
         "PC No.": "",
         "Balance Qty": totalQty,
         "Cost Price": totalQty > 0 ? totalAmount / totalQty : 0,
+        "Rate List": "",
+        "Discount %": rateList === 0
+          ? 0
+          : ((rateList * totalQty - totalAmount) * 100) / (rateList * totalQty),
         Amount: totalAmount,
         __isTotalRow: 1,
       });
@@ -1899,6 +2241,110 @@ function buildReport(
     ["Transit", "Stock Ledger", "Item Ledger", "Stock Ledger Date Wise"].includes(name)
   ) {
     const sorted = [...allMoves].sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id);
+    if (name === "Stock Ledger") {
+      const grouped = new Map<string, { opening: number; entries: StockMovement[]; brand: string; category: string; description: string }>();
+      const openingByItem = new Map<string, number>();
+      for (const movement of sorted) {
+        if (movement.type === "OPENING") {
+          openingByItem.set(movement.itemCode, (openingByItem.get(movement.itemCode) ?? 0) + movement.quantity);
+        } else if (beforeFrom(movement.date)) {
+          openingByItem.set(movement.itemCode, (openingByItem.get(movement.itemCode) ?? 0) + movement.quantity);
+        }
+      }
+      for (const movement of sorted) {
+        if (itemFilter && movement.itemCode !== itemFilter) continue;
+        if (locationFilter && movement.location !== locationFilter) continue;
+        const sourceChallan = challans.find((challan) => challan.number === movement.document);
+        const sourceLine = sourceChallan?.lines.find((line) => line.itemCode === movement.itemCode);
+        const item = items.find((record) => record.code === movement.itemCode);
+        const brand = (sourceLine?.brand ?? movement.brand ?? item?.brands?.[0] ?? "").trim();
+        const category = (sourceLine?.category ?? movement.category ?? item?.categories?.[0] ?? "").trim();
+        if ((brandFilter && brand !== brandFilter) || (categoryFilter && category !== categoryFilter)) continue;
+        const key = `${movement.itemCode}\u0000${movement.location}`;
+        const group = grouped.get(key) ?? { opening: 0, entries: [], brand, category, description: item?.description ?? movement.itemCode };
+        group.opening = openingByItem.get(movement.itemCode) ?? 0;
+        if (movement.type !== "OPENING" && !beforeFrom(movement.date) && dated(movement.date) && has(`${movement.document} ${movement.itemCode} ${group.description} ${movement.location} ${movement.type}`)) group.entries.push(movement);
+        grouped.set(key, group);
+      }
+      for (const item of items) {
+        if (itemFilter && item.code !== itemFilter) continue;
+        const itemMovements = sorted.filter((movement) => movement.itemCode === item.code);
+        const locations = locationFilter
+          ? [locationFilter]
+          : itemMovements.length
+            ? [...new Set(itemMovements.map((movement) => movement.location))]
+            : [""];
+        for (const location of locations) {
+          const key = `${item.code}\u0000${location}`;
+          if (grouped.has(key)) continue;
+          const brand = (item.brands?.[0] ?? "").trim();
+          const category = (item.categories?.[0] ?? "").trim();
+          if ((brandFilter && brand !== brandFilter) || (categoryFilter && category !== categoryFilter)) continue;
+          grouped.set(key, { opening: 0, entries: [], brand, category, description: item.description || item.code });
+        }
+      }
+      const finalQuantityByMovement = new Map<number, number>();
+      const runningQuantityByItem = new Map(openingByItem);
+      for (const movement of sorted) {
+        if (
+          movement.type === "OPENING" || beforeFrom(movement.date) || !throughTo(movement.date) ||
+          (itemFilter && movement.itemCode !== itemFilter) ||
+          (locationFilter && movement.location !== locationFilter)
+        ) continue;
+        const sourceChallan = challans.find((challan) => challan.number === movement.document);
+        const sourceLine = sourceChallan?.lines.find((line) => line.itemCode === movement.itemCode);
+        const item = items.find((record) => record.code === movement.itemCode);
+        const brand = (sourceLine?.brand ?? movement.brand ?? item?.brands?.[0] ?? "").trim();
+        const category = (sourceLine?.category ?? movement.category ?? item?.categories?.[0] ?? "").trim();
+        if ((brandFilter && brand !== brandFilter) || (categoryFilter && category !== categoryFilter)) continue;
+        const quantity = (runningQuantityByItem.get(movement.itemCode) ?? 0) + movement.quantity;
+        runningQuantityByItem.set(movement.itemCode, quantity);
+        finalQuantityByMovement.set(movement.id, quantity);
+      }
+      const ordered = [...grouped.entries()].sort((a, b) =>
+        a[1].category.localeCompare(b[1].category) || a[1].brand.localeCompare(b[1].brand) ||
+        a[1].description.localeCompare(b[1].description, undefined, { numeric: true }) || a[0].localeCompare(b[0]),
+      );
+      const groupedRows = new Map<string, ReportRow[]>();
+      const openingRows = new Map<string, ReportRow>();
+      for (const [key, group] of ordered) {
+        const [itemCode, location] = key.split("\u0000");
+        const openingQuantity = openingByItem.get(itemCode) ?? 0;
+        if (!openingRows.has(itemCode)) {
+          openingRows.set(itemCode, {
+            Date: "", "Document No.": "Opening balance", ...(!brandFilter ? { Brand: group.brand } : {}),
+            ...(!categoryFilter ? { Category: group.category } : {}), Item: group.description,
+            Location: "", "Quantity In": Math.max(0, openingQuantity),
+            "Quantity Out": Math.max(0, -openingQuantity), "Final Quantity": openingQuantity,
+            Party: "", Rate: "", __isOpeningBalanceRow: 1,
+          });
+        }
+        const rows: ReportRow[] = group.entries.map((movement) => {
+          const sourceChallan = challans.find((challan) => challan.number === movement.document);
+          const sourceLine = sourceChallan?.lines.find((line) => line.itemCode === itemCode);
+          return {
+            Date: movement.date, "Document No.": movement.document,
+            ...(!brandFilter ? { Brand: group.brand } : {}), ...(!categoryFilter ? { Category: group.category } : {}),
+            Item: group.description, Location: location,
+            "Quantity In": Math.max(0, movement.quantity), "Quantity Out": Math.max(0, -movement.quantity),
+            "Final Quantity": finalQuantityByMovement.get(movement.id) ?? openingQuantity,
+            __stockMovementOrder: movement.id,
+            Party: sourceChallan ? accountDescription(sourceChallan.party) : "",
+            Rate: sourceLine ? (sourceChallan?.type === "SALE" ? sourceLine.saleRate : sourceLine.purchaseRate || sourceLine.rate) : "",
+          };
+        });
+        groupedRows.set(key, rows);
+      }
+      const itemCodes = [...new Set(ordered.map(([key]) => key.split("\u0000", 1)[0]))];
+      return itemCodes.flatMap((itemCode) => {
+        const itemRows = ordered
+          .filter(([key]) => key.startsWith(`${itemCode}\u0000`))
+          .flatMap(([key]) => groupedRows.get(key) ?? [])
+          .sort((a, b) => Number(a.__stockMovementOrder) - Number(b.__stockMovementOrder));
+        return [openingRows.get(itemCode)!, ...itemRows];
+      });
+    }
+    // Ledger balances represent total stock for an item across all locations.
     const balance = new Map<string, number>();
     return sorted.reduce<ReportRow[]>((rows, movement) => {
       if (itemFilter && movement.itemCode !== itemFilter) return rows;
@@ -1923,7 +2369,7 @@ function buildReport(
           ? category === categoryFilter
           : Boolean(item?.categories?.some((entry) => entry.trim() === categoryFilter)));
       if (!matchesBrand || !matchesCategory) return rows;
-      const key = `${movement.itemCode}\u0000${movement.location}`;
+      const key = movement.itemCode;
       const current = (balance.get(key) ?? 0) + movement.quantity;
       balance.set(key, current);
       const itemDescription = item?.description ?? "";
@@ -2104,7 +2550,7 @@ function buildReport(
           name === "Item Profitability Report"
             ? line.itemCode || line.itemLabel || ""
             : name === "PC Profit Report"
-              ? `${document.date} · ${accountDescription(document.party)}`
+              ? `${formatDate(document.date)} · ${accountDescription(document.party)}`
               : document.date;
         const row = totals.get(key) ?? { Purchase: 0, Sale: 0 };
         row[document.type === "PURCHASE" ? "Purchase" : "Sale"] += line.amount;

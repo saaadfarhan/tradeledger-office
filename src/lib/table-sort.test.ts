@@ -2,8 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { compareTableText, parseTableDate, parseTableNumber } from "./table-sort.ts";
 
-test("parseTableDate parses ISO and DD/MM/YYYY dates and datetimes", () => {
+test("parseTableDate parses ISO, DD-MM-YYYY, and legacy DD/MM/YYYY dates and datetimes", () => {
   assert.equal(parseTableDate("2026-12-14"), Date.UTC(2026, 11, 14, 0, 0, 0));
+  assert.equal(parseTableDate("14-12-2026"), Date.UTC(2026, 11, 14, 0, 0));
+  assert.equal(parseTableDate("14-12-2026, 15:41"), Date.UTC(2026, 11, 14, 15, 41));
   assert.equal(parseTableDate("14/12/2026"), Date.UTC(2026, 11, 14, 0, 0));
   assert.equal(parseTableDate("14/12/2026, 15:41"), Date.UTC(2026, 11, 14, 15, 41));
   assert.ok(Number.isNaN(parseTableDate("INV-001")));
@@ -19,9 +21,10 @@ test("parseTableNumber parses numbers, currency, percentages, and accounting neg
   assert.equal(parseTableNumber("—"), null);
 });
 
-test("compareTableText sorts DD/MM/YYYY dates chronologically rather than as integers", () => {
+test("compareTableText sorts DD-MM-YYYY dates chronologically rather than as integers", () => {
+  assert.ok(compareTableText("31-01-2026", "14-12-2026", "asc") < 0);
+  assert.ok(compareTableText("31-01-2026", "14-12-2026", "desc") > 0);
   assert.ok(compareTableText("31/01/2026", "14/12/2026", "asc") < 0);
-  assert.ok(compareTableText("31/01/2026", "14/12/2026", "desc") > 0);
 });
 
 test("compareTableText sorts accounting negatives and currency amounts numerically", () => {

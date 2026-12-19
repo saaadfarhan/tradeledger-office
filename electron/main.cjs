@@ -491,6 +491,7 @@ function invokeOfficeOperation(channel, args, session, deviceId = 'local') {
         return { expiresAt }
       }
       if (channel === 'security:configure-admin-tools-password') { adminToolsUnlocks.clear(); adminToolsFailures.clear() }
+      if (channel === 'security:lock-admin-tools') { adminToolsUnlocks.delete(adminToolsKey(session.username, deviceId)); return undefined }
       if (channel === 'auth:status') return { ...value, session: session || null, adminToolsUnlockedUntil: session && isAdminToolsUnlocked(session.username, deviceId) ? adminToolsUnlocks.get(adminToolsKey(session.username, deviceId)).expiresAt : null }
       return value
     } finally {
@@ -539,6 +540,7 @@ function registerIpc() {
   })
   registerHandler('auth:logout', () => { officeStore.setCurrentUser(activeSession?.username); activeSession = null })
   registerHandler('security:unlock', (password) => officeStore.verifyAdminToolsPassword(password))
+  registerHandler('security:lock-admin-tools', () => undefined)
   registerHandler('security:configure-admin-tools-password', (input) => officeStore.configureAdminToolsPassword(input))
   registerIpcHandler('device:import-credential', async (event, input) => {
     assertTrustedSender(event)
@@ -610,6 +612,8 @@ function registerIpc() {
   registerHandler('items:brand:delete', (name) => officeStore.deleteItemBrand(String(name)), ['Items', 'Purchase Challans', 'Sale Challans'])
   registerHandler('items:category:rename', (oldName, newName) => officeStore.renameItemCategory(oldName, newName), ['Categories', 'Items'])
   registerHandler('items:category:delete', (name) => officeStore.deleteItemCategory(name), 'Categories')
+  registerHandler('items:unit:rename', (oldName, newName) => officeStore.renameItemUnit(oldName, newName), ['Items', 'Purchase Challans', 'Sale Challans'])
+  registerHandler('items:unit:delete', (name) => officeStore.deleteItemUnit(name), ['Items', 'Purchase Challans', 'Sale Challans'])
   registerHandler('items:save', (value) => officeStore.saveItem(value), 'Items')
   registerHandler('items:remove', (code) => officeStore.deleteItem(String(code)), 'Items')
   registerHandler('challans:list', (type) => officeStore.listChallans(type ? String(type) : null), (type) => type === 'SALE' ? ['Sale Challans', 'Reports'] : type === 'PURCHASE' ? ['Purchase Challans', 'Reports'] : ['Purchase Challans', 'Sale Challans', 'Reports'])

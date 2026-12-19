@@ -58,6 +58,7 @@ function initializeSchema(db) {
     );
     CREATE TABLE IF NOT EXISTS item_brands (name TEXT PRIMARY KEY COLLATE NOCASE);
     CREATE TABLE IF NOT EXISTS item_categories (name TEXT PRIMARY KEY COLLATE NOCASE, description TEXT NOT NULL DEFAULT '');
+    CREATE TABLE IF NOT EXISTS item_units (name TEXT PRIMARY KEY COLLATE NOCASE);
     CREATE TABLE IF NOT EXISTS item_brand_assignments (item_code TEXT NOT NULL, brand TEXT NOT NULL, PRIMARY KEY(item_code, brand), FOREIGN KEY(item_code) REFERENCES items(code) ON DELETE CASCADE);
     CREATE TABLE IF NOT EXISTS item_category_assignments (item_code TEXT NOT NULL, category TEXT NOT NULL, PRIMARY KEY(item_code, category), FOREIGN KEY(item_code) REFERENCES items(code) ON DELETE CASCADE);
     CREATE TABLE IF NOT EXISTS locations (name TEXT PRIMARY KEY COLLATE NOCASE);
@@ -336,6 +337,7 @@ function initializeSchema(db) {
   if (!currentChallanLineColumns.includes('purchase_rate_percent')) db.exec('ALTER TABLE challan_lines ADD COLUMN purchase_rate_percent NUMERIC NOT NULL DEFAULT 0')
   if (!currentChallanLineColumns.includes('sale_rate')) db.exec('ALTER TABLE challan_lines ADD COLUMN sale_rate NUMERIC NOT NULL DEFAULT 0')
   if (!currentChallanLineColumns.includes('sale_rate_percent')) db.exec('ALTER TABLE challan_lines ADD COLUMN sale_rate_percent NUMERIC NOT NULL DEFAULT 0')
+  if (!currentChallanLineColumns.includes('unit')) db.exec("ALTER TABLE challan_lines ADD COLUMN unit TEXT NOT NULL DEFAULT ''")
   db.exec(`UPDATE challan_lines SET purchase_rate=COALESCE((SELECT purchase_rate FROM items WHERE items.code=challan_lines.item_code), rate) WHERE purchase_rate=0;
     UPDATE challan_lines SET purchase_rate_percent=CASE WHEN rate>0 THEN purchase_rate*100.0/rate ELSE 0 END WHERE purchase_rate_percent=0;
     UPDATE challan_lines SET sale_rate=COALESCE((SELECT sale_rate FROM items WHERE items.code=challan_lines.item_code), rate) WHERE sale_rate=0;
@@ -786,9 +788,10 @@ function createOfficeStore(db, setSqlAuditActor) {
       const match = String(row.value).match(new RegExp(`^${definition.prefix}-(\\d+)$`))
       return match ? Math.max(max, Number(match[1])) : max
     }, 0)
+    const stored = db.prepare('SELECT last_number FROM id_sequences WHERE entity=?').get(entity)?.last_number ?? 0
     // Derive the next number from records that still exist. A stale sequence
     // counter can survive test-data deletion and otherwise leave large gaps.
-    const next = maxExisting + 1
+    const next = Math.max(maxExisting, stored) + 1
     db.prepare('INSERT INTO id_sequences(entity, last_number) VALUES (?, ?) ON CONFLICT(entity) DO UPDATE SET last_number=excluded.last_number').run(entity, next)
     return `${definition.prefix}-${String(next).padStart(5, '0')}`
   }
@@ -936,6 +939,10 @@ function createOfficeStore(db, setSqlAuditActor) {
     return {
       brands: db.prepare('SELECT name FROM item_brands ORDER BY name COLLATE NOCASE').all().map((row) => row.name),
       categories: db.prepare('SELECT name FROM item_categories ORDER BY name COLLATE NOCASE').all().map((row) => row.name),
+      units: [...new Set([
+        ...db.prepare('SELECT name FROM item_units ORDER BY name COLLATE NOCASE').all().map((row) => row.name),
+        ...db.prepare('SELECT DISTINCT unit AS name FROM items WHERE trim(unit)<>\'\' ORDER BY unit COLLATE NOCASE').all().map((row) => row.name),
+      ])],
     }
   }
 
@@ -968,12 +975,37 @@ function createOfficeStore(db, setSqlAuditActor) {
 
   function saveItemAttribute(input) {
     const kind = String(input?.kind || '').toLowerCase()
-    const value = required(input?.value, kind === 'brand' ? 'Brand' : 'Category').trim()
-    if (value.length > 100) throw new Error('Brand and category names must be 100 characters or fewer')
-    if (!['brand', 'category'].includes(kind)) throw new Error('Choose a brand or category field')
-    const table = kind === 'brand' ? 'item_brands' : 'item_categories'
+      const value = required(input?.value, kind === 'brand' ? 'Brand' : kind === 'unit' ? 'Unit' : 'Category').trim()
+    if (value.length > 100) throw new Error('Brand, category, and unit names must be 100 characters or fewer')
+    if (!['brand', 'category', 'unit'].includes(kind)) throw new Error('Choose a brand, category, or unit field')
+    const table = kind === 'brand' ? 'item_brands' : kind === 'category' ? 'item_categories' : 'item_units'
     const result = db.prepare(`INSERT OR IGNORE INTO ${table}(name) VALUES (?)`).run(value)
-    if (result.changes) recordAudit(kind === 'brand' ? 'ITEM_BRAND_SAVE' : 'ITEM_CATEGORY_SAVE', value)
+    if (result.changes) recordAudit(kind === 'brand' ? 'ITEM_BRAND_SAVE' : kind === 'category' ? 'ITEM_CATEGORY_SAVE' : 'ITEM_UNIT_SAVE', value)
+    return listItemAttributes()
+  }
+
+  function renameItemUnit(oldName, newName) {
+    const oldValue = required(oldName, 'Unit').trim()
+    const nextValue = required(newName, 'Unit').trim()
+    if (oldValue.toLowerCase() === nextValue.toLowerCase()) return listItemAttributes()
+    if (nextValue.length > 100) throw new Error('Unit names must be 100 characters or fewer')
+    if (!db.prepare('SELECT 1 FROM item_units WHERE name=?').get(oldValue) &&
+        !db.prepare('SELECT 1 FROM items WHERE unit=?').get(oldValue)) throw new Error('Unit does not exist')
+    db.transaction(() => {
+      db.prepare('INSERT OR IGNORE INTO item_units(name) VALUES (?)').run(nextValue)
+      db.prepare('UPDATE items SET unit=? WHERE unit=?').run(nextValue, oldValue)
+      db.prepare('DELETE FROM item_units WHERE name=?').run(oldValue)
+    })()
+    recordAudit('ITEM_UNIT_RENAME', `${oldValue} → ${nextValue}`)
+    return listItemAttributes()
+  }
+
+  function deleteItemUnit(name) {
+    const value = required(name, 'Unit').trim()
+    if (db.prepare('SELECT 1 FROM items WHERE unit=?').get(value)) throw new Error('Change this unit on items before deleting it')
+    const deleted = db.prepare('DELETE FROM item_units WHERE name=?').run(value).changes
+    if (!deleted && !db.prepare('SELECT 1 FROM items WHERE unit=?').get(value)) throw new Error('Unit does not exist')
+    recordAudit('ITEM_UNIT_DELETE', value)
     return listItemAttributes()
   }
 
@@ -1176,7 +1208,7 @@ function createOfficeStore(db, setSqlAuditActor) {
       CASE WHEN c.type='PURCHASE' THEN CASE WHEN cl.rate>0 THEN cl.purchase_rate*100.0/cl.rate-100 ELSE 0 END
         ELSE CASE WHEN cl.rate>0 THEN cl.sale_rate*100.0/cl.rate-100 ELSE 0 END END AS additionalRatePercent,
       cl.sale_rate AS saleRate,
-      cl.amount, cl.discount_percent AS discountPercent, cl.discount_amount AS discountAmount, cl.brand, cl.category
+      cl.amount, cl.discount_percent AS discountPercent, cl.discount_amount AS discountAmount, cl.brand, cl.category, COALESCE(NULLIF(cl.unit, ''), i.unit, 'Unit') AS unit
       FROM challan_lines cl JOIN challans c ON c.number=cl.challan_number
       LEFT JOIN items i ON i.code=cl.item_code WHERE cl.challan_number=? ORDER BY cl.line_number`)
     return documents.map((document) => ({ ...document, lines: getLines.all(document.number).map((line) => ({ ...line, itemCode: line.itemCode ?? '' })) }))
@@ -1492,7 +1524,7 @@ function createOfficeStore(db, setSqlAuditActor) {
     const lines = input.lines.map((line, index) => {
       const itemCode = String(line.itemCode || '').trim()
       const itemLabel = String(line.itemLabel || '').trim()
-      const item = itemCode ? db.prepare('SELECT code, description, sale_rate, purchase_rate, item_rate FROM items WHERE code=?').get(itemCode) : null
+      const item = itemCode ? db.prepare('SELECT code, description, unit, sale_rate, purchase_rate, item_rate FROM items WHERE code=?').get(itemCode) : null
       if (itemCode && !item) throw new Error(`Unknown item: ${itemCode}`)
       if (!itemCode && !itemLabel) throw new Error('Choose a catalog item or enter a line label')
       const quantity = positive(line.quantity, 'Quantity')
@@ -1506,7 +1538,9 @@ function createOfficeStore(db, setSqlAuditActor) {
       const purchaseRate = nonNegative(
         type === 'PURCHASE' && additionalRatePercent !== undefined
           ? rate * (100 + additionalRatePercent) / 100
-          : line.purchaseRate ?? item?.purchase_rate ?? rate,
+          : type === 'SALE'
+            ? line.purchaseRate ?? item?.item_rate ?? 0
+            : line.purchaseRate ?? item?.purchase_rate ?? rate,
         'Purchase rate',
       )
       const saleRate = nonNegative(
@@ -1531,8 +1565,18 @@ function createOfficeStore(db, setSqlAuditActor) {
       if (Math.abs(amount - (gross - discountAmount)) > 1e-8) {
         recordAudit('CHALLAN_AMOUNT_WARNING', `${number} · line ${index + 1} · applied ${amount} · expected ${gross - discountAmount}`)
       }
-      return { itemCode: itemCode || null, itemLabel: itemCode ? null : itemLabel, quantity, rate, purchaseRate, saleRate, additionalRatePercent: resolvedAdditionalRatePercent, purchaseRateRatioPercent, saleRateRatioPercent, discountPercent, discountAmount, brand: String(line.brand ?? ''), category: String(line.category ?? ''), amount }
+      const unit = String(line.unit || item?.unit || 'Unit').trim()
+      return { itemCode: itemCode || null, itemLabel: itemCode ? null : itemLabel, quantity, rate, purchaseRate, saleRate, additionalRatePercent: resolvedAdditionalRatePercent, purchaseRateRatioPercent, saleRateRatioPercent, discountPercent, discountAmount, brand: String(line.brand ?? ''), category: String(line.category ?? ''), unit, amount }
     })
+    if (type === 'SALE') {
+      const quantitiesByItem = new Map()
+      for (const line of lines) {
+        if (line.itemCode) quantitiesByItem.set(line.itemCode, (quantitiesByItem.get(line.itemCode) || 0) + line.quantity)
+      }
+      for (const [itemCode, quantity] of quantitiesByItem) {
+        if (getStock(itemCode, location) < quantity) throw new Error(`Insufficient stock for ${itemCode} at ${location}`)
+      }
+    }
     const lineTotal = lines.reduce((sum, line) => sum + line.amount, 0)
     const addOn = nonNegative(input.addOn ?? 0, 'Add on')
     const reduction = nonNegative(input.reduction ?? 0, 'Reduction')
@@ -1540,11 +1584,11 @@ function createOfficeStore(db, setSqlAuditActor) {
     const total = lineTotal + addOn - reduction
     db.prepare('INSERT INTO challans(number, type, date, description, party, location, total, add_on, reduction) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .run(number, type, date, description, party, location, total, addOn, reduction)
-    const insertLine = db.prepare('INSERT INTO challan_lines(challan_number, line_number, item_code, item_label, quantity, rate, amount, purchase_rate, purchase_rate_percent, sale_rate, sale_rate_percent, discount_percent, discount_amount, brand, category) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    const insertLine = db.prepare('INSERT INTO challan_lines(challan_number, line_number, item_code, item_label, quantity, rate, amount, purchase_rate, purchase_rate_percent, sale_rate, sale_rate_percent, discount_percent, discount_amount, brand, category, unit) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
     const insertMovement = db.prepare('INSERT INTO stock_movements(date, document, type, item_code, location, quantity, rate, amount) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
     lines.forEach((line, index) => {
       const signedQuantity = type === 'PURCHASE' ? line.quantity : -line.quantity
-      insertLine.run(number, index + 1, line.itemCode, line.itemLabel, line.quantity, line.rate, line.amount, line.purchaseRate, line.purchaseRateRatioPercent, line.saleRate, line.saleRateRatioPercent, line.discountPercent, line.discountAmount, line.brand, line.category)
+      insertLine.run(number, index + 1, line.itemCode, line.itemLabel, line.quantity, line.rate, line.amount, line.purchaseRate, line.purchaseRateRatioPercent, line.saleRate, line.saleRateRatioPercent, line.discountPercent, line.discountAmount, line.brand, line.category, line.unit)
       if (line.itemCode) insertMovement.run(date, number, type, line.itemCode, location, signedQuantity, line.amount / line.quantity, Math.sign(signedQuantity) * line.amount)
     })
     recordAudit('CHALLAN_POST', number)
@@ -1562,7 +1606,7 @@ function createOfficeStore(db, setSqlAuditActor) {
       CASE WHEN ?='PURCHASE' THEN CASE WHEN cl.rate>0 THEN cl.purchase_rate*100.0/cl.rate-100 ELSE 0 END
         ELSE CASE WHEN cl.rate>0 THEN cl.sale_rate*100.0/cl.rate-100 ELSE 0 END END AS additionalRatePercent,
       cl.sale_rate AS saleRate,
-      cl.amount, cl.discount_percent AS discountPercent, cl.discount_amount AS discountAmount, cl.brand, cl.category
+      cl.amount, cl.discount_percent AS discountPercent, cl.discount_amount AS discountAmount, cl.brand, cl.category, COALESCE(NULLIF(cl.unit, ''), i.unit, 'Unit') AS unit
       FROM challan_lines cl LEFT JOIN items i ON i.code=cl.item_code
       WHERE cl.challan_number=? ORDER BY cl.line_number`).all(type, number) }
     const proposed = { date: input.date, description: String(input.description || '').trim(), party: input.party, location: input.location, addOn: input.addOn ?? 0, reduction: input.reduction ?? 0, lines: input.lines }
@@ -1576,6 +1620,7 @@ function createOfficeStore(db, setSqlAuditActor) {
     const location = knownLocation(changes.location)
     if (!Array.isArray(changes.lines) || changes.lines.length === 0) throw new Error('Add at least one item line')
 
+    const oldMovements = db.prepare('SELECT DISTINCT item_code AS itemCode, location FROM stock_movements WHERE document=?').all(number)
     // Replace the challan's stock movements inside the same transaction.
     db.prepare('DELETE FROM stock_movements WHERE document=?').run(number)
     const lines = changes.lines.map((line, index) => {
@@ -1595,7 +1640,9 @@ function createOfficeStore(db, setSqlAuditActor) {
       const purchaseRate = nonNegative(
         type === 'PURCHASE' && additionalRatePercent !== undefined
           ? rate * (100 + additionalRatePercent) / 100
-          : line.purchaseRate ?? item?.purchase_rate ?? rate,
+          : type === 'SALE'
+            ? line.purchaseRate ?? item?.item_rate ?? 0
+            : line.purchaseRate ?? item?.purchase_rate ?? rate,
         'Purchase rate',
       )
       const saleRate = nonNegative(
@@ -1620,8 +1667,18 @@ function createOfficeStore(db, setSqlAuditActor) {
       if (Math.abs(amount - (gross - discountAmount)) > 1e-8) {
         recordAudit('CHALLAN_AMOUNT_WARNING', `${number} · line ${index + 1} · applied ${amount} · expected ${gross - discountAmount}`)
       }
-      return { itemCode: itemCode || null, itemLabel: itemCode ? null : itemLabel, quantity, rate, purchaseRate, saleRate, additionalRatePercent: resolvedAdditionalRatePercent, purchaseRateRatioPercent, saleRateRatioPercent, discountPercent, discountAmount, brand: String(line.brand ?? ''), category: String(line.category ?? ''), amount }
+      const unit = String(line.unit || item?.unit || 'Unit').trim()
+      return { itemCode: itemCode || null, itemLabel: itemCode ? null : itemLabel, quantity, rate, purchaseRate, saleRate, additionalRatePercent: resolvedAdditionalRatePercent, purchaseRateRatioPercent, saleRateRatioPercent, discountPercent, discountAmount, brand: String(line.brand ?? ''), category: String(line.category ?? ''), unit, amount }
     })
+    if (type === 'SALE') {
+      const quantitiesByItem = new Map()
+      for (const line of lines) {
+        if (line.itemCode) quantitiesByItem.set(line.itemCode, (quantitiesByItem.get(line.itemCode) || 0) + line.quantity)
+      }
+      for (const [itemCode, quantity] of quantitiesByItem) {
+        if (getStock(itemCode, location) < quantity) throw new Error(`Insufficient stock for ${itemCode} at ${location}`)
+      }
+    }
     const lineTotal = lines.reduce((sum, line) => sum + line.amount, 0)
     const addOn = nonNegative(changes.addOn ?? 0, 'Add on')
     const reduction = nonNegative(changes.reduction ?? 0, 'Reduction')
@@ -1630,22 +1687,39 @@ function createOfficeStore(db, setSqlAuditActor) {
     const description = String(changes.description || '').trim()
     db.prepare('UPDATE challans SET date=?, description=?, party=?, location=?, total=?, add_on=?, reduction=? WHERE number=?').run(date, description, party, location, total, addOn, reduction, number)
     db.prepare('DELETE FROM challan_lines WHERE challan_number=?').run(number)
-    const insertLine = db.prepare('INSERT INTO challan_lines(challan_number, line_number, item_code, item_label, quantity, rate, amount, purchase_rate, purchase_rate_percent, sale_rate, sale_rate_percent, discount_percent, discount_amount, brand, category) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    const insertLine = db.prepare('INSERT INTO challan_lines(challan_number, line_number, item_code, item_label, quantity, rate, amount, purchase_rate, purchase_rate_percent, sale_rate, sale_rate_percent, discount_percent, discount_amount, brand, category, unit) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
     const insertMovement = db.prepare('INSERT INTO stock_movements(date, document, type, item_code, location, quantity, rate, amount) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
     lines.forEach((line, index) => {
       const signedQuantity = type === 'PURCHASE' ? line.quantity : -line.quantity
-      insertLine.run(number, index + 1, line.itemCode, line.itemLabel, line.quantity, line.rate, line.amount, line.purchaseRate, line.purchaseRateRatioPercent, line.saleRate, line.saleRateRatioPercent, line.discountPercent, line.discountAmount, line.brand, line.category)
+      insertLine.run(number, index + 1, line.itemCode, line.itemLabel, line.quantity, line.rate, line.amount, line.purchaseRate, line.purchaseRateRatioPercent, line.saleRate, line.saleRateRatioPercent, line.discountPercent, line.discountAmount, line.brand, line.category, line.unit)
       if (line.itemCode) insertMovement.run(date, number, type, line.itemCode, location, signedQuantity, line.amount / line.quantity, Math.sign(signedQuantity) * line.amount)
     })
+    const affected = new Map(oldMovements.map((movement) => [`${movement.itemCode}\u0000${movement.location}`, movement]))
+    for (const line of lines) {
+      if (line.itemCode) affected.set(`${line.itemCode}\u0000${location}`, { itemCode: line.itemCode, location })
+    }
+    for (const movement of affected.values()) {
+      if (getStock(movement.itemCode, movement.location) < -1e-9) {
+        throw new Error(`This change would leave ${movement.itemCode} below zero stock at ${movement.location}`)
+      }
+    }
     recordAudit('CHALLAN_UPDATE', number)
     return { number, type, date, description, party, location, addOn, reduction, total, lines }
   })
 
   const deleteChallanTransaction = db.transaction((numberInput) => {
     const number = required(numberInput, 'Challan number')
-    const existing = db.prepare('SELECT number FROM challans WHERE number=?').get(number)
+    const existing = db.prepare('SELECT number, type FROM challans WHERE number=?').get(number)
     if (!existing) throw new Error('Challan does not exist')
+    const movements = db.prepare('SELECT DISTINCT item_code AS itemCode, location FROM stock_movements WHERE document=?').all(number)
     db.prepare('DELETE FROM stock_movements WHERE document=?').run(number)
+    if (existing.type === 'PURCHASE') {
+      for (const movement of movements) {
+        if (getStock(movement.itemCode, movement.location) < -1e-9) {
+          throw new Error(`Cannot delete this purchase: later sales would leave ${movement.itemCode} below zero stock at ${movement.location}`)
+        }
+      }
+    }
     db.prepare('DELETE FROM challan_lines WHERE challan_number=?').run(number)
     db.prepare('DELETE FROM challans WHERE number=?').run(number)
     recordAudit('CHALLAN_DELETE', number)
@@ -1749,7 +1823,7 @@ function createOfficeStore(db, setSqlAuditActor) {
     close: () => db.close(), backupTo, exportData, verifyDatabase, recordDatabaseRestore,
     nextId: (entity) => nextOfficeId(entity),
     getDashboard, getCompanyProfile, hasCompanyProfile, saveCompanyProfile, hasAdminToolsPassword, configureAdminToolsPassword, verifyAdminToolsPassword, listAccounts, saveAccount, deleteAccount,
-    listItems, listItemAttributes, listItemCategories, saveItemCategory, saveItemAttribute, itemBrandUsage, deleteItemBrand, renameItemBrand, renameItemCategory, deleteItemCategory, saveItem, deleteItem, listBanks, saveBank, deleteBank,
+    listItems, listItemAttributes, listItemCategories, saveItemCategory, saveItemAttribute, itemBrandUsage, deleteItemBrand, renameItemBrand, renameItemCategory, deleteItemCategory, renameItemUnit, deleteItemUnit, saveItem, deleteItem, listBanks, saveBank, deleteBank,
     listChallans, postChallan: (input) => postChallanTransaction(input), updateChallan: (input) => updateChallanTransaction(input), deleteChallan: (number) => deleteChallanTransaction(number),
     getStock, listLocations, saveLocation, deleteLocation, listStockMovements, listOpeningBalances,
     addOpeningBalance: (input) => addOpeningBalanceTransaction(input),

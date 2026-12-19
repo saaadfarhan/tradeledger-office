@@ -78,7 +78,7 @@ export function SettingsPage({
     { value: "system", label: "System" },
   ];
   return (
-    <section className="mx-auto flex w-full max-w-3xl flex-col gap-4">
+    <section className="win10-page mx-auto flex w-full max-w-5xl flex-col gap-6">
       <PageHeader title="Settings" description="Preferences for this computer and signed-in account. These do not change office records." />
       <Card>
         <CardHeader>
@@ -137,7 +137,7 @@ export function SettingsPage({
                       aria-label={preset.label}
                       aria-pressed={selected}
                       onClick={() => onAccentColorChange(preset.value)}
-                      className="grid size-9 place-items-center rounded-[2px] border-2 border-border text-white outline-none transition-transform hover:scale-105 focus-visible:border-ring"
+                      className="grid size-9 place-items-center rounded-[2px] border-2 border-border text-white outline-none focus-visible:border-ring"
                       style={{ backgroundColor: preset.value }}
                     >
                       {selected && <Mdl2Icon name="accept" className="translate-y-0" />}
@@ -264,9 +264,9 @@ export function ManualPage() {
   const steps =
     "list-decimal space-y-2 pl-5 marker:font-medium marker:text-foreground";
   const note =
-    "rounded-[2px] border bg-muted/40 p-3 text-sm text-muted-foreground";
+    "border-l-2 border-primary bg-muted/20 px-3 py-2 text-sm text-muted-foreground";
   return (
-    <section className="mx-auto max-w-5xl space-y-5">
+    <section className="win10-page mx-auto w-full max-w-5xl space-y-6">
       <PageHeader title="User Manual" description="Guidance for common office workflows, record entry, and reports." />
       <Card>
         <CardHeader>
@@ -333,8 +333,7 @@ export function ManualPage() {
               <strong>Location</strong> in the same form. When editing an item,
               enter another quantity to add or leave it at 0 to keep stock
               unchanged. The added quantity appears in the table and inventory
-              movement history. You can also use{" "}
-              <strong>Item Opening Balances</strong>.
+              movement history.
             </li>
             <li>
               Add bank accounts as leaf sub-accounts under{" "}
@@ -529,7 +528,7 @@ export function ManualPage() {
 
 export function KeybindingsPage() {
   return (
-    <section className="mx-auto flex w-full max-w-4xl flex-col gap-4">
+    <section className="win10-page mx-auto flex w-full max-w-5xl flex-col gap-6">
       <PageHeader title="Keyboard shortcuts" description="Use keyboard commands to move around and complete common tasks. On macOS, Ctrl means Command." />
       <Card>
         <CardHeader>

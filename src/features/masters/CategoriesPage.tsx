@@ -31,6 +31,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import {
   BulkDeleteDialog,
   TableSelectionToolbar,
+  toggleRowSelectionFromClick,
   useRowSelection,
   useTableActionShortcuts,
 } from "@/components/tables/RowSelection";
@@ -143,6 +144,8 @@ export function CategoriesPage() {
                 {categories.map((category) => (
                   <TableRow
                     key={category.id}
+                    onClick={(event) => toggleRowSelectionFromClick(event, () => toggle(category.name))}
+                    className="cursor-pointer"
                     data-state={
                       selectedIds.includes(category.name)
                         ? "selected"

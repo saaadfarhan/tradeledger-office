@@ -45,6 +45,9 @@ function Table({
   defaultSort,
   sorting = true,
   preserveOrder = false,
+  sortWithinSingleGroup = false,
+  groupStartIndices = [],
+  suppressRepeatedColumns = [],
   ...props
 }: React.ComponentProps<"table"> & {
   managed?: boolean;
@@ -56,6 +59,9 @@ function Table({
   defaultSort?: TableSort;
   sorting?: boolean;
   preserveOrder?: boolean;
+  sortWithinSingleGroup?: boolean;
+  groupStartIndices?: number[];
+  suppressRepeatedColumns?: string[];
 }) {
   const [filter, setFilter] = React.useState("")
   const [page, setPage] = React.useState(0)
@@ -168,6 +174,25 @@ function Table({
     if (!sorting || preserveOrder || !sort) return dataRows
     const header = sortableHeaders.find((candidate) => candidate.key === sort.key && candidate.sortable)
     if (!header) return dataRows
+    if (groupStartIndices.length) {
+      const starts = new Set(groupStartIndices.filter((index) => index >= 0 && index < dataRows.length))
+      const groups: React.ReactNode[][] = []
+      let group: React.ReactNode[] = []
+      dataRows.forEach((row, index) => {
+        if (starts.has(index) && group.length) {
+          groups.push(group)
+          group = []
+        }
+        group.push(row)
+      })
+      if (group.length) groups.push(group)
+      groups.sort((a, b) => compareTableText(
+        rowText(cellsForRow(a[0])[header.index]),
+        rowText(cellsForRow(b[0])[header.index]),
+        sort.direction,
+      ))
+      return groups.flat()
+    }
     // Rows form a multi-row record only when they end with a summary marker.
     // Without markers every row is its own record; treating them as one group
     // would make sorting a no-op because there is only a single group to sort.
@@ -185,6 +210,17 @@ function Table({
     } else {
       for (const row of dataRows) groups.push([row])
     }
+    if (sortWithinSingleGroup && groups.length === 1 && groups[0].some(isSummaryGroupEnd)) {
+      const group = groups[0]
+      const summaryRows = group.filter(isSummaryGroupEnd)
+      const sortableRows = group.filter((row) => !isSummaryGroupEnd(row))
+      sortableRows.sort((aRow, bRow) => compareTableText(
+        rowText(cellsForRow(aRow)[header.index]),
+        rowText(cellsForRow(bRow)[header.index]),
+        sort.direction,
+      ))
+      return [...sortableRows, ...summaryRows]
+    }
     groups.sort((a, b) => {
       const aRow = a.find((row) => !isSummaryGroupEnd(row)) ?? a[0]
       const bRow = b.find((row) => !isSummaryGroupEnd(row)) ?? b[0]
@@ -196,7 +232,7 @@ function Table({
       )
     })
     return groups.flat()
-  }, [dataRows, preserveOrder, sorting, sort, sortableHeaders])
+  }, [dataRows, preserveOrder, sorting, sort, sortableHeaders, sortWithinSingleGroup, groupStartIndices])
   const onSort = (key: string) => {
     const header = sortableHeaders.find((candidate) => candidate.key === key)
     if (!header?.sortable) return
@@ -235,6 +271,36 @@ function Table({
   const visibleRows = matchingGroups
     .slice(currentPage * pageSize, (currentPage + 1) * pageSize)
     .flat()
+  const displayedRows = React.useMemo(() => {
+    if (!suppressRepeatedColumns.length) return visibleRows
+    const previousValues = new Map<string, string>()
+    return visibleRows.map((row) => {
+      if (!React.isValidElement<{ children?: React.ReactNode; "data-group-start"?: string }>(row) || row.type !== TableRow) {
+        if (isSummaryGroupEnd(row)) previousValues.clear()
+        return row
+      }
+      // A marked group start introduces a new record identity (for example an
+      // opening balance row), so values from the previous group must not hide
+      // this row's brand, category, or item.
+      if (row.props["data-group-start"] === "true") previousValues.clear()
+      let cellIndex = 0
+      const cells = React.Children.map(row.props.children, (cell) => {
+        if (!React.isValidElement<Record<string, unknown>>(cell) || cell.type !== TableCell) return cell
+        const column = sortableHeaders.find((header) => header.index === cellIndex)?.key
+        cellIndex++
+        if (!column || !suppressRepeatedColumns.includes(column)) return cell
+        const value = rowText(cell.props.children as React.ReactNode)
+        if (!value) return cell
+        const previous = previousValues.get(column)
+        previousValues.set(column, value)
+        return value === previous
+          ? React.cloneElement(cell as React.ReactElement<{ children?: React.ReactNode }>, {}, null)
+          : cell
+      })
+      if (isSummaryGroupEnd(row)) previousValues.clear()
+      return React.cloneElement(row, {}, cells)
+    })
+  }, [visibleRows, suppressRepeatedColumns, sortableHeaders])
   const noMatchRow = normalizedFilter && dataRows.length > 0 && matching.length === 0
     ? <TableRow><TableCell colSpan={Math.max(1, sortableHeaders.length)} className="h-20 text-center text-muted-foreground">No matching records. Clear the filter to see all records.</TableCell></TableRow>
     : null
@@ -243,7 +309,7 @@ function Table({
     if (child.type === TableBody) {
       const fallbackRow = noMatchRow ?? emptyRow
       const resultRows = matching.length
-        ? visibleRows
+        ? displayedRows
         : fallbackRow ? [fallbackRow] : []
       return React.cloneElement(child, {}, [...resultRows, ...pinnedSummaryRows])
     }

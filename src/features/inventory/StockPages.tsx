@@ -1,6 +1,7 @@
 import { officeBridge } from "@/api/officeBridge";
 import { useEffect, useState } from "react";
 import { Mdl2Icon } from "@/components/ui/mdl2-icon";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -32,17 +33,13 @@ import {
 import type {
   Item,
   ItemAttributes,
-  OpeningBalance,
   StockMovement,
 } from "@/types";
 import { PageHeader } from "@/components/layout/PageHeader";
-import { formatDate, formatMoney as money, formatQuantity, todayIsoDate as today } from "@/lib/formatters";
-import { BulkDeleteDialog, TableSelectionToolbar, useRowSelection, useTableActionShortcuts } from "@/components/tables/RowSelection";
-import { FormSectionHeading } from "@/components/forms/FormSectionHeading";
-import { DatePicker } from "@/components/forms/DatePicker";
+import { formatDate, formatQuantity } from "@/lib/formatters";
+import { BulkDeleteDialog, TableSelectionToolbar, toggleRowSelectionFromClick, useRowSelection, useTableActionShortcuts } from "@/components/tables/RowSelection";
 import {
   Field,
-  PakistaniNumberInput,
   PersistentSelectField,
   SearchableItemSelect,
 } from "@/components/forms/Fields";
@@ -50,11 +47,13 @@ import {
 export function LocationsPage({
   locations,
   movements,
+  items,
   onSave,
   onDelete,
 }: {
   locations: string[];
   movements: StockMovement[];
+  items: Item[];
   onSave: (name: string, originalName?: string) => Promise<void>;
   onDelete: (name: string) => Promise<void>;
 }) {
@@ -65,14 +64,31 @@ export function LocationsPage({
   const [deletingLocations, setDeletingLocations] = useState<string[]>([]);
   const rows = locations.map((name) => {
     const activity = movements.filter((movement) => movement.location === name);
+    const stockByItem = new Map<string, number>();
+    for (const movement of activity) {
+      stockByItem.set(
+        movement.itemCode,
+        (stockByItem.get(movement.itemCode) ?? 0) + movement.quantity,
+      );
+    }
+    const latestActivity = activity.reduce<StockMovement | null>(
+      (latest, movement) =>
+        !latest || movement.date > latest.date ||
+        (movement.date === latest.date && movement.id > latest.id)
+          ? movement
+          : latest,
+      null,
+    );
     return {
       name,
       movements: activity.length,
-      items: new Set(activity.map((movement) => movement.itemCode)).size,
-      balance: activity.reduce(
-        (total, movement) => total + movement.quantity,
-        0,
-      ),
+      stockItems: [...stockByItem.entries()]
+        .filter(([, quantity]) => quantity > 0)
+        .sort(([itemA], [itemB]) => itemA.localeCompare(itemB, undefined, { numeric: true }))
+        .map(([itemCode, quantity]) => ({ itemCode, quantity })),
+      items: [...stockByItem.values()].filter((quantity) => quantity > 0).length,
+      balance: [...stockByItem.values()].reduce((total, quantity) => total + quantity, 0),
+      latestActivity,
     };
   });
   const deletableLocationNames = rows.filter((row) => row.movements === 0).map((row) => row.name);
@@ -135,23 +151,35 @@ export function LocationsPage({
                 <TableRow>
                   <TableHead className="w-10"><Checkbox aria-label="Select all deletable locations" checked={deletableLocationNames.length > 0 && deletableLocationNames.every((id) => selectedIds.includes(id))} indeterminate={deletableLocationNames.some((id) => selectedIds.includes(id)) && !deletableLocationNames.every((id) => selectedIds.includes(id))} onCheckedChange={(checked) => toggleAll(checked)} /></TableHead>
                   <TableHead>Location</TableHead>
-                  <TableHead>Items</TableHead>
-                  <TableHead>Movements</TableHead>
-                  <TableHead>Net quantity</TableHead>
+                  <TableHead>Items in stock</TableHead>
+                  <TableHead>Stock on hand</TableHead>
+                  <TableHead>Last activity</TableHead>
                   <TableHead className="w-16" />
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {rows.map((row) => (
-                  <TableRow key={row.name} data-state={selectedIds.includes(row.name) ? "selected" : undefined}>
+                  <>
+                  <TableRow key={row.name} onClick={(event) => { if (row.movements === 0) toggleRowSelectionFromClick(event, () => toggle(row.name)); }} className={row.movements === 0 ? "cursor-pointer" : undefined} data-state={selectedIds.includes(row.name) ? "selected" : undefined}>
                     <TableCell><Checkbox aria-label={`Select ${row.name}`} disabled={row.movements > 0} checked={selectedIds.includes(row.name)} onCheckedChange={() => toggle(row.name)} /></TableCell>
                     <TableCell className="font-medium">{row.name}</TableCell>
-                    <TableCell className="tabular-nums">{row.items}</TableCell>
                     <TableCell className="tabular-nums">
-                      {row.movements}
+                      {row.items} item{row.items === 1 ? "" : "s"}
                     </TableCell>
-                    <TableCell className="tabular-nums">
-                      {formatQuantity(row.balance)}
+                    <TableCell className="font-medium tabular-nums">
+                      {formatQuantity(row.balance)} total units
+                    </TableCell>
+                    <TableCell>
+                      {row.latestActivity ? (
+                        <div className="flex flex-col">
+                          <span>{formatDate(row.latestActivity.date)} · {row.latestActivity.type}</span>
+                          <span className="text-xs text-muted-foreground">
+                            {row.latestActivity.document} · {row.latestActivity.itemCode} · {formatQuantity(Math.abs(row.latestActivity.quantity))} units
+                          </span>
+                        </div>
+                      ) : (
+                        <span className="text-muted-foreground">No stock activity</span>
+                      )}
                     </TableCell>
                     <TableCell>
                       <div className="flex justify-end gap-1">
@@ -171,7 +199,7 @@ export function LocationsPage({
                           variant="ghost"
                           size="icon-sm"
                           aria-label={`Delete ${row.name}`}
-                          title={row.movements ? `${row.movements} stock movements use this location` : `Delete ${row.name}`}
+                          title={row.movements ? `Cannot delete: ${row.movements} stock movements use this location` : `Delete ${row.name}`}
                           disabled={row.movements > 0}
                           onClick={() => setDeletingLocations([row.name])}
                         >
@@ -180,6 +208,30 @@ export function LocationsPage({
                       </div>
                     </TableCell>
                   </TableRow>
+                  {row.stockItems.length > 0 && (
+                    <TableRow key={`${row.name}-stock`}>
+                      <TableCell colSpan={6} className="bg-muted/30 px-8 py-3">
+                        <div className="grid gap-x-8 gap-y-1 sm:grid-cols-2 lg:grid-cols-3">
+                          {row.stockItems.map((item) => (
+                            <div key={item.itemCode} className="flex items-baseline justify-between gap-4 border-b border-border/60 py-1 text-sm">
+                              <Tooltip>
+                                <TooltipTrigger className="min-w-0 truncate text-left font-medium underline decoration-dotted underline-offset-2">
+                                  {item.itemCode}
+                                </TooltipTrigger>
+                                <TooltipContent className="grid gap-1">
+                                  <span><strong>Item:</strong> {items.find((candidate) => candidate.code === item.itemCode)?.description || "Unknown item"}</span>
+                                  <span><strong>Brand:</strong> {items.find((candidate) => candidate.code === item.itemCode)?.brands.join(", ") || "—"}</span>
+                                  <span><strong>Category:</strong> {items.find((candidate) => candidate.code === item.itemCode)?.categories.join(", ") || "—"}</span>
+                                </TooltipContent>
+                              </Tooltip>
+                              <span className="shrink-0 font-medium tabular-nums">{formatQuantity(item.quantity)} units</span>
+                            </div>
+                          ))}
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  )}
+                  </>
                 ))}
                 {!rows.length && (
                   <TableRow>
@@ -264,343 +316,6 @@ export function LocationsPage({
         </DialogContent>
       </Dialog>
       <BulkDeleteDialog ids={deletingLocations} label="location" onOpenChange={(open) => { if (!open) setDeletingLocations([]); }} onDelete={onDelete} onDeleted={(deleted) => setSelectedIds((current) => current.filter((id) => !deleted.includes(id)))} />
-    </section>
-  );
-}
-
-export function OpeningBalancesPage({
-  rows,
-  items,
-  locations,
-  onCreateLocation,
-  onDeleteLocation,
-  onRenameLocation,
-  onAdd,
-  onUpdate,
-  onDelete,
-}: {
-  rows: OpeningBalance[];
-  items: Item[];
-  locations: string[];
-  onCreateLocation?: (name: string) => Promise<void>;
-  onDeleteLocation?: (name: string) => Promise<void>;
-  onRenameLocation?: (oldName: string, newName: string) => Promise<void>;
-  onAdd: (value: {
-    itemCode: string;
-    location: string;
-    quantity: number;
-    date: string;
-    rate: number;
-  }) => Promise<void>;
-  onUpdate: (value: {
-    id: number;
-    itemCode: string;
-    location: string;
-    quantity: number;
-    date: string;
-    rate: number;
-  }) => Promise<void>;
-  onDelete: (id: number) => Promise<void>;
-}) {
-  const [itemCode, setItemCode] = useState("");
-  const [location, setLocation] = useState("");
-  const [quantity, setQuantity] = useState("");
-  const [date, setDate] = useState(today());
-  const [rate, setRate] = useState("");
-  const [editingOpeningId, setEditingOpeningId] = useState<number | null>(null);
-  const [deleteOpeningIds, setDeleteOpeningIds] = useState<string[]>([]);
-  const [saving, setSaving] = useState(false);
-  const [editorOpen, setEditorOpen] = useState(false);
-  useEffect(() => {
-    if (!editorOpen) return;
-    const frame = window.requestAnimationFrame(() =>
-      document.getElementById("opening-item")?.focus(),
-    );
-    return () => window.cancelAnimationFrame(frame);
-  }, [editorOpen]);
-  useEffect(() => {
-    if (location && !locations.includes(location)) setLocation("");
-  }, [location, locations]);
-  function resetEditor() {
-    setEditingOpeningId(null);
-    setItemCode("");
-    setLocation("");
-    setQuantity("");
-    setDate(today());
-    setRate("");
-  }
-  function beginEdit(row: OpeningBalance) {
-    setEditingOpeningId(row.id);
-    setItemCode(row.itemCode);
-    setLocation(row.location);
-    setQuantity(String(row.quantity));
-    setDate(row.date);
-    setRate(String(Math.round(row.rate)));
-    setEditorOpen(true);
-  }
-  const rowIds = rows.map((row) => String(row.id));
-  const { selectedIds, setSelectedIds, toggle, toggleAll } = useRowSelection(rowIds);
-  useTableActionShortcuts(selectedIds, (selected) => {
-    const row = rows.find((candidate) => String(candidate.id) === selected);
-    if (row) beginEdit(row);
-  }, setDeleteOpeningIds);
-  async function submit(addAnother = false) {
-    setSaving(true);
-    try {
-      const value = {
-        itemCode,
-        location,
-        quantity: Number(quantity),
-        date,
-        rate: Number(rate),
-      };
-      if (editingOpeningId !== null) {
-        await onUpdate({ ...value, id: editingOpeningId });
-        toast.success("Opening balance updated");
-      } else {
-        await onAdd(value);
-      }
-      if (addAnother && editingOpeningId === null) {
-        resetEditor();
-        window.requestAnimationFrame(() =>
-          document.getElementById("opening-item")?.focus(),
-        );
-      } else {
-        setEditorOpen(false);
-      }
-    } catch (error) {
-      toast.error(
-        error instanceof Error
-          ? error.message
-          : "Could not add opening balance",
-      );
-    } finally {
-      setSaving(false);
-    }
-  }
-  return (
-    <section className="flex flex-col gap-4">
-      <PageHeader
-        title="Item Opening Balances"
-        description="Record starting stock as an auditable inventory movement."
-      />
-      <Card>
-        <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="min-w-0">
-            <CardTitle className="text-base">
-              Recorded opening movements
-            </CardTitle>
-            <CardDescription>
-              {rows.length} entry{rows.length === 1 ? "" : "ies"} · each saved
-              entry contributes to location stock
-            </CardDescription>
-          </div>
-          <Button
-            data-operator-new
-            title="Add opening balance (Ctrl+N)"
-            onClick={() => {
-              resetEditor();
-              setEditorOpen(true);
-            }}
-            disabled={!items.length}
-          >
-            <Mdl2Icon name="add" data-icon="inline-start" />
-            Add opening balance
-          </Button>
-        </CardHeader>
-        <CardContent className="grid gap-3">
-          <TableSelectionToolbar count={selectedIds.length} onClear={() => setSelectedIds([])} onDelete={() => setDeleteOpeningIds(selectedIds)} />
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead className="w-10"><Checkbox aria-label="Select all opening balances" checked={rowIds.length > 0 && rowIds.every((id) => selectedIds.includes(id))} indeterminate={rowIds.some((id) => selectedIds.includes(id)) && !rowIds.every((id) => selectedIds.includes(id))} onCheckedChange={(checked) => toggleAll(checked)} /></TableHead>
-                <TableHead>Date</TableHead>
-                <TableHead>Item</TableHead>
-                <TableHead>Location</TableHead>
-                <TableHead>Quantity</TableHead>
-                <TableHead>Rate</TableHead>
-                <TableHead>Amount</TableHead>
-                <TableHead className="w-24" />
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {rows.map((row) => (
-                <TableRow key={row.id} data-state={selectedIds.includes(String(row.id)) ? "selected" : undefined}>
-                  <TableCell><Checkbox aria-label={`Select opening balance ${row.id}`} checked={selectedIds.includes(String(row.id))} onCheckedChange={() => toggle(String(row.id))} /></TableCell>
-                  <TableCell>{formatDate(row.date)}</TableCell>
-                  <TableCell>
-                    {row.itemCode} — {row.itemDescription ?? "Unknown item"}
-                  </TableCell>
-                  <TableCell>{row.location}</TableCell>
-                  <TableCell className="tabular-nums">{formatQuantity(row.quantity)}</TableCell>
-                  <TableCell className="tabular-nums">
-                    {money(row.rate)}
-                  </TableCell>
-                  <TableCell className="tabular-nums">
-                    {money(row.amount)}
-                  </TableCell>
-                  <TableCell>
-                    <div className="flex justify-end gap-1">
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        aria-label={`Edit opening balance ${row.id}`}
-                        onClick={() => beginEdit(row)}
-                      >
-                        <Mdl2Icon name="edit" />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        aria-label={`Delete opening balance ${row.id}`}
-                        onClick={() => setDeleteOpeningIds([String(row.id)])}
-                      >
-                        <Mdl2Icon name="delete" />
-                      </Button>
-                    </div>
-                  </TableCell>
-                </TableRow>
-              ))}
-              {!rows.length && (
-                <TableRow>
-                  <TableCell
-                    colSpan={8}
-                    className="h-20 text-center text-muted-foreground"
-                  >
-                    No opening balances recorded.
-                  </TableCell>
-                </TableRow>
-              )}
-            </TableBody>
-          </Table>
-        </CardContent>
-      </Card>
-      <Dialog
-        open={editorOpen}
-        onOpenChange={(open) => {
-          setEditorOpen(open);
-        }}
-      >
-        <DialogContent className="flex max-h-[90vh] w-[min(92vw,48rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-none">
-          <DialogHeader className="border-b px-6 py-5">
-            <DialogTitle>
-              {editingOpeningId === null
-                ? "Add opening stock"
-                : "Edit opening stock"}
-            </DialogTitle>
-            <DialogDescription>
-              {editingOpeningId === null
-                ? "Rate is automatically taken from the selected item’s current purchase rate. Quantity must be positive."
-                : "Update the opening movement. Changes cannot reduce stock below zero."}
-            </DialogDescription>
-          </DialogHeader>
-          <form
-            onSubmit={(event) => { event.preventDefault(); void submit(); }}
-            className="flex min-h-0 flex-1 flex-col"
-          >
-            <FieldGroup className="grid min-h-0 flex-1 content-start grid-cols-1 gap-4 overflow-y-auto p-6 sm:grid-cols-2">
-              <FormSectionHeading title="Item details" />
-              <Field label="Item" id="opening-item" required>
-                <SearchableItemSelect
-                  id="opening-item"
-                  value={itemCode}
-                  onChange={(value) => {
-                    const item = items.find(
-                      (candidate) => candidate.code === value,
-                    );
-                    setItemCode(value);
-                    setRate(item ? String(Math.round(item.purchaseRate)) : "");
-                  }}
-                  items={items}
-                  placeholder="Select an item"
-                  emptyHint="Add the product first on the Items page, then return here."
-                />
-              </Field>
-              <PersistentSelectField
-                label="Location"
-                id="opening-location"
-                value={location}
-                onChange={setLocation}
-                searchable
-                emptyHint={onCreateLocation ? "Add a location to continue." : "Ask an administrator with Locations access to create a location."}
-                options={locations}
-                onAdd={onCreateLocation}
-                onDeleteOption={onDeleteLocation}
-                onRenameOption={onRenameLocation}
-                addDescription="Save this location for future stock records and challans."
-              />
-              <FormSectionHeading title="Opening balance details" />
-              <Field label="Opening quantity" id="opening-quantity">
-                <Input
-                  id="opening-quantity"
-                  type="number"
-                  min="0.000001"
-                  step="any"
-                  required
-                  value={quantity}
-                  onChange={(event) => setQuantity(event.target.value)}
-                />
-              </Field>
-              <Field label="Date" id="opening-date">
-                <DatePicker
-                  id="opening-date"
-                  value={date}
-                  onChange={setDate}
-                  required
-                />
-              </Field>
-              <Field label="Opening rate" id="opening-rate">
-                <PakistaniNumberInput
-                  id="opening-rate"
-                  disabled={editingOpeningId === null}
-                  required
-                  value={rate}
-                  onChange={setRate}
-                  placeholder="Selected item rate"
-                />
-              </Field>
-            </FieldGroup>
-            <DialogFooter className="mt-0 flex-row justify-end border-t px-6 py-5 pb-6">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => {
-                  setEditorOpen(false);
-                }}
-              >
-                Cancel
-              </Button>
-              <Button
-                className={editingOpeningId === null ? "sr-only" : undefined}
-                tabIndex={editingOpeningId === null ? -1 : undefined}
-                data-operator-save
-                title="Save opening balance (Ctrl+S)"
-                type="submit"
-                disabled={
-                  saving ||
-                  !items.length ||
-                  !itemCode ||
-                  !location ||
-                  !date ||
-                  rate === ""
-                }
-              >
-                {saving
-                  ? "Saving…"
-                  : editingOpeningId === null
-                    ? "Save opening balance"
-                    : "Save changes"}
-              </Button>
-              {editingOpeningId === null && (
-                <Button type="button" variant="secondary" data-operator-save-and-add onClick={() => void submit(true)} disabled={saving || !itemCode || !location || !date || rate === ""}>
-                  {saving ? "Saving…" : "Save and add another"}
-                </Button>
-              )}
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
-      <BulkDeleteDialog ids={deleteOpeningIds} label="opening balance" onOpenChange={(open) => { if (!open) setDeleteOpeningIds([]); }} onDelete={(id) => onDelete(Number(id))} onDeleted={(deleted) => setSelectedIds((current) => current.filter((id) => !deleted.includes(id)))} />
     </section>
   );
 }

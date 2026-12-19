@@ -35,7 +35,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import type { Account, Item } from "@/types";
+import type { Account, Item, ItemAttributes } from "@/types";
 import { ConfirmActionDialog } from "@/components/feedback/ConfirmActionDialog";
 import { FormSectionHeading } from "@/components/forms/FormSectionHeading";
 import { formatMoney as money, formatQuantity } from "@/lib/formatters";
@@ -425,9 +425,10 @@ export function ItemsTable({
   ) => Promise<void>;
   onDelete: (code: string) => Promise<void>;
 }) {
-  const [itemAttributes, setItemAttributes] = useState({
+  const [itemAttributes, setItemAttributes] = useState<ItemAttributes>({
     brands: [] as string[],
     categories: [] as string[],
+    units: [] as string[],
   });
   useEffect(() => {
     void officeBridge.items
@@ -462,7 +463,6 @@ export function ItemsTable({
   const itemRecords: Array<Record<string, string>> = [];
   const itemBaselines: Array<Record<string, unknown>> = [];
   const itemTreeControls: TreeRowControl[] = [];
-  const visibleItemCodes = new Set<string>();
   const normalizedQuery = query.trim().toLocaleLowerCase();
   const pushGroup = (
     key: string,
@@ -508,7 +508,6 @@ export function ItemsTable({
       const visibleItems = normalizedQuery && !brandMatches && !categoryMatches
         ? matchingItems
         : category.items;
-      for (const item of visibleItems) visibleItemCodes.add(item.code);
       return [{
         category,
         items: visibleItems,
@@ -614,7 +613,6 @@ export function ItemsTable({
       records={itemRecords}
       baselineRecords={itemBaselines}
       treeRows={itemTreeControls}
-      recordCount={visibleItemCodes.size}
       treeDescription="Brand → Category → Item. The columns show details for item rows."
       onCreateLocation={onCreateLocation}
       onDeleteLocation={onDeleteLocation}
@@ -641,6 +639,16 @@ export function ItemsTable({
           optionKind: "category",
           options: itemAttributes.categories,
           searchable: true,
+        },
+        {
+          key: "unit",
+          label: "Unit",
+          type: "persisted-select",
+          optionKind: "unit",
+          options: itemAttributes.units ?? [],
+          searchable: true,
+          required: true,
+          defaultValue: "Unit",
         },
         {
           key: "description",
@@ -742,6 +750,13 @@ export function ItemsTable({
         const attributes = await officeBridge.items.renameCategory(oldName, newName);
         setItemAttributes(attributes);
       }}
+      onDeleteUnit={async (name) => {
+        if (!window.confirm(`Delete “${name}” from the saved unit list? Existing item and challan values remain unchanged.`)) return;
+        setItemAttributes(await officeBridge.items.deleteUnit(name));
+      }}
+      onRenameUnit={async (oldName, newName) => {
+        setItemAttributes(await officeBridge.items.renameUnit(oldName, newName));
+      }}
       onRenameItemName={async (oldName, newName) => {
         const matchingItems = catalogItems.filter(
           (item) => item.description.trim().toLocaleLowerCase() === oldName.trim().toLocaleLowerCase(),
@@ -787,7 +802,7 @@ type EditorField = {
     | "persisted-select"
     | "persisted-multi-select";
   numberFormat?: "pakistani";
-  optionKind?: "brand" | "category";
+  optionKind?: "brand" | "category" | "unit";
   searchable?: boolean;
   saveOnLast?: boolean;
   auto?: boolean;
@@ -890,10 +905,11 @@ export function MasterTable({
   onRenameBrand,
   onDeleteCategory,
   onRenameCategory,
+  onDeleteUnit,
+  onRenameUnit,
   onDeleteItemName,
   onRenameItemName,
   treeRows,
-  recordCount,
   treeDescription,
   treeActions,
   toolbarStart,
@@ -915,7 +931,7 @@ export function MasterTable({
     baseline?: Record<string, unknown>,
   ) => Promise<void>;
   onDelete: (code: string) => Promise<void>;
-  onCreateOption?: (kind: "brand" | "category", value: string) => Promise<void>;
+  onCreateOption?: (kind: "brand" | "category" | "unit", value: string) => Promise<void>;
   onCreateLocation?: (name: string) => Promise<void>;
   onDeleteLocation?: (name: string) => Promise<void>;
   onRenameLocation?: (oldName: string, newName: string) => Promise<void>;
@@ -923,10 +939,11 @@ export function MasterTable({
   onRenameBrand?: (oldName: string, newName: string) => Promise<void | boolean>;
   onDeleteCategory?: (category: string) => Promise<void>;
   onRenameCategory?: (oldName: string, newName: string) => Promise<void | boolean>;
+  onDeleteUnit?: (unit: string) => Promise<void>;
+  onRenameUnit?: (oldName: string, newName: string) => Promise<void | boolean>;
   onDeleteItemName?: (name: string) => Promise<void>;
   onRenameItemName?: (oldName: string, newName: string) => Promise<void | boolean>;
   treeRows?: TreeRowControl[];
-  recordCount?: number;
   treeDescription?: string;
   treeActions?: React.ReactNode;
   toolbarStart?: React.ReactNode;
@@ -1108,9 +1125,6 @@ export function MasterTable({
   const selectableRowCodes = rows
     .filter((row) => treeRows?.find((control) => control.code === row[0])?.kind !== "group")
     .map((row) => row[0]);
-  const displayedRecordCount = recordCount ?? (treeRows
-    ? treeRows.filter((control) => control.kind !== "group").length
-    : rows.length);
   const selectedRecord =
     selectedCodes.length === 1
       ? records.find((record) => record.code === selectedCodes[0])
@@ -1121,10 +1135,7 @@ export function MasterTable({
         <CardHeader className="flex flex-row items-center justify-between gap-3 space-y-0">
           <div className="min-w-0">
             <CardTitle className="text-base">{title}</CardTitle>
-            <CardDescription>
-              {displayedRecordCount} record{displayedRecordCount === 1 ? "" : "s"}
-              {treeDescription && <> · {treeDescription}</>}
-            </CardDescription>
+            {treeDescription && <CardDescription>{treeDescription}</CardDescription>}
           </div>
           <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
             {selectedCodes.length > 0 ? (
@@ -1568,6 +1579,8 @@ export function MasterTable({
                           ? onDeleteOption
                           : field.optionKind === "category"
                             ? onDeleteCategory
+                            : field.optionKind === "unit"
+                              ? onDeleteUnit
                             : field.key === "description"
                               ? onDeleteItemName
                               : undefined
@@ -1577,6 +1590,8 @@ export function MasterTable({
                           ? onRenameBrand
                           : field.optionKind === "category"
                             ? onRenameCategory
+                            : field.optionKind === "unit"
+                              ? onRenameUnit
                             : field.key === "description"
                               ? onRenameItemName
                               : undefined

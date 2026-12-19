@@ -38,7 +38,7 @@ import {
 } from "@/features/printing/PrintDocument";
 import { requestPrint } from "@/features/printing/request-print";
 import { Checkbox } from "@/components/ui/checkbox";
-import { BulkDeleteDialog, TableSelectionToolbar, useRowSelection, useTableActionShortcuts } from "@/components/tables/RowSelection";
+import { BulkDeleteDialog, TableSelectionToolbar, toggleRowSelectionFromClick, useRowSelection, useTableActionShortcuts } from "@/components/tables/RowSelection";
 import {
   Field,
   FormSelect,
@@ -962,7 +962,7 @@ export function VoucherEntryPage({
                   const expanded = expandedVouchers.has(voucher.number);
                   return (
                     <Fragment key={voucher.number}>
-                    <TableRow data-state={selectedIds.includes(voucher.number) ? "selected" : undefined}>
+                    <TableRow onClick={(event) => toggleRowSelectionFromClick(event, () => toggle(voucher.number))} className="cursor-pointer" data-state={selectedIds.includes(voucher.number) ? "selected" : undefined}>
                       <TableCell><Checkbox aria-label={`Select voucher ${voucher.number}`} checked={selectedIds.includes(voucher.number)} onCheckedChange={() => toggle(voucher.number)} /></TableCell>
                       <TableCell className="whitespace-nowrap">{formatDate(voucher.date)}</TableCell>
                       <TableCell className="font-medium">

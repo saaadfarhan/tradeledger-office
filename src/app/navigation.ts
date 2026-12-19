@@ -4,7 +4,6 @@ export type Page =
   | "accounts"
   | "items"
   | "locations"
-  | "opening"
   | "transfer"
   | "purchase"
   | "sale"
@@ -26,7 +25,6 @@ export const pageNames: Record<Page, string> = {
   accounts: "Chart of Accounts",
   items: "Items",
   locations: "Locations",
-  opening: "Item Opening Balances",
   transfer: "Transfer",
   purchase: "Purchase Challans",
   sale: "Sale Challans",
@@ -55,7 +53,6 @@ export const permissionPages: Page[] = [
   "accounts",
   "items",
   "locations",
-  "opening",
   "transfer",
   "cheques",
   "purchase",

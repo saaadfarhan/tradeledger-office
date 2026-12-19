@@ -18,6 +18,42 @@ solve content-discovery problems this app does not have.
    Windows where the platform exposes them; the app only stores overrides.
 5. **Restraint over novelty.** 2px radii, square iconography, and a single
    content transition.
+6. **Work before decoration.** Each screen starts with the operator's next
+   decision or action. Metrics and reference data support that task instead of
+   competing with it.
+7. **Keep workflow context together.** Related commands, status, and records
+   stay in one workspace. A user should not have to visit several sections to
+   understand what just happened or begin the next transaction.
+
+## Desktop workflow guidance
+
+The original UWP guidance is broad and does not define patterns for a dense,
+keyboard-driven business application. Use these product rules to fill that gap:
+
+- **Overview is a work surface.** Lead with the most frequent permitted tasks
+  (purchase, sale, payment/receipt). Follow with a compact operational summary,
+  then recent records and trends. Do not use a generic greeting or company
+  profile as the main content.
+- **Make the next action explicit.** Give the most common task a clear primary
+  command. Keep less frequent setup and administration commands secondary.
+  Respect page permissions when showing commands and their data.
+- **Preserve context across navigation.** Page titles, selected navigation
+  items, list filters, and record identity should make the current location
+  clear. Navigation contains destinations only; commands that act on the
+  current page belong in its command bar.
+- **Use density intentionally.** Prefer aligned summary values, compact
+  section headers, and readable tables over one card per metric. Group content
+  only when it represents a distinct task or information region.
+- **Design for mouse and keyboard together.** Keep visible focus, useful
+  shortcuts, row selection, and practical hit targets. Hover may reveal
+  information but must not be required to discover or operate a command.
+- **Use adaptive workspace regions.** At wide sizes, place complementary
+  information side by side (for example, recent activity beside a trend). At
+  narrow sizes, stack those regions in task order and keep the primary commands
+  near the page heading.
+- **Show data states honestly.** Distinguish no activity from unavailable or
+  still-loading data. Empty states should explain the next useful action when
+  the user has permission to take it.
 
 ## Tokens
 
@@ -127,9 +163,13 @@ require layout changes.
 
 ## Print
 
-Printed documents intentionally switch to Arial and black-on-white for
-legibility and ink economy. The Metro identity is a screen language, not a
-document language.
+Printed documents follow the same Windows 10 language as the screen, strictly
+in black and white. They use the Segoe UI (Selawik fallback) type ramp, so
+hierarchy comes from size and weight: regular titles, semibold captions and
+table headers, tabular numerals. Structure is flat: 1px black rules, horizontal
+list-style table dividers instead of a full grid, 2px corners on framed blocks,
+no tinted header fills, no zebra striping, and no accent colour. Logos are
+desaturated before printing. The preview is WYSIWYG with the monochrome sheet.
 
 ## Intentional omissions
 
@@ -143,6 +183,7 @@ document language.
    `src/app/navigation.ts`.
 2. Add the page to a group in `navigationGroups` in `src/app/App.tsx`.
 3. Use `PageHeader` with an optional `commandBar`.
-4. Use `Card` + `CardContent` for sections, `Table` for record lists, and
-   `ToggleSwitch`/`Select`/`Field` for settings.
+4. Choose regions by task and information relationship. Use `Table` for record
+   lists; use a bordered panel only when it separates a distinct task or
+   information region. Avoid one card per value or control.
 5. Use `Mdl2Icon` rather than importing an icon library directly.

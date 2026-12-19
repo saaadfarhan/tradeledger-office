@@ -95,7 +95,7 @@ export function CompanyProfilePage({
   return (
     <section
       className={cn(
-        "mx-auto flex w-full min-w-0 flex-col max-w-5xl",
+        "win10-page mx-auto flex w-full min-w-0 flex-col max-w-5xl",
         onboarding ? "gap-3" : "gap-4 sm:gap-6",
       )}
     >

@@ -1,6 +1,7 @@
 export type AppKeybindingAction =
   | "search"
   | "globalSearch"
+  | "finalCostUtility"
   | "focusSearch"
   | "closeDialog"
   | "newRecord"
@@ -35,6 +36,7 @@ export const APP_KEYBINDINGS: Array<{
     description: "Open navigation commands",
   },
   { keys: "Ctrl+Shift+F", action: "globalSearch", description: "Open and focus global record search" },
+  { keys: "Ctrl+Shift+L", action: "finalCostUtility", description: "Open the challan final cost checker" },
   { keys: "Ctrl+F", action: "focusSearch", description: "Focus the current page’s search or filter, when available" },
   { keys: "Esc", action: "closeDialog", description: "Close the active dialog or panel when allowed" },
   { keys: "Ctrl+N", action: "newRecord", description: "Start a new record where creation is available" },
@@ -88,6 +90,8 @@ export function matchAppKeybinding(
     return "search";
   if (modifier && !event.altKey && key === "f" && event.shiftKey)
     return "globalSearch";
+  if (modifier && !event.altKey && key === "l" && event.shiftKey)
+    return "finalCostUtility";
   if (modifier && !event.altKey && !event.shiftKey && key === "f") return "focusSearch";
   if (modifier && !event.altKey && !event.shiftKey && key === "n") return "newRecord";
   if (modifier && !event.altKey && !event.shiftKey && key === "s") return "saveRecord";

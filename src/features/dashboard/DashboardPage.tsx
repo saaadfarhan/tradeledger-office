@@ -50,7 +50,7 @@ export function DashboardPage({
     day: "2-digit",
     month: "2-digit",
     year: "numeric",
-  }).format(now);
+  }).format(now).replaceAll("/", "-");
   const localTime = new Intl.DateTimeFormat(undefined, {
     hour: "2-digit",
     minute: "2-digit",
@@ -88,33 +88,45 @@ export function DashboardPage({
   const chartMax = Math.max(0, ...week.flatMap((day) => [day.sales, day.purchases]));
   const hasWeekActivity = chartMax > 0;
   return (
-    <section className="flex flex-col gap-5">
-      <header className="flex flex-col justify-between gap-4 border-b border-border/70 pb-5 sm:flex-row sm:items-start">
-          <div className="min-w-0">
-            <p className="text-sm font-medium text-muted-foreground">{localDate} · {localTime}</p>
-            <h1 className="font-heading mt-1 text-3xl font-normal tracking-tight">Hello, {username}</h1>
-            <p className="mt-1.5 text-base text-muted-foreground">Your office activity at a glance.</p>
-          </div>
-          <div className="w-full min-w-0 sm:w-[min(30rem,48%)]">
-            <CompanyBusinessCard company={company} logo={logo} />
-          </div>
+    <section className="win10-page flex flex-col gap-6">
+      <header className="flex flex-col justify-between gap-4 border-b border-border pb-4 sm:flex-row sm:items-end">
+        <div className="min-w-0">
+          <p className="text-sm text-muted-foreground">{localDate} · {localTime}</p>
+          <h1 className="font-heading mt-1 text-3xl font-normal tracking-tight">Good day, {username}</h1>
+          <p className="mt-1 text-base text-muted-foreground">Choose a task to continue today’s work.</p>
+        </div>
+        <div className="max-w-sm border-l-2 border-primary pl-3">
+          <CompanyBusinessCard company={company} logo={logo} />
+        </div>
       </header>
-      <section aria-label="Office summary" className={`grid gap-3 sm:grid-cols-2 ${stats.length >= 4 ? "xl:grid-cols-4" : "xl:grid-cols-3"}`}>
-        {stats.map(({ label, value, icon, note }, index) => (
-          <Card key={label} className="transition-colors hover:border-primary/25">
-            <CardContent className="flex items-center justify-between gap-4 p-5 sm:p-6">
-              <div className="min-w-0">
-                <p className="text-base text-muted-foreground">{label}</p>
-                <p className="mt-2 truncate text-2xl font-semibold tracking-tight tabular-nums">{value}</p>
-                <p className="mt-1 text-sm text-muted-foreground">{note ?? "Today"}</p>
-              </div>
-              <div className={`grid size-12 shrink-0 place-items-center rounded-[2px] [&_[data-mdl2-icon]]:translate-y-0 ${index === 1 ? "bg-accent text-accent-foreground" : index === 0 ? "bg-primary/10 text-primary" : "bg-muted text-muted-foreground"}`}>
-                <Mdl2Icon name={icon} />
-              </div>
-            </CardContent>
-          </Card>
-        ))}
+      <section aria-labelledby="start-work-heading" className="space-y-3">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 id="start-work-heading" className="text-xl font-normal">Start a task</h2>
+          <span className="text-sm text-muted-foreground">Common office work</span>
+        </div>
+        <div className="grid gap-px border border-border bg-border sm:grid-cols-2 xl:grid-cols-4">
+          {[
+            { page: "purchase" as const, label: "New purchase", detail: "Record stock received", icon: "download" as Mdl2GlyphName },
+            { page: "sale" as const, label: "New sale", detail: "Record goods sold", icon: "upload" as Mdl2GlyphName },
+            { page: "payment" as const, label: "Payment / receipt", detail: "Record money movement", icon: "walletCards" as Mdl2GlyphName },
+            { page: "cheques" as const, label: "Cheque detail", detail: "Review cheque activity", icon: "document" as Mdl2GlyphName },
+          ].filter(({ page }) => allowedPages.includes(page)).map(({ page, label, detail, icon }, index) => (
+            <Button key={page} data-nav-page={page} data-nav-label={label} variant="ghost" className={`group h-auto min-h-20 justify-start gap-4 rounded-none px-4 py-3 text-left sm:px-5 ${index === 0 ? "bg-primary text-primary-foreground hover:bg-primary/90" : "bg-card hover:bg-accent"}`} onClick={() => onNavigate(page)}>
+              <span className={`grid size-10 shrink-0 place-items-center ${index === 0 ? "bg-primary-foreground/15" : "bg-muted text-foreground"}`}><Mdl2Icon name={icon} /></span>
+              <span className="grid min-w-0 gap-1"><span className="font-semibold">{label}</span><span className={`text-sm font-normal ${index === 0 ? "text-primary-foreground/80" : "text-muted-foreground"}`}>{detail}</span></span>
+              <Mdl2Icon name="chevronRight" className={`ml-auto shrink-0 ${index === 0 ? "text-primary-foreground/80" : "text-muted-foreground"}`} />
+            </Button>
+          ))}
+        </div>
       </section>
+      {stats.length > 0 && <section aria-label="Office summary" className={`grid border-y border-border sm:grid-cols-2 ${stats.length >= 4 ? "xl:grid-cols-4" : "xl:grid-cols-3"}`}>
+        {stats.map(({ label, value, icon, note }, index) => (
+          <div key={label} className={`flex min-w-0 items-center gap-4 py-4 ${index > 0 ? "border-border sm:border-l sm:pl-5" : ""} ${index > 0 ? "pl-0" : ""}`}>
+            <span className="grid size-9 shrink-0 place-items-center bg-muted text-muted-foreground"><Mdl2Icon name={icon} /></span>
+            <div className="min-w-0"><p className="text-sm text-muted-foreground">{label}{note ? ` · ${note}` : " · Today"}</p><p className="mt-0.5 truncate text-xl font-semibold tabular-nums">{value}</p></div>
+          </div>
+        ))}
+      </section>}
       {(allowedPages.includes("sale") || allowedPages.includes("purchase")) && <Card size="sm">
         <CardHeader><CardTitle className="text-base">{allowedPages.includes("sale") && allowedPages.includes("purchase") ? "Sales and purchases" : allowedPages.includes("sale") ? "Sales activity" : "Purchase activity"} · last 7 days</CardTitle><CardDescription>Daily totals from posted challans.</CardDescription></CardHeader>
         <CardContent>
@@ -160,7 +172,7 @@ export function DashboardPage({
         </Card>
       )}
       {dashboard?.canSeeRecent && (
-        <section className="grid gap-3 xl:grid-cols-[1.5fr_1fr]">
+        <section className="grid gap-3">
           <Card>
             <CardHeader>
               <CardTitle className="text-base">Recent challans</CardTitle>
@@ -208,48 +220,6 @@ export function DashboardPage({
               </Table>
             </CardContent>
           </Card>
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-base">Quick actions</CardTitle>
-              <CardDescription>Start a common office task.</CardDescription>
-            </CardHeader>
-            <CardContent className="grid gap-2 sm:grid-cols-2 xl:grid-cols-1">
-              {[
-                {
-                  page: "purchase" as const,
-                  label: "New purchase challan",
-                  icon: "download" as Mdl2GlyphName,
-                },
-                {
-                  page: "sale" as const,
-                  label: "New sale challan",
-                  icon: "upload" as Mdl2GlyphName,
-                },
-                {
-                  page: "accounts" as const,
-                  label: "Manage accounts",
-                  icon: "building" as Mdl2GlyphName,
-                },
-                {
-                  page: "items" as const,
-                  label: "Manage items",
-                  icon: "package" as Mdl2GlyphName,
-                },
-              ]
-                .filter(({ page }) => allowedPages.includes(page))
-                .map(({ page, label, icon }) => (
-                  <Button
-                    key={page}
-                    variant={page === "purchase" ? "default" : page === "sale" ? "secondary" : "outline"}
-                    className="justify-start gap-3 text-base"
-                    onClick={() => onNavigate(page)}
-                  >
-                    <Mdl2Icon name={icon} />
-                    {label}
-                  </Button>
-                ))}
-            </CardContent>
-          </Card>
         </section>
       )}
       {dashboard?.stockedItems != null && (
@@ -282,7 +252,7 @@ export function DashboardPage({
                 { page: "accounts" as const, label: "Create your account structure", count: dashboard.counts.accounts },
                 { page: "items" as const, label: "Add the items you handle", count: dashboard.counts.items },
               ].filter((task) => task.count === 0 && allowedPages.includes(task.page)).map((task) => (
-                <Button key={task.page} variant="outline" onClick={() => onNavigate(task.page)}>{task.label}</Button>
+                <Button key={task.page} variant="outline" data-nav-page={task.page} data-nav-label={task.label} onClick={() => onNavigate(task.page)}>{task.label}</Button>
               ))}
             </CardContent>
           </Card>

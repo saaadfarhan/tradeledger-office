@@ -1,6 +1,7 @@
 import type { OfficeBridge } from "@/types";
 import { invoke as invokeNative } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
+import { recordAppZoomAction } from "@/lib/app-zoom";
 
 type BridgeMethod = (...args: unknown[]) => unknown;
 
@@ -88,7 +89,14 @@ function makeForwarder(methodName: string): BridgeMethod {
       if (methodName === "app.canOpenDevTools") {
         return invoke<boolean>("app:can-open-devtools");
       }
-      if (methodName === "app.menuAction") return invoke<void>("app:menu-action", { action: args[0] });
+      if (methodName === "app.menuAction") {
+        return invoke<void>("app:menu-action", { action: args[0] }).then(
+          (result) => {
+            recordAppZoomAction(args[0]);
+            return result;
+          },
+        );
+      }
       if (methodName === "company.pathForFile") {
         return invoke<string | null>("company:path-for-file");
       }
@@ -101,6 +109,7 @@ function makeForwarder(methodName: string): BridgeMethod {
       if (methodName === "auth.setup") return invoke("auth:setup", { value: args[0] });
       if (methodName === "auth.logout") return invoke<void>("auth:logout");
       if (methodName === "security.unlockAdminTools") return invoke("security:unlock", { password: args[0] });
+      if (methodName === "security.lockAdminTools") return invoke<void>("security:lock-admin-tools");
       if (methodName === "security.configureAdminToolsPassword") return invokeMutation<void>("security:configure-admin-tools-password", { value: args[0] });
       if (methodName === "device.importCredential") return invoke("device:import-credential", { value: args[0] });
       if (methodName === "connection.get") return invoke("connection:get");
@@ -182,6 +191,8 @@ function makeForwarder(methodName: string): BridgeMethod {
       if (methodName === "items.deleteBrand") return invokeMutation("items:brand:delete", { name: args[0] });
       if (methodName === "items.renameCategory") return invokeMutation("items:category:rename", { oldName: args[0], newName: args[1] });
       if (methodName === "items.deleteCategory") return invokeMutation("items:category:delete", { name: args[0] });
+      if (methodName === "items.renameUnit") return invokeMutation("items:unit:rename", { oldName: args[0], newName: args[1] });
+      if (methodName === "items.deleteUnit") return invokeMutation("items:unit:delete", { name: args[0] });
       if (methodName === "items.save") return invokeMutation("items:save", { value: args[0] });
       if (methodName === "items.remove") return invokeMutation<void>("items:remove", { code: args[0] });
       if (methodName === "challans.list") return invoke("challans:list", { kind: args[0] });
@@ -216,6 +227,15 @@ function makeForwarder(methodName: string): BridgeMethod {
 
     if (typeof implementation !== "function") {
       throw new Error(`Electron office method is unavailable: ${methodName}`);
+    }
+
+    if (methodName === "app.menuAction") {
+      return Promise.resolve(implementation.apply(owner, args)).then(
+        (result) => {
+          recordAppZoomAction(args[0]);
+          return result;
+        },
+      );
     }
 
     return implementation.apply(owner, args);

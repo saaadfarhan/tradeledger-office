@@ -89,10 +89,34 @@ export function DatePicker({
               className={`min-w-0 flex-1 truncate text-left ${validSelectedDate ? "" : "text-muted-foreground"}`}
             >
               {validSelectedDate
-                ? format(validSelectedDate, "dd/MM/yyyy")
+                ? format(validSelectedDate, "dd-MM-yyyy")
                 : "Select date"}
             </span>
-            <Mdl2Icon name="calendar" />
+            <span className="ml-2 inline-flex h-6 shrink-0 items-center gap-2">
+              {validSelectedDate ? (
+                <span
+                  role="button"
+                  tabIndex={0}
+                  aria-label="Clear date"
+                  title="Clear date"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onChange("");
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      onChange("");
+                    }
+                  }}
+                  className="inline-flex size-6 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+                >
+                  <Mdl2Icon name="cancel" className="translate-y-0" />
+                </span>
+              ) : null}
+              <Mdl2Icon name="calendar" className="translate-y-0" />
+            </span>
           </Button>
         }
       />

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import type { MouseEvent } from "react";
 import { Mdl2Icon } from "@/components/ui/mdl2-icon";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -19,6 +20,20 @@ export function useRowSelection<T extends string | number>(ids: T[]) {
     );
   const toggleAll = (checked: boolean) => setSelectedIds(checked ? ids : []);
   return { selectedIds, setSelectedIds, toggle, toggleAll };
+}
+
+export function toggleRowSelectionFromClick(
+  event: MouseEvent<HTMLTableRowElement>,
+  toggle: () => void,
+) {
+  const target = event.target;
+  if (
+    target instanceof Element &&
+    target.closest("button, [role='checkbox'], a, input, select, textarea")
+  ) {
+    return;
+  }
+  toggle();
 }
 
 export function useTableActionShortcuts<T extends string | number>(

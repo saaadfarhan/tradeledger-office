@@ -43,7 +43,8 @@ test('stale account edits merge separate fields and reject overlapping changes',
   assert.deepEqual(store.listAccounts().find((account) => account.code === 'CASH'), {
     ...original, description: 'Cash account', openingBalance: 100,
     openingBalanceSide: 'DEBIT', phoneNo: '', ntnNumber: '', mobileNo: '',
-    gstNo: '', address: '',
+    gstNo: '', address: '', bankName: '', bankBranch: '', closingBalance: 100,
+    systemManaged: 0,
   })
   assert.throws(
     () => store.saveAccount({ ...original, description: 'Petty cash', __baseline: original }),
@@ -59,7 +60,9 @@ test('stale challan, voucher, and cheque edits preserve separate fields and reje
   store.saveAccount({ code: 'CASH', description: 'Cash' })
   store.saveItem({ code: 'ITEM', description: 'Item', unit: 'each', purchaseRate: 2, saleRate: 3 })
   store.saveLocation('Main')
-  store.saveBank({ code: 'BANK', name: 'Office Bank' })
+  store.saveAccount({ code: 'ASSETS', description: 'Assets' })
+  store.saveAccount({ code: 'BANKS', description: 'BANKS', parentCode: 'ASSETS' })
+  store.saveAccount({ code: 'BANK', description: 'Office Bank', parentCode: 'BANKS' })
 
   store.postChallan({ number: 'PUR-1', type: 'PURCHASE', date: '2026-10-20', party: 'PARTY', location: 'Main', lines: [{ itemCode: 'ITEM', quantity: 10 }] })
   const challanBaseline = store.listChallans()[0]
@@ -77,7 +80,7 @@ test('stale challan, voucher, and cheque edits preserve separate fields and reje
   assert.equal(store.listVouchers()[0].reference, 'REF-1')
   assert.throws(() => store.saveVoucher({ ...voucherBaseline, narration: 'Competing narration', update: true, __baseline: voucherBaseline }), /newer changes from another user.*narration/i)
 
-  store.saveCheque({ number: 'CHQ-1', bankCode: 'BANK', date: '2026-10-20', party: 'PARTY', amount: 100, status: 'PENDING', checkNumber: '001' })
+  store.saveCheque({ number: 'CHQ-1', bankAccountCode: 'BANK', date: '2026-10-20', party: 'PARTY', amount: 100, status: 'PENDING', checkNumber: '001' })
   const chequeBaseline = store.listCheques()[0]
   store.saveCheque({ ...chequeBaseline, party: 'CASH', __baseline: chequeBaseline })
   store.saveCheque({ ...chequeBaseline, amount: 200, __baseline: chequeBaseline })
@@ -207,6 +210,26 @@ test('challan additional rate percent is measured above the base rate', (t) => {
   assert.equal(sale.lines[0].discountPercent, 0)
 })
 
+test('saved item units can be managed and challan lines keep their unit', (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'purchase-sale-units-'))
+  const store = openOfficeDatabase(path.join(directory, 'office.sqlite'))
+  t.after(() => { store.close(); fs.rmSync(directory, { recursive: true, force: true }) })
+  store.saveAccount({ code: 'P', description: 'Party' })
+  store.saveLocation('Main')
+
+  assert.deepEqual(store.saveItemAttribute({ kind: 'unit', value: 'Carton' }).units, ['Carton'])
+  store.saveItem({ code: 'I', description: 'Item', unit: 'Carton', purchaseRate: 2, saleRate: 3 })
+  store.postChallan({ number: 'P-1', type: 'PURCHASE', date: '2026-10-19', party: 'P', location: 'Main', lines: [{ itemCode: 'I', quantity: 1 }] })
+  store.postChallan({ number: 'S-1', type: 'SALE', date: '2026-10-19', party: 'P', location: 'Main', lines: [{ itemCode: 'I', quantity: 1, unit: 'Pack' }] })
+  assert.equal(store.listChallans()[0].lines[0].unit, 'Pack')
+  assert.throws(() => store.deleteItemUnit('Carton'), /Change this unit on items/)
+
+  assert.ok(store.renameItemUnit('Carton', 'Case').units.includes('Case'))
+  assert.equal(store.listItems()[0].unit, 'Case')
+  store.saveItem({ code: 'I', description: 'Item', unit: 'Pack', purchaseRate: 2, saleRate: 3 })
+  assert.ok(!store.deleteItemUnit('Case').units.includes('Case'))
+})
+
 test('SQLite store refuses purchase deletion that would make remaining stock negative', (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'purchase-sale-stock-'))
   const store = openOfficeDatabase(path.join(directory, 'office.sqlite'))
@@ -328,7 +351,8 @@ test('opening stock and paired location transfers persist with safe validation',
   assert.equal(transfer.transferId, 'TRF-00001')
   assert.equal(store.getStock('I', 'Main'), 5)
   assert.equal(store.getStock('I', 'Shop'), 3)
-  assert.throws(() => store.transferStock({ itemCode: 'I', fromLocation: 'Main', toLocation: 'Shop', quantity: 6 }), /Insufficient stock/)
+  store.transferStock({ itemCode: 'I', fromLocation: 'Main', toLocation: 'Shop', quantity: 6 })
+  assert.equal(store.getStock('I', 'Main'), -1, 'transfers may record negative source stock')
   assert.throws(() => store.transferStock({ itemCode: 'I', fromLocation: 'Main', toLocation: 'Main', quantity: 1 }), /must differ/)
   const transfers = store.listStockMovements().filter((movement) => movement.document === transfer.transferId)
   assert.equal(transfers.length, 2, 'transfer creates a matching outbound and inbound movement')
@@ -548,7 +572,9 @@ test('updates and deletes preserve before/after JSON snapshots for ledgers and s
   store.saveAccount({ code: 'PARTY', description: 'Party' })
   store.saveAccount({ code: 'CASH', description: 'Cash' })
   store.saveLocation('Main')
-  store.saveBank({ code: 'BANK', name: 'Office Bank' })
+  store.saveAccount({ code: 'ASSETS', description: 'Assets' })
+  store.saveAccount({ code: 'BANKS', description: 'BANKS', parentCode: 'ASSETS' })
+  store.saveAccount({ code: 'BANK', description: 'Office Bank', parentCode: 'BANKS' })
   store.saveItem({ code: 'ITEM', description: 'Item', unit: 'each', purchaseRate: 2, saleRate: 3 })
   store.setAuditActor('operator')
 
@@ -566,7 +592,7 @@ test('updates and deletes preserve before/after JSON snapshots for ledgers and s
   const challan = store.listChallans()[0]
   store.updateChallan({ ...challan, description: 'Updated', __baseline: challan })
   store.deleteChallan('PUR-1')
-  store.saveCheque({ number: 'CHQ-1', bankCode: 'BANK', date: '2026-11-01', party: 'PARTY', amount: 5, status: 'PENDING' })
+  store.saveCheque({ number: 'CHQ-1', bankAccountCode: 'BANK', date: '2026-11-01', party: 'PARTY', amount: 5, status: 'PENDING' })
   store.saveCheque({ ...store.listCheques()[0], amount: 6 })
   store.deleteCheque('CHQ-1')
   store.saveItem({ code: 'UNUSED', description: 'Unused', unit: 'each', purchaseRate: 1, saleRate: 1 })

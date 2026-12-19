@@ -45,7 +45,7 @@ import { Field } from "@/components/forms/Fields";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { focusNextFormControlAfterSelection } from "@/lib/form-navigation";
 import { formatDate, formatDateTime } from "@/lib/formatters";
-import { BulkDeleteDialog, TableSelectionToolbar, useRowSelection, useTableActionShortcuts } from "@/components/tables/RowSelection";
+import { BulkDeleteDialog, TableSelectionToolbar, toggleRowSelectionFromClick, useRowSelection, useTableActionShortcuts } from "@/components/tables/RowSelection";
 
 export function UserRightsPage({
   currentUsername,
@@ -372,7 +372,7 @@ export function UserRightsPage({
                   </TableHeader>
                   <TableBody>
                     {users.map((user) => (
-                      <TableRow key={user.username} data-state={selectedUserNames.includes(user.username) ? "selected" : undefined}>
+                      <TableRow key={user.username} onClick={(event) => { if (user.username !== currentUsername) toggleRowSelectionFromClick(event, () => toggleUser(user.username)); }} className={user.username !== currentUsername ? "cursor-pointer" : undefined} data-state={selectedUserNames.includes(user.username) ? "selected" : undefined}>
                         <TableCell><Checkbox aria-label={`Select user ${user.username}`} disabled={user.username === currentUsername} checked={selectedUserNames.includes(user.username)} onCheckedChange={() => toggleUser(user.username)} /></TableCell>
                         <TableCell className="font-medium">
                           {user.username}

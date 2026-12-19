@@ -50,6 +50,7 @@ contextBridge.exposeInMainWorld('office', Object.freeze({
   device: { importCredential: (value) => invoke('device:import-credential', value) },
   security: {
     unlockAdminTools: (password) => invoke('security:unlock', password),
+    lockAdminTools: () => invoke('security:lock-admin-tools'),
     configureAdminToolsPassword: (value) => invoke('security:configure-admin-tools-password', value),
   },
   server: {
@@ -108,6 +109,8 @@ contextBridge.exposeInMainWorld('office', Object.freeze({
     deleteBrand: (name) => invoke('items:brand:delete', name),
     renameCategory: (oldName, newName) => invoke('items:category:rename', oldName, newName),
     deleteCategory: (name) => invoke('items:category:delete', name),
+    renameUnit: (oldName, newName) => invoke('items:unit:rename', oldName, newName),
+    deleteUnit: (name) => invoke('items:unit:delete', name),
     save: (value) => invoke('items:save', value),
     remove: (code) => invoke('items:remove', code),
   },

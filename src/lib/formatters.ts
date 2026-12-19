@@ -1,17 +1,31 @@
+const DISPLAY_DATE_FORMAT = new Intl.DateTimeFormat("en-GB", {
+  day: "2-digit",
+  month: "2-digit",
+  year: "numeric",
+});
+
+const DISPLAY_DATE_TIME_FORMAT = new Intl.DateTimeFormat("en-GB", {
+  day: "2-digit",
+  month: "2-digit",
+  year: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+});
+
 export const formatDate = (value: string) => {
   const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(value);
-  if (match) return `${match[3]}/${match[2]}/${match[1]}`;
+  if (match) return `${match[3]}-${match[2]}-${match[1]}`;
   const parsed = new Date(value);
   return Number.isNaN(parsed.getTime())
     ? value
-    : new Intl.DateTimeFormat("en-GB", { day: "2-digit", month: "2-digit", year: "numeric" }).format(parsed);
+    : DISPLAY_DATE_FORMAT.format(parsed).replaceAll("/", "-");
 };
 
 export const formatDateTime = (value: string) => {
   const parsed = new Date(value);
   return Number.isNaN(parsed.getTime())
     ? value
-    : new Intl.DateTimeFormat("en-GB", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }).format(parsed);
+    : DISPLAY_DATE_TIME_FORMAT.format(parsed).replaceAll("/", "-");
 };
 
 export const formatMoney = (value: number) => {

@@ -70,7 +70,6 @@ import type {
   OfficeConnection,
   OfficeSession,
   OfficeUser,
-  OpeningBalance,
   StockMovement,
   Voucher,
 } from "@/types";
@@ -95,23 +94,12 @@ import {
   type TextScale,
   type ThemeMode,
 } from "@/lib/theme";
-import {
-  ContextMenu,
-  ContextMenuContent,
-  ContextMenuGroup,
-  ContextMenuItem,
-  ContextMenuLabel,
-  ContextMenuSeparator,
-  ContextMenuShortcut,
-  ContextMenuTrigger,
-} from "@/components/ui/context-menu";
 import { SignInPage } from "@/features/auth/SignInPage";
 import { PageLoading } from "@/app/PageLoading";
 import { CompanyProfilePage } from "@/features/company/CompanyProfilePage";
 import { AuditLogPage, UserRightsPage } from "@/features/access/AdminPages";
 import {
   LocationsPage,
-  OpeningBalancesPage,
   TransferPage,
 } from "@/features/inventory/StockPages";
 import {
@@ -129,10 +117,21 @@ import {
   MasterPage,
 } from "@/features/masters/MasterPages";
 import { ChallanPage } from "@/features/challans/ChallanPage";
+import { ChallanCostUtility } from "@/features/challans/ChallanCostUtility";
 import { ChequePage } from "@/features/cheques/ChequePage";
 import type { Page } from "@/app/navigation";
-import { todayIsoDate as today } from "@/lib/formatters";
+import { formatDate, todayIsoDate as today } from "@/lib/formatters";
 import { pageNames, permissionPageNames } from "@/app/navigation";
+import {
+  CursorContextMenu,
+  type ContextMenuAction,
+  type ContextMenuPoint,
+} from "@/components/context/CursorContextMenu";
+import {
+  buildRecordRowMenu,
+  buildTextMenu,
+} from "@/lib/context-menu-targets";
+import { copyText } from "@/lib/clipboard";
 
 const DatabaseToolsPage = lazy(() =>
   import("@/features/database/DatabaseToolsPage").then(
@@ -160,6 +159,24 @@ type SearchRecord = {
   fields: Record<string, string>;
 };
 
+type AppContextMenuState =
+  | { kind: "app"; point: ContextMenuPoint }
+  | {
+      kind: "nav";
+      point: ContextMenuPoint;
+      page: Page;
+      label: string;
+      report?: string;
+      inPane?: boolean;
+    }
+  | {
+      kind: "row";
+      point: ContextMenuPoint;
+      row: HTMLTableRowElement;
+      cell: HTMLElement | null;
+    }
+  | { kind: "text"; point: ContextMenuPoint; target: HTMLElement };
+
 const navigationGroups: Array<{
   title: string;
   icon: Mdl2GlyphName;
@@ -173,7 +190,7 @@ const navigationGroups: Array<{
   {
     title: "Stockroom",
     icon: "package",
-    pages: ["locations", "opening", "transfer"],
+    pages: ["locations", "transfer"],
   },
   {
     title: "Daily Work",
@@ -193,13 +210,16 @@ const navigationGroups: Array<{
   },
 ];
 const reportNavigationItems: Array<{
-  name: "Party Ledger" | "Stock Ledger" | "Stock Ledger Item Wise" | "Aging Report";
+  name: "Party Ledger" | "Stock Ledger" | "Stock Ledger Item Wise" | "Party Wise Item Detail" | "Sales Profitability Report" | "Stock Valuation Summary" | "Aging Report";
   label: string;
   icon: Mdl2GlyphName;
 }> = [
   { name: "Party Ledger", label: "Party Ledger", icon: "bookOpen" },
   { name: "Stock Ledger", label: "Stock Movement Ledger", icon: "package" },
   { name: "Stock Ledger Item Wise", label: "Item-wise Stock Balance", icon: "package" },
+  { name: "Party Wise Item Detail", label: "Party Wise Item Detail", icon: "document" },
+  { name: "Sales Profitability Report", label: "Sales Profitability Report", icon: "document" },
+  { name: "Stock Valuation Summary", label: "Stock Valuation Summary", icon: "walletCards" },
   { name: "Aging Report", label: "Aging Report", icon: "history" },
 ];
 
@@ -249,11 +269,9 @@ function recordSearchScore(record: SearchRecord, query: string) {
     cheque: ["cheque"],
     payment: ["payment-voucher"],
     receipt: ["payment-voucher"],
-    opening: ["opening-balance"],
     transfer: ["transfer"],
     "purchase-challan": ["purchase-challan"],
     "sale-challan": ["sale-challan"],
-    "opening-balance": ["opening-balance"],
   };
   if (
     parsed.kinds.length &&
@@ -335,11 +353,12 @@ export function App() {
     useState<ContrastMode>(readContrastMode);
   const [accentColor, setAccentColor] = useState(readAccentColor);
   const [textScale, setTextScale] = useState<TextScale>(readTextScale);
-  const [direction, setDirection] = useState<Direction>(readDirection);
+  const [direction] = useState<Direction>(readDirection);
   const resolvedTheme = resolveThemeMode(themeMode);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState("");
+  const [challanCostUtilityOpen, setChallanCostUtilityOpen] = useState(false);
   const [searchResultsQuery, setSearchResultsQuery] = useState("");
   const [searchResultKind, setSearchResultKind] = useState("all");
   const [confirmAction, setConfirmAction] = useState<"logout" | "quit" | null>(
@@ -360,7 +379,6 @@ export function App() {
   const [items, setItems] = useState<Item[]>([]);
   const [challans, setChallans] = useState<Challan[]>([]);
   const [cheques, setCheques] = useState<Cheque[]>([]);
-  const [openingBalances, setOpeningBalances] = useState<OpeningBalance[]>([]);
   const [stockMovements, setStockMovements] = useState<StockMovement[]>([]);
   const [vouchers, setVouchers] = useState<Voucher[]>([]);
   const [selectedReport, setSelectedReport] = useState("Party Ledger");
@@ -368,6 +386,92 @@ export function App() {
   const [query, setQuery] = useState("");
   const [itemFocusCode, setItemFocusCode] = useState("");
   const [busy, setBusy] = useState(false);
+  const [contextMenu, setContextMenu] = useState<AppContextMenuState | null>(
+    null,
+  );
+  /**
+   * Route every right click to the menu that belongs to the surface under the
+   * pointer: editable text, navigation items, record rows, or the application
+   * shell. One capture listener keeps all surfaces consistent without wrapping
+   * every row and input in its own trigger.
+   */
+  useEffect(() => {
+    if (!session) {
+      setContextMenu(null);
+      return;
+    }
+    const handleContextMenu = (event: MouseEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      if (
+        target.closest(
+          '[data-slot="context-menu-content"], [role="menu"], [data-slot="select-content"], [data-slot="dropdown-menu-content"]',
+        )
+      )
+        return;
+
+      const point =
+        event.clientX === 0 && event.clientY === 0
+          ? (() => {
+              const rect = target.getBoundingClientRect();
+              return { x: rect.left, y: rect.bottom };
+            })()
+          : { x: event.clientX, y: event.clientY };
+      event.preventDefault();
+      event.stopPropagation();
+
+      const editable = target.closest<HTMLElement>(
+        'input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="file"]):not([type="range"]):not([type="color"]), textarea, [contenteditable="true"]',
+      );
+      if (editable) {
+        editable.focus({ preventScroll: true });
+        setContextMenu({ kind: "text", point, target: editable });
+        return;
+      }
+
+      const navItem = target.closest<HTMLElement>("[data-nav-page]");
+      if (navItem) {
+        const pageId = navItem.dataset.navPage as Page | undefined;
+        if (pageId) {
+          setContextMenu({
+            kind: "nav",
+            point,
+            page: pageId,
+            report: navItem.dataset.navReport,
+            inPane: Boolean(
+              navItem.closest(
+                'aside[aria-label="Main navigation"], [data-slot="sheet-content"]',
+              ),
+            ),
+            label:
+              navItem.dataset.navLabel?.trim() ||
+              navItem.textContent?.trim() ||
+              pageNames[pageId],
+          });
+          return;
+        }
+      }
+
+      const row = target.closest<HTMLTableRowElement>(
+        'tr[data-slot="table-row"]',
+      );
+      if (row && row.closest("tbody")) {
+        setContextMenu({
+          kind: "row",
+          point,
+          row,
+          cell: target.closest("td"),
+        });
+        return;
+      }
+
+      setContextMenu({ kind: "app", point });
+    };
+
+    document.addEventListener("contextmenu", handleContextMenu, true);
+    return () =>
+      document.removeEventListener("contextmenu", handleContextMenu, true);
+  }, [session]);
   useEffect(
     () =>
       officeBridge.app.onScreenshotDownloadComplete(({ state, path }) => {
@@ -506,7 +610,6 @@ export function App() {
           challanRows,
           chequeRows,
           places,
-          openings,
           movements,
           voucherRows,
         ] = await Promise.all([
@@ -539,18 +642,15 @@ export function App() {
           can("items") ||
           can("purchase") ||
           can("sale") ||
-          can("opening") ||
           can("transfer") ||
           can("reports") ||
           can("locations")
             ? officeBridge.stock.locations()
             : [],
-          can("opening") ? officeBridge.stock.openings() : [],
           can("reports") ||
           can("purchase") ||
           can("sale") ||
           can("transfer") ||
-          can("opening") ||
           can("locations")
             ? officeBridge.stock.movements()
             : [],
@@ -566,7 +666,6 @@ export function App() {
         setChallans(challanRows);
         setCheques(chequeRows);
         setLocations(places);
-        setOpeningBalances(openings);
         setStockMovements(movements);
         setVouchers(voucherRows);
       } catch (error) {
@@ -715,6 +814,9 @@ export function App() {
           break;
         case "globalSearch":
           openGlobalSearch();
+          break;
+        case "finalCostUtility":
+          if (!openOverlays().length) setChallanCostUtilityOpen(true);
           break;
         case "newRecord": {
           if (openOverlays().length) break;
@@ -963,11 +1065,6 @@ export function App() {
     { id: "accounts" as const, label: "Chart of Accounts", icon: "bank" as Mdl2GlyphName },
     { id: "items" as const, label: "Items", icon: "package" as Mdl2GlyphName },
     { id: "locations" as const, label: "Locations", icon: "mapPin" as Mdl2GlyphName },
-    {
-      id: "opening" as const,
-      label: "Opening Balances",
-      icon: "calculator" as Mdl2GlyphName,
-    },
     { id: "transfer" as const, label: "Transfer", icon: "arrowLeftRight" as Mdl2GlyphName },
     { id: "cheques" as const, label: "Cheque Detail", icon: "walletCards" as Mdl2GlyphName },
     { id: "payment" as const, label: "Payment / Receipt", icon: "paymentCards" as Mdl2GlyphName },
@@ -1052,7 +1149,7 @@ export function App() {
     ...challans.map((row) => ({
       page: row.type === "PURCHASE" ? ("purchase" as const) : ("sale" as const),
       title: `${row.number} — ${row.party}`,
-      detail: `${row.type} challan · ${row.date}`,
+      detail: `${row.type} challan · ${formatDate(row.date)}`,
       kind: `${row.type.toLowerCase()}-challan`,
       fields: {
         number: row.number,
@@ -1066,7 +1163,7 @@ export function App() {
     ...cheques.map((row) => ({
       page: "cheques" as const,
       title: `${row.number} — ${row.party}`,
-      detail: `Cheque · ${row.status} · ${row.date}`,
+      detail: `Cheque · ${row.status} · ${formatDate(row.date)}`,
       kind: "cheque",
       fields: {
         number: row.number,
@@ -1083,7 +1180,7 @@ export function App() {
         return {
           page: "payment" as const,
           title: `${row.number} — ${row.narration || row.type}`,
-          detail: `${row.type} · ${row.date}`,
+          detail: `${row.type} · ${formatDate(row.date)}`,
           kind: "payment-voucher",
           fields: {
             number: row.number,
@@ -1103,25 +1200,12 @@ export function App() {
           },
         };
       }),
-    ...openingBalances.map((row) => ({
-      page: "opening" as const,
-      title: `${row.itemCode} — ${row.itemDescription ?? "Opening balance"}`,
-      detail: `Opening balance · ${row.location} · ${row.date}`,
-      kind: "opening-balance",
-      fields: {
-        item: row.itemCode,
-        description: row.itemDescription ?? "",
-        location: row.location,
-        date: row.date,
-        quantity: String(row.quantity),
-      },
-    })),
     ...stockMovements
       .filter((row) => row.type.startsWith("TRANSFER"))
       .map((row) => ({
         page: "transfer" as const,
         title: `${row.document} — ${row.itemCode}`,
-        detail: `Stock transfer · ${row.location} · ${row.date}`,
+        detail: `Stock transfer · ${row.location} · ${formatDate(row.date)}`,
         kind: "transfer",
         fields: {
           number: row.document,
@@ -1164,7 +1248,7 @@ export function App() {
     {
       key: "stock",
       label: "Stock activity",
-      kinds: ["opening-balance", "transfer"],
+      kinds: ["transfer"],
     },
   ].map((group) => ({
     ...group,
@@ -1181,6 +1265,8 @@ export function App() {
   const renderSearchResult = (record: SearchRecord) => (
     <Button
       key={`${record.page}-${record.title}`}
+      data-nav-page={record.page}
+      data-nav-label={record.title}
       variant="ghost"
       className="h-auto w-full justify-start rounded-none px-4 py-3 text-left hover:bg-muted/60"
       onClick={() => navigate(record.page)}
@@ -1231,9 +1317,129 @@ export function App() {
   const isAllowed = (target: Page) =>
     permittedNav.some(({ id }) => id === target);
 
+  const appContextMenu: { label: string; actions: ContextMenuAction[] } = {
+    label: "TradeLedger Office",
+    actions: [
+      {
+        id: "home",
+        label: "Home",
+        icon: "home",
+        shortcut: "Alt+Home",
+        onSelect: () => navigate("home"),
+      },
+      {
+        id: "search",
+        label: "Global search",
+        icon: "search",
+        shortcut: "Ctrl+Shift+F",
+        onSelect: openGlobalSearch,
+      },
+      {
+        id: "navigation",
+        label: "Navigation",
+        icon: "menu",
+        shortcut: "Win+K",
+        onSelect: () => {
+          setPaletteQuery("");
+          setPaletteOpen(true);
+        },
+      },
+      {
+        id: "keybindings",
+        label: "Keybindings",
+        icon: "keyboard",
+        shortcut: "F1",
+        onSelect: () => navigate("keybindings"),
+      },
+      {
+        id: "refresh",
+        label: "Refresh data",
+        icon: "refresh",
+        shortcut: "F5",
+        separatorBefore: true,
+        disabled: busy,
+        onSelect: () => void refresh(),
+      },
+      {
+        id: "reload",
+        label: "Reload application",
+        icon: "refresh",
+        shortcut: "Ctrl+R",
+        onSelect: () => runMenuAction("reload"),
+      },
+      {
+        id: "back",
+        label: "Back",
+        icon: "arrowLeft",
+        shortcut: "Alt+←",
+        separatorBefore: true,
+        disabled: historyIndex === 0,
+        onSelect: goBack,
+      },
+      {
+        id: "forward",
+        label: "Forward",
+        icon: "arrowRight",
+        shortcut: "Alt+→",
+        disabled: historyIndex >= history.length - 1,
+        onSelect: goForward,
+      },
+    ],
+  };
+
+  const contextMenuView = (() => {
+    if (!contextMenu) return null;
+    if (contextMenu.kind === "nav") {
+      const { page: targetPage, label, report, inPane } = contextMenu;
+      const actions: ContextMenuAction[] = [
+        {
+          id: "open",
+          label: "Open",
+          icon: "arrowRight",
+          onSelect: () => {
+            if (report) setSelectedReport(report);
+            setMobileNavOpen(false);
+            navigate(targetPage);
+          },
+        },
+      ];
+      if (inPane) {
+        actions.push({
+          id: "pin",
+          label: sidebarPinned
+            ? "Unpin navigation pane"
+            : "Pin navigation pane",
+          icon: sidebarPinned ? "paneClose" : "paneDockLeft",
+          separatorBefore: true,
+          onSelect: () => setSidebarPinned((pinned) => !pinned),
+        });
+      }
+      actions.push({
+        id: "copy-name",
+        label: "Copy name",
+        icon: "copy",
+        separatorBefore: !inPane,
+        onSelect: () => void copyText(label),
+      });
+      return { label, actions };
+    }
+    if (contextMenu.kind === "row") {
+      return (
+        buildRecordRowMenu(contextMenu.row, contextMenu.cell) ??
+        appContextMenu
+      );
+    }
+    if (contextMenu.kind === "text") {
+      return buildTextMenu(contextMenu.target, (command) =>
+        runMenuAction(command),
+      );
+    }
+    return appContextMenu;
+  })();
+
   return (
-    <ContextMenu>
-      <ContextMenuTrigger className="block min-h-svh select-text">
+    <>
+      <div className="block min-h-svh select-text">
         <div className="flex h-svh min-h-0 flex-col overflow-hidden bg-canvas text-canvas-foreground">
           <header className="flex h-12 shrink-0 items-center gap-1.5 border-b border-border bg-card px-2.5 text-foreground sm:gap-2 sm:px-3">
             <Button
@@ -1398,6 +1604,8 @@ export function App() {
                 >
                   <Button
                     variant={page === "home" ? "secondary" : "ghost"}
+                    data-nav-page="home"
+                    data-nav-label="Home"
                     aria-current={page === "home" ? "page" : undefined}
                     className="mb-2 h-12 justify-start gap-3 rounded-[2px] px-4 text-base"
                     onClick={() => {
@@ -1436,39 +1644,13 @@ export function App() {
                           </AccordionTrigger>
                           <AccordionContent className="pb-2 pt-1">
                             <div className="flex flex-col gap-1 px-1">
-                              {isReports
-                                ? reportNavigationItems.map(
-                                    ({ name, label, icon }) => (
-                                      <Button
-                                        key={name}
-                                        variant={
-                                          page === "reports" &&
-                                          selectedReport === name
-                                            ? "secondary"
-                                            : "ghost"
-                                        }
-                                        aria-current={
-                                          page === "reports" &&
-                                          selectedReport === name
-                                            ? "page"
-                                            : undefined
-                                        }
-                                        className="h-12 justify-start gap-3 rounded-[2px] px-4 text-base"
-                                        onClick={() => {
-                                          setSelectedReport(name);
-                                          setOpenNavGroup(group.title);
-                                          navigate("reports");
-                                          setMobileNavOpen(false);
-                                        }}
-                                      >
-                                        <Mdl2Icon name={icon} data-icon="inline-start" />
-                                        {label}
-                                      </Button>
-                                    ),
-                                  )
-                                : entries.map(({ id, label, icon }) => (
+                              {isReports ? reportNavigationItems.map(({ name, label, icon }) => (
+                                <Button key={name} data-nav-page="reports" data-nav-report={name} data-nav-label={label} variant={page === "reports" && selectedReport === name ? "secondary" : "ghost"} aria-current={page === "reports" && selectedReport === name ? "page" : undefined} className="h-10 justify-start gap-3 rounded-[2px] px-3 text-sm" onClick={() => { setSelectedReport(name); setOpenNavGroup(group.title); navigate("reports"); setMobileNavOpen(false); }}><Mdl2Icon name={icon} data-icon="inline-start" />{label}</Button>
+                              )) : entries.map(({ id, label, icon }) => (
                                     <Button
                                       key={id}
+                                      data-nav-page={id}
+                                      data-nav-label={label}
                                       variant={
                                         page === id ? "secondary" : "ghost"
                                       }
@@ -1514,6 +1696,8 @@ export function App() {
                       <Button
                         variant={page === "home" ? "secondary" : "ghost"}
                         size="icon"
+                        data-nav-page="home"
+                        data-nav-label="Home"
                         aria-label="Home"
                         title="Home"
                         onClick={() => navigate("home")}
@@ -1527,6 +1711,8 @@ export function App() {
                           ) ? (
                             <Button
                               key={group.title}
+                              data-nav-page="reports"
+                              data-nav-label="Reports"
                               variant={
                                 page === "reports" ? "secondary" : "ghost"
                               }
@@ -1567,12 +1753,14 @@ export function App() {
                     data-sidebar-hover-panel
                     aria-hidden={!sidebarExpanded}
                     inert={!sidebarExpanded}
-                    className={`absolute inset-y-0 left-0 z-10 overflow-x-hidden overflow-y-auto bg-sidebar px-0.5 transition-opacity duration-150 ${sidebarPinned ? "w-full" : "w-80 border-r border-sidebar-border shadow-lg"} ${sidebarExpanded ? "opacity-100" : "pointer-events-none opacity-0"}`}
+                    className={`absolute inset-y-0 left-0 z-10 overflow-x-hidden overflow-y-auto overscroll-y-contain bg-sidebar px-0.5 pb-24 transition-opacity duration-150 ${sidebarPinned ? "w-full" : "w-80 border-r border-sidebar-border shadow-lg"} ${sidebarExpanded ? "opacity-100" : "pointer-events-none opacity-0"}`}
                   >
                     <>
                       <div className="border-b border-border">
                         <Button
                           variant="ghost"
+                          data-nav-page="home"
+                          data-nav-label="Home"
                           aria-current={page === "home" ? "page" : undefined}
                           className={`${sidebarHeadingClassName} flex w-full items-center justify-start gap-3`}
                           onClick={() => navigate("home")}
@@ -1610,40 +1798,15 @@ export function App() {
                                 {group.title}
                               </AccordionTrigger>
                               <AccordionContent className="pb-3 pt-2">
-                                <div className="flex flex-col gap-1 px-1">
-                                  {isReports
-                                    ? reportNavigationItems.map(
-                                        ({ name, label, icon }) => (
-                                          <Button
-                                            key={name}
-                                            variant={
-                                              page === "reports" &&
-                                              selectedReport === name
-                                                ? "secondary"
-                                                : "ghost"
-                                            }
-                                            aria-current={
-                                              page === "reports" &&
-                                              selectedReport === name
-                                                ? "page"
-                                                : undefined
-                                            }
-                                            className="h-12 justify-start gap-3 rounded-[2px] px-4 text-base"
-                                            onClick={() => {
-                                              setSelectedReport(name);
-                                              setOpenNavGroup(group.title);
-                                              navigate("reports");
-                                            }}
-                                          >
-                                            <Mdl2Icon name={icon} data-icon="inline-start" />
-                                            {label}
-                                          </Button>
-                                        ),
-                                      )
-                                    : entries.map(
+                                <div className={isReports ? "flex max-h-[min(48vh,28rem)] flex-col gap-0.5 overflow-y-auto overscroll-contain px-1 py-1" : "flex flex-col gap-1 px-1"}>
+                                  {isReports ? reportNavigationItems.map(({ name, label, icon }) => (
+                                    <Button key={name} data-nav-page="reports" data-nav-report={name} data-nav-label={label} variant={page === "reports" && selectedReport === name ? "secondary" : "ghost"} aria-current={page === "reports" && selectedReport === name ? "page" : undefined} className="h-10 justify-start gap-3 rounded-[2px] px-3 text-sm" onClick={() => { setSelectedReport(name); setOpenNavGroup(group.title); navigate("reports"); }}><Mdl2Icon name={icon} data-icon="inline-start" />{label}</Button>
+                                  )) : entries.map(
                                         ({ id, label, icon }) => (
                                           <Button
                                             key={id}
+                                            data-nav-page={id}
+                                            data-nav-label={label}
                                             variant={
                                               page === id
                                                 ? "secondary"
@@ -1725,7 +1888,7 @@ export function App() {
                 />
               )}
               {page === "search" && (
-                <section className="flex flex-col gap-4">
+                <section className="win10-page flex flex-col gap-4">
                   <PageHeader
                     title="Global search"
                     description={
@@ -1942,6 +2105,7 @@ export function App() {
                 <LocationsPage
                   locations={locations}
                   movements={stockMovements}
+                  items={items}
                   onSave={async (name, originalName) => {
                     await officeBridge.locations.save(
                       originalName ? { name, originalName } : name,
@@ -1950,35 +2114,6 @@ export function App() {
                   }}
                   onDelete={async (name) => {
                     await officeBridge.locations.remove(name);
-                    await refresh();
-                  }}
-                />
-              )}
-              {page === "opening" && (
-                <OpeningBalancesPage
-                  rows={openingBalances}
-                  items={items}
-                  locations={locations}
-                  onCreateLocation={
-                    canManageLocations ? createLocationFromEntry : undefined
-                  }
-                  onDeleteLocation={
-                    canManageLocations ? deleteLocationFromEntry : undefined
-                  }
-                  onRenameLocation={
-                    canManageLocations ? renameLocationFromEntry : undefined
-                  }
-                  onAdd={async (value) => {
-                    await officeBridge.stock.addOpening(value);
-                    await refresh();
-                    toast.success("Opening balance added");
-                  }}
-                  onUpdate={async (value) => {
-                    await officeBridge.stock.updateOpening(value);
-                    await refresh();
-                  }}
-                  onDelete={async (id) => {
-                    await officeBridge.stock.removeOpening(id);
                     await refresh();
                   }}
                 />
@@ -2017,9 +2152,15 @@ export function App() {
               {(page === "purchase" || page === "sale") && (
                 <ChallanPage
                   type={page === "purchase" ? "PURCHASE" : "SALE"}
+                  isAdministrator={session?.isAdministrator === true}
+                  adminToolsUnlockedUntil={adminToolsUnlockedUntil}
+                  onAdminToolsUnlocked={setAdminToolsUnlockedUntil}
                   rows={challans.filter(
                     (row) =>
                       row.type === (page === "purchase" ? "PURCHASE" : "SALE"),
+                  )}
+                  purchaseRows={challans.filter(
+                    (row) => row.type === "PURCHASE",
                   )}
                   items={items}
                   accounts={accounts}
@@ -2211,6 +2352,29 @@ export function App() {
                       ))}
                   </CommandGroup>
                 )}
+                {session?.isAdministrator && adminToolsPasswordConfigured && (
+                  <>
+                    <CommandSeparator />
+                    <CommandGroup heading="Admin Tools">
+                      <CommandItem
+                        value="lock admin tools"
+                        disabled={!adminToolsUnlocked}
+                        onSelect={() => {
+                          void officeBridge.security.lockAdminTools().then(() => {
+                            setAdminToolsUnlockedUntil(null);
+                            if (page === "users" || page === "database") setPage("home");
+                            setPaletteOpen(false);
+                            toast.info("Admin Tools locked");
+                          }).catch((error) => toast.error(error instanceof Error ? error.message : "Could not lock Admin Tools"));
+                        }}
+                      >
+                        <Mdl2Icon name="lock" />
+                        Lock Admin Tools
+                        <CommandShortcut>{adminToolsUnlocked ? "Lock" : "Locked"}</CommandShortcut>
+                      </CommandItem>
+                    </CommandGroup>
+                  </>
+                )}
                 {isAllowed("reports") &&
                   REPORT_NAMES.filter(
                     (name) => !paletteQuery.trim() || matchesPaletteText(name),
@@ -2238,9 +2402,32 @@ export function App() {
                       </CommandGroup>
                     </>
                   )}
+                {(!paletteQuery.trim() || matchesPaletteText("Final cost checker challan utility")) && (
+                  <>
+                    <CommandSeparator />
+                    <CommandGroup heading="Utilities">
+                      <CommandItem
+                        value="utility challan final cost checker"
+                        onSelect={() => {
+                          setPaletteOpen(false);
+                          setChallanCostUtilityOpen(true);
+                        }}
+                      >
+                        <Mdl2Icon name="calculator" />
+                        Final cost checker
+                        <CommandShortcut>Ctrl+Shift+L</CommandShortcut>
+                      </CommandItem>
+                    </CommandGroup>
+                  </>
+                )}
               </CommandList>
             </Command>
           </CommandDialog>
+          <ChallanCostUtility
+            open={challanCostUtilityOpen}
+            onOpenChange={setChallanCostUtilityOpen}
+            items={items}
+          />
           <Dialog
             open={adminToolsPromptOpen}
             onOpenChange={(open) => {
@@ -2367,54 +2554,13 @@ export function App() {
             position="bottom-right"
           />
         </div>
-      </ContextMenuTrigger>
-      <ContextMenuContent className="w-60">
-        <ContextMenuGroup>
-          <ContextMenuLabel>TradeLedger Office</ContextMenuLabel>
-          <ContextMenuItem onClick={() => navigate("home")}>
-            <Mdl2Icon name="home" />
-            Home<ContextMenuShortcut>Alt+Home</ContextMenuShortcut>
-          </ContextMenuItem>
-          <ContextMenuItem onClick={openGlobalSearch}>
-            <Mdl2Icon name="search" />
-            Global search<ContextMenuShortcut>Ctrl+Shift+F</ContextMenuShortcut>
-          </ContextMenuItem>
-          <ContextMenuItem
-            onClick={() => {
-              setPaletteQuery("");
-              setPaletteOpen(true);
-            }}
-          >
-            <Mdl2Icon name="menu" />
-            Navigation<ContextMenuShortcut>Win+K</ContextMenuShortcut>
-          </ContextMenuItem>
-          <ContextMenuItem onClick={() => navigate("keybindings")}>
-            <Mdl2Icon name="keyboard" />
-            Keybindings<ContextMenuShortcut>F1</ContextMenuShortcut>
-          </ContextMenuItem>
-        </ContextMenuGroup>
-        <ContextMenuSeparator />
-        <ContextMenuItem onClick={() => void refresh()} disabled={busy}>
-          <Mdl2Icon name="refresh" />
-          Refresh data<ContextMenuShortcut>F5</ContextMenuShortcut>
-        </ContextMenuItem>
-        <ContextMenuItem onClick={() => runMenuAction("reload")}>
-          <Mdl2Icon name="refresh" />
-          Reload application<ContextMenuShortcut>Ctrl+R</ContextMenuShortcut>
-        </ContextMenuItem>
-        <ContextMenuSeparator />
-        <ContextMenuItem onClick={goBack} disabled={historyIndex === 0}>
-          <Mdl2Icon name="arrowLeft" />
-          Back<ContextMenuShortcut>Alt+←</ContextMenuShortcut>
-        </ContextMenuItem>
-        <ContextMenuItem
-          onClick={goForward}
-          disabled={historyIndex >= history.length - 1}
-        >
-          <Mdl2Icon name="arrowRight" />
-          Forward<ContextMenuShortcut>Alt+→</ContextMenuShortcut>
-        </ContextMenuItem>
-      </ContextMenuContent>
-    </ContextMenu>
+      </div>
+      <CursorContextMenu
+        point={contextMenu?.point ?? null}
+        label={contextMenuView?.label}
+        actions={contextMenuView?.actions ?? []}
+        onClose={() => setContextMenu(null)}
+      />
+    </>
   );
 }

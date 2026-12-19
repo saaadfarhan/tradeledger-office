@@ -26,7 +26,7 @@ export type Item = {
   categories: string[];
   stockBreakdown?: Array<{ brand: string; category: string; location: string; quantity: number }>;
 };
-export type ItemAttributes = { brands: string[]; categories: string[] };
+export type ItemAttributes = { brands: string[]; categories: string[]; units?: string[] };
 export type ItemBrandDeletion = { attributes: ItemAttributes; usage: { items: number; challanLines: number } };
 export type ItemBrandUsage = { items: number; challanLines: number };
 export type ItemCategory = { id: number; name: string; description: string };
@@ -68,6 +68,7 @@ export type ChallanLine = {
   discountAmount: number;
   brand: string;
   category: string;
+  unit?: string;
 };
 export type ChallanInputLine = {
   itemCode?: string;
@@ -82,6 +83,7 @@ export type ChallanInputLine = {
   discountAmount?: number;
   brand?: string;
   category?: string;
+  unit?: string;
 };
 export type Challan = {
   number: string;
@@ -331,6 +333,7 @@ export type OfficeBridge = {
   };
   security: {
     unlockAdminTools: (password: string) => Promise<{ expiresAt: number }>;
+    lockAdminTools: () => Promise<void>;
     configureAdminToolsPassword: (value: {
       currentPassword: string;
       newPassword: string;
@@ -430,7 +433,7 @@ export type OfficeBridge = {
       originalName?: string;
     }) => Promise<ItemCategory[]>;
     addAttribute: (value: {
-      kind: "brand" | "category";
+      kind: "brand" | "category" | "unit";
       value: string;
     }) => Promise<ItemAttributes>;
     brandUsage: (name: string) => Promise<ItemBrandUsage>;
@@ -441,6 +444,8 @@ export type OfficeBridge = {
       newName: string,
     ) => Promise<ItemAttributes>;
     deleteCategory: (name: string) => Promise<ItemAttributes>;
+    renameUnit: (oldName: string, newName: string) => Promise<ItemAttributes>;
+    deleteUnit: (name: string) => Promise<ItemAttributes>;
     save: (value: Item & { __baseline?: Partial<Item> }) => Promise<Item>;
     remove: (code: string) => Promise<void>;
   };
