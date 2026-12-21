@@ -27,6 +27,7 @@ import type {
   CompanyProfile,
   Item,
   ItemAttributes,
+  ReportResult as OfficeReportResult,
   StockMovement,
   Voucher,
 } from "@/types";
@@ -361,6 +362,21 @@ export function ReportsPage({
   const [appliedCriteria, setAppliedCriteria] = useState<ReportCriteria | null>(
     null,
   );
+  const [nativeReport, setNativeReport] = useState<{ key: string; result: OfficeReportResult } | null>(null);
+  const nativeReportKey = JSON.stringify([reportName, appliedCriteria]);
+  useEffect(() => {
+    if (!appliedCriteria || !("__TAURI_INTERNALS__" in window)) {
+      setNativeReport(null);
+      return;
+    }
+    let active = true;
+    void officeBridge.reports.run(reportName, appliedCriteria).then((result) => {
+      if (active) setNativeReport({ key: JSON.stringify([reportName, appliedCriteria]), result });
+    }).catch(() => {
+      if (active) setNativeReport(null);
+    });
+    return () => { active = false; };
+  }, [reportName, appliedCriteria]);
   const stockReportLines = [
     ...challans.flatMap((challan) =>
       challan.lines.map((line) => ({
@@ -426,7 +442,7 @@ export function ReportsPage({
     ? appliedCriteria?.to || karachiToday()
     : appliedCriteria?.to ?? "";
   const invalidDateRange = Boolean(!isAsOfReport && from && to && from > to);
-  const rows = useMemo(
+  const fallbackRows = useMemo(
     () =>
       !appliedCriteria
         ? []
@@ -456,14 +472,19 @@ export function ReportsPage({
       invalidDateRange,
     ],
   );
-  const columns = (rows.length
+  const rows: ReportRow[] = nativeReport?.key === nativeReportKey
+    ? nativeReport.result.rows.map((row) => Object.fromEntries(Object.entries(row).map(([key, value]) => [key, value ?? ""])))
+    : fallbackRows;
+  const columns = (nativeReport?.key === nativeReportKey
+    ? [...nativeReport.result.columns]
+    : rows.length
     ? (() => {
         const seen = new Set<string>();
         for (const row of rows)
           for (const column of Object.keys(row))
             if (!column.startsWith("__")) seen.add(column);
         return [...seen];
-      })()
+    })()
     : (REPORT_COLUMNS[reportName] ?? ["Result"])).filter((column) =>
       !(reportName === "Stock Ledger" && column === "Item" && rows.length > 0 &&
         rows.every((row) => row.Item === rows[0].Item)) &&
@@ -946,6 +967,18 @@ export function ReportsPage({
             ? "Calculates running quantity from stock movements matching the selected item, brand, category, location, and period."
             : "Shows party transactions through the selected date. Payments are not allocated to individual bills.";
   const exportCsv = () => {
+    if ("__TAURI_INTERNALS__" in window) {
+      void officeBridge.reports.exportCsv(
+        reportName.toLowerCase().replaceAll(/[^a-z0-9]+/g, "-"),
+        reportName,
+        exportSubtitle,
+        columns,
+        exportRows,
+      ).then((result) => {
+        if (!result.canceled && result.path) toast.success(`CSV file saved · ${result.path}`);
+      }).catch((error) => toast.error(error instanceof Error ? error.message : "Could not export report as CSV"));
+      return;
+    }
     const safeCell = (value: string | number) => {
       const text = String(value);
       const safe =
@@ -969,17 +1002,14 @@ export function ReportsPage({
     window.setTimeout(() => URL.revokeObjectURL(link.href), 0);
   };
   const exportExcel = async () => {
-    const blob = createXlsx(reportName, exportSubtitle, columns, exportRows);
     if ("__TAURI_INTERNALS__" in window) {
-      const bytes = new Uint8Array(await blob.arrayBuffer());
-      let binary = "";
-      for (let offset = 0; offset < bytes.length; offset += 0x8000) {
-        binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
-      }
       try {
         const result = await officeBridge.reports.exportExcel(
           reportName.toLowerCase().replaceAll(/[^a-z0-9]+/g, "-"),
-          btoa(binary),
+          reportName,
+          exportSubtitle,
+          columns,
+          exportRows,
         );
         if (!result.canceled && result.path) toast.success(`Excel file saved · ${result.path}`);
       } catch (error) {
@@ -987,6 +1017,7 @@ export function ReportsPage({
       }
       return;
     }
+    const blob = createXlsx(reportName, exportSubtitle, columns, exportRows);
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;

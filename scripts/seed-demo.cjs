@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 
 // Create a disposable, realistic local SQLite dataset for UI/manual testing.
-// Usage: pnpm seed [--reset] [path/to/database.sqlite]
+// Usage: pnpm seed [--reset] [--merge] [path/to/database.sqlite]
+// This writes only the selected showcase file; it never seeds the active app database.
 const path = require("node:path");
 const fs = require("node:fs");
-const os = require("node:os");
 const Database = require("better-sqlite3");
-const { openOfficeDatabase } = require("../electron/database.cjs");
+const { openOfficeDatabase } = require("./seed-database.cjs");
 
 const businessTables = [
   "company_profile",
@@ -29,7 +29,7 @@ const businessTables = [
 function parseArgs(args) {
   const reset = args.includes("--reset");
   const merge = args.includes("--merge");
-  const files = args.filter((arg) => arg !== "--reset" && arg !== "--merge");
+  const files = args.filter((arg) => arg !== "--" && arg !== "--reset" && arg !== "--merge");
   if (files.length > 1)
     throw new Error("Usage: pnpm seed [--reset] [--merge] [path/to/database.sqlite]");
   return {
@@ -37,26 +37,6 @@ function parseArgs(args) {
     merge,
     file: path.resolve(files[0] || path.join("build", "showcase-data.sqlite")),
   };
-}
-
-function getSystemBackupDirectory() {
-  if (process.platform === "win32") {
-    const root =
-      process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
-    return path.join(root, "PurchaseSaleOffice", "data", "backups");
-  }
-  if (process.platform === "darwin")
-    return path.join(
-      os.homedir(),
-      "Library",
-      "Application Support",
-      "TradeLedgerOffice",
-      "data",
-      "backups",
-    );
-  const configRoot =
-    process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config");
-  return path.join(configRoot, "TradeLedgerOffice", "data", "backups");
 }
 
 function assertEmptyDatabase(file) {
@@ -109,10 +89,9 @@ function seed(store, { merge = false } = {}) {
     },
     {
       code: "1200",
-      description: "Bank Accounts",
+      description: "BANKS",
       parentCode: "1000",
       accountType: "ASSET",
-      openingBalance: 1570000,
     },
     {
       code: "1300",
@@ -179,7 +158,16 @@ function seed(store, { merge = false } = {}) {
       ...account,
     });
   });
-
+  [
+    { code: "12000001", description: "Habib Bank Limited · Jodia Bazaar", bankName: "Habib Bank Limited", bankBranch: "Jodia Bazaar", openingBalance: 875000 },
+    { code: "12000002", description: "Meezan Bank · Tariq Road", bankName: "Meezan Bank", bankBranch: "Tariq Road", openingBalance: 420000 },
+    { code: "12000003", description: "Bank Alfalah · Gulshan", bankName: "Bank Alfalah", bankBranch: "Gulshan", openingBalance: 275000 },
+  ].forEach((account) => store.saveAccount({
+    ...account,
+    parentCode: "1200",
+    accountType: "ASSET",
+    openingBalanceSide: "DEBIT",
+  }));
 
   const items = [
     {
@@ -291,7 +279,12 @@ function seed(store, { merge = false } = {}) {
       category: "Services",
     },
   ];
-  items.forEach((item) => store.saveItem(item));
+  // Items use array-valued assignments; the old singular seed fields were ignored.
+  const normalizedItems = items.map((item) => ({
+    ...item,
+    brands: item.brands ?? [item.brand],
+    categories: item.categories ?? [item.category],
+  }));
 
   store.saveBank({
     code: "BNK-00001",
@@ -300,7 +293,7 @@ function seed(store, { merge = false } = {}) {
     openingBalance: 875000,
     address: "I.I. Chundrigar Road, Karachi",
     phone: "+92 21 111 111 425",
-    ledgerAccountCode: "1200",
+    ledgerAccountCode: "12000001",
   });
   store.saveBank({
     code: "BNK-00002",
@@ -309,7 +302,7 @@ function seed(store, { merge = false } = {}) {
     openingBalance: 420000,
     address: "Tariq Road, Karachi",
     phone: "+92 21 111 331 331",
-    ledgerAccountCode: "1200",
+    ledgerAccountCode: "12000002",
   });
   store.saveBank({
     code: "BNK-00003",
@@ -318,7 +311,7 @@ function seed(store, { merge = false } = {}) {
     openingBalance: 275000,
     address: "Gulshan-e-Iqbal, Karachi",
     phone: "+92 21 111 225 111",
-    ledgerAccountCode: "1200",
+    ledgerAccountCode: "12000003",
   });
 
   const suppliers = [
@@ -369,10 +362,20 @@ function seed(store, { merge = false } = {}) {
   locations.forEach((location) => {
     if (!store.listLocations().includes(location)) store.saveLocation(location);
   });
-  const products = items;
+  const products = normalizedItems.map((item) => ({ ...item }));
+  products[0].brands = ["Mehr Foods", "TradeLedger House"];
+  products[0].categories = ["Rice & Grains", "Staples"];
+  products[1].brands = ["Sufi", "Dalda"];
+  products.forEach((item) => store.saveItem(item));
   for (const item of products)
     for (const location of locations)
-      store.addOpeningBalance({ itemCode: item.code, location, quantity: 120 });
+      store.addOpeningBalance({
+        itemCode: item.code,
+        location,
+        quantity: 120,
+        rate: item.purchaseRate,
+        date: dateDaysAgo(220),
+      });
 
   for (let i = 0; i < 36; i += 1) {
     const item = products[i % products.length];
@@ -388,6 +391,8 @@ function seed(store, { merge = false } = {}) {
           itemCode: item.code,
           quantity: 75 + (i % 6) * 12,
           rate: item.purchaseRate,
+          brand: item.brands[0],
+          category: item.categories[0],
         },
         ...(i % 2 === 0
           ? [
@@ -395,6 +400,8 @@ function seed(store, { merge = false } = {}) {
                 itemCode: secondItem.code,
                 quantity: 20 + (i % 5) * 4,
                 rate: secondItem.purchaseRate,
+                brand: secondItem.brands[0],
+                category: secondItem.categories[0],
               },
             ]
           : []),
@@ -407,13 +414,25 @@ function seed(store, { merge = false } = {}) {
     const secondItem = products[(i * 7 + 4) % products.length];
     const daysAgo = i < 57 ? 80 - i : 2 - (i - 57);
     const lines = [
-      { itemCode: item.code, quantity: 3 + (i % 6), rate: item.saleRate },
+      {
+        itemCode: item.code,
+        quantity: 3 + (i % 6),
+        rate: item.saleRate,
+        purchaseRate: item.purchaseRate,
+        discountPercent: i % 4 === 0 ? 5 : 0,
+        brand: item.brands[0],
+        category: item.categories[0],
+      },
       ...(i % 3 === 0
         ? [
             {
               itemCode: secondItem.code,
               quantity: 2 + (i % 3),
               rate: secondItem.saleRate,
+              purchaseRate: secondItem.purchaseRate,
+              discountPercent: i % 2 === 0 ? 3 : 0,
+              brand: secondItem.brands[0],
+              category: secondItem.categories[0],
             },
           ]
         : []),
@@ -433,6 +452,8 @@ function seed(store, { merge = false } = {}) {
       date: dateDaysAgo(daysAgo),
       party: customerCodes[i % customers.length],
       location: locations[(i * 5) % locations.length],
+      addOn: i % 10 === 0 ? 250 : 0,
+      reduction: i % 13 === 0 ? 100 : 0,
       lines,
     });
   }
@@ -442,12 +463,16 @@ function seed(store, { merge = false } = {}) {
     fromLocation: locations[0],
     toLocation: locations[1],
     quantity: 6,
+    brand: products[0].brands[0],
+    category: products[0].categories[0],
   });
   store.transferStock({
     itemCode: products[3].code,
     fromLocation: locations[1],
     toLocation: locations[2],
     quantity: 9,
+    brand: products[3].brands[0],
+    category: products[3].categories[0],
   });
 
   const expenseAccounts = ["6100", "6200", "6300", "6400", "6500"];
@@ -525,13 +550,13 @@ function seed(store, { merge = false } = {}) {
       direction: "PAYMENT",
     },
     {
-      status: "RETURNED",
+      status: "BOUNCED",
       bankCode: "BNK-00003",
       party: customerCodes[0],
       daysAgo: 18,
     },
     {
-      status: "CANCELLED",
+      status: "BOUNCED",
       bankCode: "BNK-00001",
       party: supplierCodes[3],
       daysAgo: 24,
@@ -560,7 +585,11 @@ function seed(store, { merge = false } = {}) {
       status: cheque.status,
       checkNumber: `00${4821 + index * 173}`,
       direction: cheque.direction || "",
-      bankAccountCode: cheque.direction ? "1200" : "",
+      bankAccountCode: ({
+        "BNK-00001": "12000001",
+        "BNK-00002": "12000002",
+        "BNK-00003": "12000003",
+      })[cheque.bankCode],
       clearedDate:
         cheque.status === "CLEARED" ? dateDaysAgo(cheque.daysAgo) : "",
     }),
@@ -571,11 +600,7 @@ const { reset, merge, file } = parseArgs(process.argv.slice(2));
 if (reset) {
   for (const suffix of ["", "-wal", "-shm"])
     fs.rmSync(`${file}${suffix}`, { force: true });
-  const backupDirectory = getSystemBackupDirectory();
-  fs.rmSync(backupDirectory, { recursive: true, force: true });
-  console.log(
-    `Reset database at ${file} and removed system application backups at ${backupDirectory}`,
-  );
+  console.log(`Reset showcase database at ${file}`);
 }
 if (!merge) assertEmptyDatabase(file);
 const store = openOfficeDatabase(file);
@@ -583,10 +608,7 @@ try {
   seed(store, { merge });
   console.log(`Seeded sample office data in ${file}`);
   console.log(
-    "This dataset contains fictional parties, balanced opening balances, 96 challans, 24 vouchers, stock transfers, and all cheque statuses.",
-  );
-  console.log(
-    "No user account is seeded; complete the normal first-administrator setup to sign in.",
+    "Coverage: multi-brand/category items; dated stock openings across three locations; purchase, discounted sale, service-only, and transfer lines; party balances and payments/receipts; 96 challans; 24 vouchers; and pending, cleared, and bounced cheques. No login user is seeded; first-install approval and administrator setup are still required.",
   );
 } finally {
   store.close();

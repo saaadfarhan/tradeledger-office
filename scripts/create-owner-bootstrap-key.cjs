@@ -5,7 +5,7 @@ const path = require("node:path");
 const root = path.resolve(__dirname, "..");
 const privateDirectory = path.join(root, "owner-secrets");
 const privatePath = path.join(privateDirectory, "bootstrap-owner-private.pem");
-const publicPath = path.join(root, "electron", "bootstrap-owner-public.pem");
+const publicPath = path.join(root, "src-tauri", "bootstrap-owner-public.pem");
 
 if (fs.existsSync(privatePath) || fs.existsSync(publicPath)) {
   throw new Error(

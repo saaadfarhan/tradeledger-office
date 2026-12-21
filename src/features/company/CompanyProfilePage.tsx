@@ -11,7 +11,6 @@ import {
 } from "@/components/ui/card";
 import { FieldGroup } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { Separator } from "@/components/ui/separator";
 import type { CompanyProfile } from "@/types";
 import { Field } from "@/components/forms/Fields";
 import { cn } from "cn";
@@ -52,35 +51,32 @@ export function CompanyProfilePage({
     if (profile) setValues(profile);
   }, [profile]);
 
-  async function submit(event: React.SubmitEvent) {
+  async function submit(event: React.SubmitEvent, savePassword = false) {
     event.preventDefault();
     setSaving(true);
     if (
-      (!adminToolsPasswordConfigured || newAdminToolsPassword) &&
+      savePassword && (!adminToolsPasswordConfigured || newAdminToolsPassword) &&
       newAdminToolsPassword.length < 12
     ) {
       toast.error("Use an administrator password with at least 12 characters");
       setSaving(false);
       return;
     }
-    if (newAdminToolsPassword !== confirmAdminToolsPassword) {
+    if (savePassword && newAdminToolsPassword !== confirmAdminToolsPassword) {
       toast.error("The administrator passwords do not match");
       setSaving(false);
       return;
     }
     try {
-      await onSave(
-        values,
-        !adminToolsPasswordConfigured || newAdminToolsPassword
-          ? {
-              currentPassword: currentAdminToolsPassword,
-              newPassword: newAdminToolsPassword,
-            }
-          : undefined,
-      );
-      setCurrentAdminToolsPassword("");
-      setNewAdminToolsPassword("");
-      setConfirmAdminToolsPassword("");
+      await onSave(values, savePassword ? {
+        currentPassword: currentAdminToolsPassword,
+        newPassword: newAdminToolsPassword,
+      } : undefined);
+      if (savePassword) {
+        setCurrentAdminToolsPassword("");
+        setNewAdminToolsPassword("");
+        setConfirmAdminToolsPassword("");
+      }
     } catch (error) {
       toast.error(
         error instanceof Error
@@ -101,12 +97,9 @@ export function CompanyProfilePage({
     >
       <PageHeader title={onboarding ? "Set up your company" : "Company profile"} description={onboarding
             ? "Add the details shown on reports and set a password for administrator-only pages."
-            : "Update the company details shown on the dashboard and printed documents."} className="border-0 pb-0" />
+            : "Update the company details shown on the dashboard and printed documents."} />
 
-      <form
-        onSubmit={(event) => void submit(event)}
-        className={cn("grid", onboarding ? "gap-3" : "gap-4 sm:gap-4")}
-      >
+      <div className={cn("grid", onboarding ? "gap-3" : "gap-4 sm:gap-4")}>
         <div
           className={cn(
             "grid min-w-0 items-start gap-3 sm:gap-4",
@@ -132,6 +125,7 @@ export function CompanyProfilePage({
                   : "These details appear on the dashboard and printed documents."}
               </CardDescription>
             </CardHeader>
+            <form onSubmit={(event) => void submit(event, false)}>
             <CardContent
               className={cn(
                 onboarding ? "px-4 pb-4 pt-2" : "p-4 pt-2 sm:p-5 sm:pt-2",
@@ -185,7 +179,7 @@ export function CompanyProfilePage({
                     }
                   />
                 </Field>
-                <Field label="Address" id="company-address">
+                <Field label="Address" id="company-address" className="sm:col-span-2">
                   <Input
                     id="company-address"
                     value={values.address}
@@ -230,6 +224,12 @@ export function CompanyProfilePage({
                 </Field>
               </FieldGroup>
             </CardContent>
+            <div className="flex justify-end border-t px-4 py-3 sm:px-5">
+              <Button data-operator-save title="Save company details (Ctrl+S)" type="submit" disabled={saving || !values.name.trim()}>
+                {saving ? "Saving…" : onboarding ? "Save company and continue" : "Save company details"}
+              </Button>
+            </div>
+            </form>
           </Card>
 
           {isAdministrator && (
@@ -251,6 +251,7 @@ export function CompanyProfilePage({
                     : "A separate password protects User Rights and Database Tools."}
                 </CardDescription>
               </CardHeader>
+              <form onSubmit={(event) => void submit(event, true)}>
               <CardContent
                 className={cn(
                   onboarding ? "px-4 pb-4 pt-2" : "p-4 pt-2 sm:p-5 sm:pt-2",
@@ -321,26 +322,17 @@ export function CompanyProfilePage({
                   )}
                 </FieldGroup>
               </CardContent>
+              <div className="flex justify-end border-t px-4 py-3 sm:px-5">
+                <Button type="submit" disabled={saving || (!newAdminToolsPassword && adminToolsPasswordConfigured)}>
+                  {saving ? "Saving…" : "Update administrator password"}
+                </Button>
+              </div>
+              </form>
             </Card>
           )}
         </div>
 
-        <Separator />
-        <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-          <Button data-operator-save
-            title="Save (Ctrl+S)"
-            className="w-full sm:w-auto"
-            type="submit"
-            disabled={saving || !values.name.trim()}
-          >
-            {saving
-              ? "Saving…"
-              : onboarding
-                ? "Save and finish setup"
-                : "Save changes"}
-          </Button>
-        </div>
-      </form>
+      </div>
     </section>
   );
 }

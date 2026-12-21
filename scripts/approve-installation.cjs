@@ -1,7 +1,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { createBootstrapGrant } = require("../electron/bootstrap-security.cjs");
+const { createBootstrapGrant } = require("./bootstrap-security.cjs");
 
 const [requestPath, privateKeyPath, grantPath] = process.argv.slice(2);
 if (!requestPath || !privateKeyPath || !grantPath) {
@@ -36,7 +36,7 @@ const publicFromPrivate = crypto
   .createPublicKey(privateKey)
   .export({ type: "spki", format: "pem" });
 const expectedPublic = fs.readFileSync(
-  path.resolve(__dirname, "../electron/bootstrap-owner-public.pem"),
+  path.resolve(__dirname, "../src-tauri/bootstrap-owner-public.pem"),
   "utf8",
 );
 if (publicFromPrivate !== expectedPublic)

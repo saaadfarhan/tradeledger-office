@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Mdl2Icon, type Mdl2GlyphName } from "@/components/ui/mdl2-icon";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { DatePicker } from "@/components/forms/DatePicker";
 import {
   Card,
   CardContent,
@@ -27,8 +27,6 @@ export function DashboardPage({
   onNavigate,
   allowedPages,
   username,
-  company,
-  logo,
   items,
   challans,
 }: {
@@ -36,12 +34,14 @@ export function DashboardPage({
   onNavigate: (page: Page) => void;
   allowedPages: Page[];
   username: string;
-  company: CompanyProfile | null;
-  logo: string | null;
   items: Item[];
   challans: Challan[];
 }) {
   const [now, setNow] = useState(() => new Date());
+  const [brandDate, setBrandDate] = useState(dashboard?.today ?? "");
+  useEffect(() => {
+    if (!brandDate && dashboard?.today) setBrandDate(dashboard.today);
+  }, [brandDate, dashboard?.today]);
   useEffect(() => {
     const timer = window.setInterval(() => setNow(new Date()), 30_000);
     return () => window.clearInterval(timer);
@@ -87,34 +87,44 @@ export function DashboardPage({
   });
   const chartMax = Math.max(0, ...week.flatMap((day) => [day.sales, day.purchases]));
   const hasWeekActivity = chartMax > 0;
+  const brandTotals = new Map<string, { purchases: number; sales: number }>();
+  for (const challan of challans) {
+    if (challan.date !== brandDate) continue;
+    if (challan.type === "SALE" && !allowedPages.includes("sale")) continue;
+    if (challan.type === "PURCHASE" && !allowedPages.includes("purchase")) continue;
+    if (challan.type !== "SALE" && challan.type !== "PURCHASE") continue;
+    for (const line of challan.lines) {
+      const brand = line.brand.trim() || "Unbranded";
+      const total = brandTotals.get(brand) ?? { purchases: 0, sales: 0 };
+      if (challan.type === "SALE") total.sales += line.amount;
+      else total.purchases += line.amount;
+      brandTotals.set(brand, total);
+    }
+  }
+  const sortedBrandTotals = [...brandTotals.entries()].sort(([left], [right]) => left.localeCompare(right));
   return (
     <section className="win10-page flex flex-col gap-6">
       <header className="flex flex-col justify-between gap-4 border-b border-border pb-4 sm:flex-row sm:items-end">
         <div className="min-w-0">
           <p className="text-sm text-muted-foreground">{localDate} · {localTime}</p>
-          <h1 className="font-heading mt-1 text-3xl font-normal tracking-tight">Good day, {username}</h1>
-          <p className="mt-1 text-base text-muted-foreground">Choose a task to continue today’s work.</p>
-        </div>
-        <div className="max-w-sm border-l-2 border-primary pl-3">
-          <CompanyBusinessCard company={company} logo={logo} />
+          <h1 className="font-heading mt-1 text-3xl font-semibold tracking-tight">Welcome back, {username}</h1>
+          <p className="mt-1 text-base text-muted-foreground">What would you like to work on?</p>
         </div>
       </header>
       <section aria-labelledby="start-work-heading" className="space-y-3">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h2 id="start-work-heading" className="text-xl font-normal">Start a task</h2>
-          <span className="text-sm text-muted-foreground">Common office work</span>
+          <h2 id="start-work-heading" className="text-xl font-semibold">Start with a common task</h2>
         </div>
-        <div className="grid gap-px border border-border bg-border sm:grid-cols-2 xl:grid-cols-4">
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {[
             { page: "purchase" as const, label: "New purchase", detail: "Record stock received", icon: "download" as Mdl2GlyphName },
             { page: "sale" as const, label: "New sale", detail: "Record goods sold", icon: "upload" as Mdl2GlyphName },
             { page: "payment" as const, label: "Payment / receipt", detail: "Record money movement", icon: "walletCards" as Mdl2GlyphName },
-            { page: "cheques" as const, label: "Cheque detail", detail: "Review cheque activity", icon: "document" as Mdl2GlyphName },
-          ].filter(({ page }) => allowedPages.includes(page)).map(({ page, label, detail, icon }, index) => (
-            <Button key={page} data-nav-page={page} data-nav-label={label} variant="ghost" className={`group h-auto min-h-20 justify-start gap-4 rounded-none px-4 py-3 text-left sm:px-5 ${index === 0 ? "bg-primary text-primary-foreground hover:bg-primary/90" : "bg-card hover:bg-accent"}`} onClick={() => onNavigate(page)}>
-              <span className={`grid size-10 shrink-0 place-items-center ${index === 0 ? "bg-primary-foreground/15" : "bg-muted text-foreground"}`}><Mdl2Icon name={icon} /></span>
-              <span className="grid min-w-0 gap-1"><span className="font-semibold">{label}</span><span className={`text-sm font-normal ${index === 0 ? "text-primary-foreground/80" : "text-muted-foreground"}`}>{detail}</span></span>
-              <Mdl2Icon name="chevronRight" className={`ml-auto shrink-0 ${index === 0 ? "text-primary-foreground/80" : "text-muted-foreground"}`} />
+          ].filter(({ page }) => allowedPages.includes(page)).map(({ page, label, detail, icon }) => (
+            <Button key={page} data-nav-page={page} data-nav-label={label} variant="outline" className="group h-auto min-h-20 justify-start gap-4 px-4 py-3 text-left" onClick={() => onNavigate(page)}>
+              <span className="grid size-10 shrink-0 place-items-center bg-muted text-foreground"><Mdl2Icon name={icon} /></span>
+              <span className="grid min-w-0 gap-1"><span className="font-semibold">{label}</span><span className="text-sm font-normal text-muted-foreground">{detail}</span></span>
+              <Mdl2Icon name="chevronRight" className="ml-auto shrink-0 text-muted-foreground" />
             </Button>
           ))}
         </div>
@@ -127,6 +137,18 @@ export function DashboardPage({
           </div>
         ))}
       </section>}
+      {dashboard?.stockedItems != null && (
+        <Card className="stock-summary-card -my-3 border-t-0">
+          <CardContent className="flex flex-wrap items-center justify-between gap-3 py-1">
+            <div>
+              <p className="font-medium">Items with stock</p>
+              <p className="text-sm text-muted-foreground">Distinct items with a positive recorded balance</p>
+            </div>
+            <p className="text-2xl font-semibold tabular-nums">{dashboard.stockedItems}</p>
+          </CardContent>
+        </Card>
+      )}
+      <section aria-label="Sales, purchases, and brand activity" className="grid items-start gap-4 lg:grid-cols-2">
       {(allowedPages.includes("sale") || allowedPages.includes("purchase")) && <Card size="sm">
         <CardHeader><CardTitle className="text-base">{allowedPages.includes("sale") && allowedPages.includes("purchase") ? "Sales and purchases" : allowedPages.includes("sale") ? "Sales activity" : "Purchase activity"} · last 7 days</CardTitle><CardDescription>Daily totals from posted challans.</CardDescription></CardHeader>
         <CardContent>
@@ -150,27 +172,31 @@ export function DashboardPage({
       {dashboard?.canSeeRecent && (
         <Card>
           <CardHeader>
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <div>
-                <CardTitle className="text-base">Today by brand</CardTitle>
+            <div className="flex flex-nowrap items-start justify-between gap-2">
+              <div className="min-w-0 flex-1">
+                <CardTitle className="text-base">Challans by brand</CardTitle>
                 <CardDescription className="mt-1">
-                  Purchase and sale amounts for each brand, based on today’s challans.
+                  Purchase and sale amounts for the selected day.
                 </CardDescription>
               </div>
-              <Badge variant="outline">{dashboard.brandTotals?.length ?? 0} brands</Badge>
+              <div className="w-44 shrink-0">
+                <label htmlFor="brand-challan-date" className="sr-only">Select challan date</label>
+                <DatePicker id="brand-challan-date" value={brandDate} onChange={setBrandDate} />
+              </div>
             </div>
           </CardHeader>
           <CardContent>
             <Table tableContainerClassName="max-h-72 overflow-auto">
               <TableHeader><TableRow><TableHead>Brand</TableHead><TableHead className="text-right">Purchases</TableHead><TableHead className="text-right">Sales</TableHead></TableRow></TableHeader>
               <TableBody>
-                {(dashboard.brandTotals ?? []).map((row) => <TableRow key={row.brand}><TableCell className="font-medium">{row.brand}</TableCell><TableCell className="text-right tabular-nums">{row.purchases == null ? "—" : money(row.purchases)}</TableCell><TableCell className="text-right tabular-nums">{row.sales == null ? "—" : money(row.sales)}</TableCell></TableRow>)}
-                {!dashboard.brandTotals?.length && <TableRow><TableCell colSpan={3} className="h-20 text-center text-muted-foreground">No purchases or sales recorded today.</TableCell></TableRow>}
+                {sortedBrandTotals.map(([brand, row]) => <TableRow key={brand}><TableCell className="font-medium">{brand}</TableCell><TableCell className="text-right tabular-nums">{allowedPages.includes("purchase") ? money(row.purchases) : "—"}</TableCell><TableCell className="text-right tabular-nums">{allowedPages.includes("sale") ? money(row.sales) : "—"}</TableCell></TableRow>)}
+                {!sortedBrandTotals.length && <TableRow><TableCell colSpan={3} className="h-20 text-center text-muted-foreground">No purchase or sale challans found for {brandDate ? formatDate(brandDate) : "this day"}.</TableCell></TableRow>}
               </TableBody>
             </Table>
           </CardContent>
         </Card>
       )}
+      </section>
       {dashboard?.canSeeRecent && (
         <section className="grid gap-3">
           <Card>
@@ -221,21 +247,6 @@ export function DashboardPage({
             </CardContent>
           </Card>
         </section>
-      )}
-      {dashboard?.stockedItems != null && (
-        <Card>
-          <CardContent className="flex flex-wrap items-center justify-between gap-3 py-4">
-            <div>
-              <p className="font-medium">Items with stock</p>
-                <p className="text-sm text-muted-foreground">
-                Distinct items with a positive recorded balance
-              </p>
-            </div>
-            <p className="text-2xl font-semibold tabular-nums">
-              {dashboard.stockedItems}
-            </p>
-          </CardContent>
-        </Card>
       )}
       {dashboard &&
         [

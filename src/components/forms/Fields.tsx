@@ -661,11 +661,16 @@ export function PersistentSelectField({
   }
   const shouldSearch = searchable || options.length >= 8;
   const normalizedSearch = searchQuery.trim().toLocaleLowerCase();
+  const hasSearchMatch = Boolean(
+    normalizedSearch &&
+      options.some((option) => defaultFilter(option, searchQuery.trim()) > 0),
+  );
   const canAddSearchValue = Boolean(
     onAdd &&
       normalizedSearch &&
+      !hasSearchMatch &&
       !options.some(
-        (option) => defaultFilter(option, searchQuery.trim()) > 0,
+        (option) => option.trim().toLocaleLowerCase() === normalizedSearch,
       ),
   );
   const selectControl = shouldSearch ? (
@@ -907,7 +912,7 @@ export function PersistentSelectField({
           <button
             type="button"
             disabled={saving}
-            className="mx-1 mb-1 flex min-h-10 items-center gap-2 rounded-[2px] border-t border-border px-3 pt-2 text-left font-medium text-primary hover:bg-accent hover:text-accent-foreground disabled:cursor-not-allowed disabled:opacity-50"
+            className="mx-1 mb-1 flex min-h-10 items-center gap-2 rounded-[2px] border-t border-border px-3 text-left font-medium text-foreground hover:bg-accent hover:text-accent-foreground disabled:cursor-not-allowed disabled:opacity-50"
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => void saveOption(searchQuery, true)}
           >

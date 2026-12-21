@@ -387,9 +387,14 @@ export type OfficeBridge = {
     restore: () => Promise<{ canceled: boolean; safetyBackupPath?: string }>;
   };
   reports: {
+    run: (name: string, criteria: ReportCriteria) => Promise<ReportResult>;
+    exportCsv: (fileName: string, title: string, subtitle: string, columns: string[], rows: Record<string, string | number | null>[]) => Promise<{ canceled: boolean; path?: string }>;
     exportExcel: (
       fileName: string,
-      contentBase64: string,
+      title: string,
+      subtitle: string,
+      columns: string[],
+      rows: Record<string, string | number | null>[],
     ) => Promise<{ canceled: boolean; path?: string }>;
     exportPdf: (
       fileName: string,
@@ -527,8 +532,5 @@ export type OfficeBridge = {
   };
 };
 
-declare global {
-  interface Window {
-    office: OfficeBridge;
-  }
-}
+export type ReportCriteria = { from: string; to: string; filter: string; party: string; item: string; location: string; brand: string; category: string };
+export type ReportResult = { columns: string[]; rows: Record<string, string | number | null>[] };

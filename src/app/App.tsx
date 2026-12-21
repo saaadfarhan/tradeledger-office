@@ -226,6 +226,10 @@ const reportNavigationItems: Array<{
 const sidebarHeadingClassName =
   "h-12 rounded-[2px] border border-transparent px-4 py-3 text-base font-semibold tracking-normal text-foreground transition-colors hover:bg-muted hover:no-underline";
 const SIDEBAR_PINNED_KEY = "purchase-sale-sidebar-pinned";
+const SIDEBAR_WIDTH_KEY = "purchase-sale-sidebar-width";
+const DEFAULT_SIDEBAR_WIDTH = 320;
+const MIN_SIDEBAR_WIDTH = 200;
+const MAX_SIDEBAR_WIDTH = 440;
 
 function normalizeSearchText(value: string) {
   return value
@@ -347,6 +351,13 @@ export function App() {
     () => window.localStorage.getItem(SIDEBAR_PINNED_KEY) !== "false",
   );
   const [sidebarHovered, setSidebarHovered] = useState(false);
+  const [sidebarWidth, setSidebarWidth] = useState(() => {
+    const savedWidth = Number(window.localStorage.getItem(SIDEBAR_WIDTH_KEY));
+    return Number.isFinite(savedWidth) && savedWidth > 0
+      ? Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, savedWidth))
+      : DEFAULT_SIDEBAR_WIDTH;
+  });
+  const sidebarResizeStart = useRef<{ pointerX: number; width: number } | null>(null);
   const sidebarExpanded = sidebarPinned || sidebarHovered;
   const [themeMode, setThemeMode] = useState<ThemeMode>(readThemeMode);
   const [contrastMode, setContrastMode] =
@@ -561,6 +572,30 @@ export function App() {
   useEffect(() => {
     window.localStorage.setItem(SIDEBAR_PINNED_KEY, String(sidebarPinned));
   }, [sidebarPinned]);
+
+  useEffect(() => {
+    window.localStorage.setItem(SIDEBAR_WIDTH_KEY, String(sidebarWidth));
+  }, [sidebarWidth]);
+
+  useEffect(() => {
+    const handlePointerMove = (event: PointerEvent) => {
+      if (!sidebarResizeStart.current) return;
+      const directionMultiplier = direction === "rtl" ? -1 : 1;
+      const delta = (event.clientX - sidebarResizeStart.current.pointerX) * directionMultiplier;
+      setSidebarWidth(Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, sidebarResizeStart.current.width + delta)));
+    };
+    const handlePointerUp = () => {
+      sidebarResizeStart.current = null;
+      document.body.style.removeProperty("cursor");
+      document.body.style.removeProperty("user-select");
+    };
+    window.addEventListener("pointermove", handlePointerMove);
+    window.addEventListener("pointerup", handlePointerUp);
+    return () => {
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerup", handlePointerUp);
+    };
+  }, [direction]);
 
   // Win10 adaptive behaviour: below the 1008px wide breakpoint the nav pane
   // collapses to its compact rail; the phone layout (≤640px) uses the sheet.
@@ -1683,9 +1718,10 @@ export function App() {
                 if (!sidebarPinned) setSidebarHovered(true);
               }}
               onMouseLeave={() => setSidebarHovered(false)}
-              className={`relative hidden shrink-0 transition-[width] duration-200 min-[641px]:block ${sidebarPinned ? "w-80" : "w-12"}`}
+              style={{ width: sidebarPinned ? sidebarWidth : 64 }}
+              className={`relative hidden shrink-0 min-[641px]:block ${sidebarPinned ? "" : "transition-[width] duration-200"}`}
             >
-              <div className={`app-sidebar flex h-full w-full flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground ${sidebarPinned ? "overflow-hidden p-2.5" : "overflow-visible p-1"} ${sidebarHovered ? "relative z-30" : ""}`}>
+              <div className={`app-sidebar flex h-full w-full flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground ${sidebarPinned ? "overflow-hidden p-2.5 pt-3" : "overflow-visible p-1 pt-2"} ${sidebarHovered ? "relative z-30" : ""}`}>
                 <div className="relative min-h-0 flex-1 overflow-visible">
                   <div
                     aria-hidden={sidebarExpanded}
@@ -1753,7 +1789,8 @@ export function App() {
                     data-sidebar-hover-panel
                     aria-hidden={!sidebarExpanded}
                     inert={!sidebarExpanded}
-                    className={`absolute inset-y-0 left-0 z-10 overflow-x-hidden overflow-y-auto overscroll-y-contain bg-sidebar px-0.5 pb-24 transition-opacity duration-150 ${sidebarPinned ? "w-full" : "w-80 border-r border-sidebar-border shadow-lg"} ${sidebarExpanded ? "opacity-100" : "pointer-events-none opacity-0"}`}
+                    style={sidebarPinned ? undefined : { width: sidebarWidth }}
+                    className={`absolute inset-y-0 left-0 z-10 overflow-x-hidden overflow-y-auto overscroll-y-contain bg-sidebar px-0.5 pb-24 transition-opacity duration-150 ${sidebarPinned ? "w-full" : "border-r border-sidebar-border shadow-lg"} ${sidebarExpanded ? "opacity-100" : "pointer-events-none opacity-0"}`}
                   >
                     <>
                       <div className="border-b border-border">
@@ -1835,7 +1872,10 @@ export function App() {
                     </>
                   </div>
                 </div>
-                <div className={`mt-auto flex shrink-0 flex-col gap-1 border-t border-border pt-2 ${sidebarHovered ? "absolute bottom-2 left-2.5 z-10 w-80 bg-sidebar" : ""}`}>
+                <div
+                  style={sidebarHovered ? { width: sidebarWidth - 10 } : undefined}
+                  className={`mt-auto flex shrink-0 flex-col gap-1 border-t border-border pt-2 ${sidebarHovered ? "absolute bottom-2 left-2.5 z-10 bg-sidebar" : ""}`}
+                >
                   {permittedNav.some(({ id }) => id === "settings") && (
                     <Button
                       variant={page === "settings" ? "secondary" : "ghost"}
@@ -1872,6 +1912,33 @@ export function App() {
                   </Button>
                 </div>
               </div>
+              {(sidebarPinned || sidebarHovered) && (
+                <div
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label="Resize navigation pane"
+                  aria-valuemin={MIN_SIDEBAR_WIDTH}
+                  aria-valuemax={MAX_SIDEBAR_WIDTH}
+                  aria-valuenow={sidebarWidth}
+                  tabIndex={0}
+                  onDoubleClick={() => setSidebarWidth(DEFAULT_SIDEBAR_WIDTH)}
+                  onPointerDown={(event) => {
+                    sidebarResizeStart.current = { pointerX: event.clientX, width: sidebarWidth };
+                    document.body.style.cursor = "col-resize";
+                    document.body.style.userSelect = "none";
+                    event.preventDefault();
+                  }}
+                  onKeyDown={(event) => {
+                    const delta = event.key === "ArrowLeft" ? -12 : event.key === "ArrowRight" ? 12 : 0;
+                    if (delta) {
+                      event.preventDefault();
+                      setSidebarWidth((width) => Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, width + (direction === "rtl" ? -delta : delta))));
+                    }
+                  }}
+                  style={sidebarPinned ? undefined : { left: sidebarWidth - 4, right: "auto" }}
+                  className={`absolute inset-y-0 z-20 w-2 cursor-col-resize touch-none focus-visible:outline focus-visible:outline-1 focus-visible:outline-sidebar-ring ${sidebarPinned ? "-right-1" : ""}`}
+                />
+              )}
             </aside>
             <main className="app-workspace mx-auto flex min-h-0 w-full max-w-[1600px] flex-1 flex-col overflow-y-auto p-4 sm:p-6 lg:p-8">
               <div key={page} className="uwp-content-enter flex min-h-0 flex-1 flex-col">
@@ -1881,8 +1948,6 @@ export function App() {
                   onNavigate={navigate}
                   allowedPages={permittedNav.map(({ id }) => id)}
                   username={session.username}
-                  company={companyProfile}
-                  logo={companyLogo}
                   items={items}
                   challans={challans}
                 />

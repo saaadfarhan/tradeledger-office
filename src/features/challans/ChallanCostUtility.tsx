@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { Item } from "@/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -18,7 +18,6 @@ import {
 import { Field as UiField, FieldLabel } from "@/components/ui/field";
 import { formatMoney as money } from "@/lib/formatters";
 
-type ChallanType = "PURCHASE" | "SALE";
 type UtilityLine = {
   itemCode: string;
   brand: string;
@@ -50,10 +49,16 @@ export function ChallanCostUtility({
   onOpenChange: (open: boolean) => void;
   items: Item[];
 }) {
-  const [type, setType] = useState<ChallanType>("PURCHASE");
   const [lines, setLines] = useState<UtilityLine[]>([emptyLine()]);
   const [addOn, setAddOn] = useState("");
   const [reduction, setReduction] = useState("");
+  useEffect(() => {
+    if (!open) return;
+    const frame = requestAnimationFrame(() => {
+      document.getElementById("cost-brand-0")?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [open]);
   const brandOptions = [...new Set(items.flatMap((item) => item.brands))]
     .sort((left, right) => left.localeCompare(right))
     .map((brand) => ({ value: brand, label: brand }));
@@ -71,11 +76,7 @@ export function ChallanCostUtility({
           : Math.min(baseRate, Math.max(0, next.netRate));
       if (Object.hasOwn(updates, "itemCode")) {
         const item = items.find((candidate) => candidate.code === next.itemCode);
-        next.rate = item
-          ? Math.round(type === "SALE"
-            ? (item.saleRate ?? item.itemRate ?? item.purchaseRate)
-            : item.purchaseRate)
-          : 0;
+        next.rate = item ? Math.round(item.purchaseRate) : 0;
         next.discountPercent = item ? "0" : "";
         next.discountAmount = 0;
         next.netRate = item ? next.rate : "";
@@ -129,21 +130,6 @@ export function ChallanCostUtility({
           </DialogDescription>
         </DialogHeader>
         <div className="grid min-h-0 flex-1 gap-5 overflow-y-auto px-6 py-5">
-          <div className="flex gap-2">
-            {(["PURCHASE", "SALE"] as const).map((value) => (
-              <Button key={value} type="button" variant={type === value ? "default" : "outline"} onClick={() => {
-                setType(value);
-                setLines((current) => current.map((line) => {
-                  const item = items.find((candidate) => candidate.code === line.itemCode);
-                  if (!item) return line;
-                  const rate = Math.round(value === "SALE" ? (item.saleRate ?? item.itemRate ?? item.purchaseRate) : item.purchaseRate);
-                  return { ...line, rate, discountAmount: 0, discountPercent: "0", netRate: rate };
-                }));
-              }}>
-                {value === "PURCHASE" ? "Purchase rates" : "Sale rates"}
-              </Button>
-            ))}
-          </div>
           <div className="grid gap-4">
             {lines.map((line, index) => (
               <section key={index} className="grid gap-3 rounded-[2px] border border-border p-4">

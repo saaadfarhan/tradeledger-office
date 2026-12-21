@@ -54,6 +54,7 @@ export function SignInPage({
   const [error, setError] = useState("");
   const [devicePassphrase, setDevicePassphrase] = useState("");
   const [deviceImporting, setDeviceImporting] = useState(false);
+  const [connectionStep, setConnectionStep] = useState<0 | 1 | 2>(0);
   const [company, setCompany] = useState<CompanyProfile | null>(null);
   const [installation, setInstallation] =
     useState<InstallationApprovalStatus | null>(null);
@@ -278,15 +279,15 @@ export function SignInPage({
   );
 
   return (
-    <main className="win10-page grid min-h-svh w-full place-items-center overflow-y-auto bg-muted/30 px-3 py-4 sm:px-6 sm:py-8">
-      <div className="grid w-full max-w-5xl min-w-0 gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(20rem,0.9fr)]">
-        <Card className="order-1 min-w-0 lg:col-start-2 lg:row-start-1">
+    <main className={`win10-page grid min-h-svh w-full overflow-x-hidden overflow-y-auto bg-muted/30 px-3 py-4 sm:px-6 sm:py-8 ${connectionStep === 0 ? "place-items-center" : "items-start justify-items-center"}`}>
+      <div className="grid w-full max-w-5xl min-w-0 items-start gap-5 lg:grid-cols-[minmax(0,1.1fr)_minmax(19rem,0.8fr)]">
+        <Card className="min-w-0 lg:col-start-1 lg:row-start-1">
           <CardHeader className="p-4 sm:p-6">
-            <div className="mb-2 grid size-11 place-items-center overflow-hidden rounded-[2px] border bg-white p-0.5">
+            <div className="mb-3 grid size-12 place-items-center overflow-hidden border bg-white p-1">
               <img
                 src={appLogo}
                 alt="TradeLedger Office logo"
-                className="size-11 object-contain"
+                className="size-full object-contain"
               />
             </div>
             <CardTitle>
@@ -304,7 +305,7 @@ export function SignInPage({
                   : `Use your office account · ${connection.mode === "remote" ? "Shared office" : "This computer"}.`}
             </CardDescription>
           </CardHeader>
-          <CardContent className="grid min-w-0 gap-4 p-4 pt-0 sm:gap-4 sm:p-6 sm:pt-0">
+          <CardContent className="grid min-w-0 gap-5 p-4 pt-0 sm:p-6 sm:pt-0">
             {needsLocalApproval ? (
               ownerApprovalPanel
             ) : setup && connection.mode === "remote" ? (
@@ -317,11 +318,7 @@ export function SignInPage({
                 className="min-w-0"
                 onSubmit={(event) => void submit(event)}
               >
-                <FieldGroup className="grid min-w-0 gap-4">
-                  <FormSectionHeading
-                    title={setup ? "Administrator account" : "Sign-in details"}
-                    className="w-full"
-                  />
+                <FieldGroup className="grid min-w-0 gap-5">
                   <Field label="User name" id="auth-username">
                     <Input
                       id="auth-username"
@@ -372,7 +369,7 @@ export function SignInPage({
           </CardContent>
         </Card>
 
-        <div className="order-2 grid min-w-0 content-start gap-3 lg:col-start-1 lg:row-start-1">
+        <div className="grid w-full min-w-0 content-start gap-4 lg:col-start-2 lg:row-start-1">
           {company && (
             <Card className="min-w-0">
               <CardHeader className="p-4 pb-2 sm:p-5 sm:pb-2">
@@ -395,29 +392,27 @@ export function SignInPage({
           )}
           <Card className="min-w-0">
             <CardHeader className="p-4 pb-2 sm:p-5 sm:pb-2">
-              <CardTitle className="text-base">Shared office</CardTitle>
+              <CardTitle className="text-base">Office connection</CardTitle>
               <CardDescription>
-                Connect this computer to your company office.
+                {connection.mode === "remote" ? "Connected to a shared office." : "Using this computer’s local company data."}
               </CardDescription>
             </CardHeader>
-            <CardContent className="p-4 pt-0 sm:p-5 sm:pt-0">
-              <details
-                open={
-                  connection.mode === "remote" && (needsLocalApproval || setup)
-                }
-              >
-                <summary className="cursor-pointer text-sm font-medium">
-                  {connection.mode === "remote"
-                    ? "Change connection settings"
-                    : "Connect to a shared office"}
-                </summary>
-                <div className="mt-3 grid min-w-0 gap-3">
-                  <p className="text-xs text-muted-foreground">
-                    Enter the server address and security fingerprint provided
-                    by your administrator. Confirm both with them before
-                    connecting.
-                  </p>
-                  <div className="grid min-w-0 gap-2 rounded-[2px] border p-3">
+            {connectionStep === 0 ? (
+              <CardContent className="grid gap-3 p-4 pt-0 sm:p-5 sm:pt-0">
+                <p className="text-sm text-muted-foreground">Use a company server instead of the local database on this computer.</p>
+                <Button type="button" variant="outline" className="h-auto min-h-10 w-full whitespace-normal text-left leading-snug" onClick={() => setConnectionStep(1)}>
+                  {connection.mode === "remote" ? "Manage shared office connection" : "Connect to a shared office"}
+                </Button>
+              </CardContent>
+            ) : (
+              <CardContent className="grid min-w-0 gap-4 p-4 pt-0 sm:p-5 sm:pt-0">
+                <div className="flex items-center justify-between border-b pb-3 text-sm">
+                  <span className={connectionStep === 1 ? "font-semibold text-primary" : "text-muted-foreground"}>1 · Device access</span>
+                  <span aria-hidden="true" className="mx-2 h-px flex-1 bg-border" />
+                  <span className={connectionStep === 2 ? "font-semibold text-primary" : "text-muted-foreground"}>2 · Server</span>
+                </div>
+                {connectionStep === 1 ? (
+                  <div className="grid w-full min-w-0 gap-2 border bg-muted/30 p-3">
                     <p className="text-sm font-medium">Device access</p>
                     <p className="text-xs text-muted-foreground">
                       Your administrator provides a device file and a one-time
@@ -440,7 +435,7 @@ export function SignInPage({
                       />
                     </Field>
                     <Input
-                      className="min-w-0"
+                      className="block w-full min-w-0 max-w-full text-xs"
                       type="file"
                       accept=".json,application/json"
                       aria-label="Device credential file"
@@ -473,6 +468,9 @@ export function SignInPage({
                         : "Import the device file before connecting."}
                     </p>
                   </div>
+                ) : (
+                  <div className="grid min-w-0 gap-3">
+                    <p className="text-sm text-muted-foreground">Enter the server address and certificate fingerprint provided by your administrator.</p>
                   <FormSectionHeading
                     title="Connection details"
                     className="w-full"
@@ -531,9 +529,14 @@ export function SignInPage({
                       Use this computer’s local database
                     </Button>
                   )}
+                  </div>
+                )}
+                <div className="flex flex-col-reverse gap-2 border-t pt-3 sm:flex-row sm:justify-between">
+                  <Button type="button" variant="ghost" onClick={() => setConnectionStep(connectionStep === 1 ? 0 : 1)}>{connectionStep === 1 ? "Cancel" : "Back"}</Button>
+                  {connectionStep === 1 && <Button type="button" onClick={() => setConnectionStep(2)}>Continue to server</Button>}
                 </div>
-              </details>
-            </CardContent>
+              </CardContent>
+            )}
           </Card>
         </div>
       </div>

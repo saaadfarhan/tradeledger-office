@@ -11,7 +11,9 @@ const LOCAL_TAURI_COMMANDS = new Set([
   "connection:invoke-remote", "device:import-credential", "company:path-for-file",
   "app:quit", "app:can-open-devtools", "app:menu-action",
   "auth:download-bootstrap-request", "auth:authorize-bootstrap",
-  "reports:export-excel",
+  "reports:export-pdf", "reports:export-excel",
+  "reports:export-csv",
+  "database:choose-backup-directory", "database:export", "database:open-backups", "database:restore",
 ]);
 
 function rpcArguments(command: string, args?: Record<string, unknown>) {
@@ -19,7 +21,9 @@ function rpcArguments(command: string, args?: Record<string, unknown>) {
   const keys: Record<string, string[]> = {
     "stock:quantity": ["itemCode", "location"],
     "reports:export-pdf": ["fileName", "landscape", "content"],
-    "reports:export-excel": ["fileName", "contentBase64"],
+    "reports:export-excel": ["fileName", "title", "subtitle", "columns", "rows"],
+    "reports:export-csv": ["fileName", "title", "subtitle", "columns", "rows"],
+    "reports:run": ["name", "criteria"],
     "ids:next": ["entity"],
     "security:unlock": ["password"],
     "server:set-autostart": ["enabled"],
@@ -82,7 +86,8 @@ function isTauriRuntime() {
 
 function makeForwarder(methodName: string): BridgeMethod {
   return (...args) => {
-    if (isTauriRuntime()) {
+    if (!isTauriRuntime()) throw new Error("Tauri runtime is unavailable");
+    {
       if (methodName === "app.quit") {
         return invoke<void>("app:quit");
       }
@@ -101,7 +106,9 @@ function makeForwarder(methodName: string): BridgeMethod {
         return invoke<string | null>("company:path-for-file");
       }
       if (methodName === "reports.exportPdf") return invoke("reports:export-pdf", { fileName: args[0], landscape: args[1], content: args[2] });
-      if (methodName === "reports.exportExcel") return invoke("reports:export-excel", { fileName: args[0], contentBase64: args[1] });
+      if (methodName === "reports.run") return invoke("reports:run", { name: args[0], criteria: args[1] });
+      if (methodName === "reports.exportCsv") return invoke("reports:export-csv", { fileName: args[0], title: args[1], subtitle: args[2], columns: args[3], rows: args[4] });
+      if (methodName === "reports.exportExcel") return invoke("reports:export-excel", { fileName: args[0], title: args[1], subtitle: args[2], columns: args[3], rows: args[4] });
       if (methodName === "auth.login") return invoke("auth:login", { value: args[0] });
       if (methodName === "auth.status") return invoke("auth:status");
       if (methodName === "auth.downloadBootstrapRequest") return invoke("auth:download-bootstrap-request", { value: args[0] });
@@ -214,31 +221,6 @@ function makeForwarder(methodName: string): BridgeMethod {
       if (methodName === "database.verify") return invoke("database:verify");
       throw new Error(`Tauri handler not yet implemented: ${methodName}`);
     }
-
-    const [namespace, method] = methodName.includes(".")
-      ? methodName.split(/\.(?=[^.]*$)/)
-      : [null, methodName];
-    const owner = namespace
-      ? (window.office as unknown as Record<string, Record<string, unknown>> | undefined)?.[
-          namespace
-        ]
-      : (window.office as unknown as Record<string, unknown> | undefined);
-    const implementation = owner?.[method!];
-
-    if (typeof implementation !== "function") {
-      throw new Error(`Electron office method is unavailable: ${methodName}`);
-    }
-
-    if (methodName === "app.menuAction") {
-      return Promise.resolve(implementation.apply(owner, args)).then(
-        (result) => {
-          recordAppZoomAction(args[0]);
-          return result;
-        },
-      );
-    }
-
-    return implementation.apply(owner, args);
   };
 }
 
@@ -292,8 +274,7 @@ function makeNamespace(namespace: string) {
 }
 
 /**
- * Typed compatibility seam for the Electron preload contract. Electron calls
- * are forwarded unchanged; Tauri methods fail explicitly until ported.
+ * Typed command bridge for the Tauri runtime.
  */
 export const officeBridge = new Proxy({} as OfficeBridge, {
   get(_target, property) {

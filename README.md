@@ -2,7 +2,7 @@
 
 TradeLedger Office v0.3.1 - Simplified Mode is a desktop application for office operations and simple Udhaar tracking, including company accounts, inventory, challans, vouchers, cheques, and reports. Cash and bank accounts are maintained in the Chart of Accounts. It is not a full accounting suite.
 
-The current desktop runtime is Tauri 2. The interface uses React, TypeScript, Vite, and Tailwind CSS, with a Rust and SQLite backend. The previous Electron runtime remains available as a compatibility path while existing installations move to Tauri. A legacy Java Swing implementation is kept under [`java-app/`](java-app/).
+The current desktop runtime is Tauri 2. The interface uses React, TypeScript, Vite, and Tailwind CSS, with a Rust and SQLite backend. A legacy Java Swing implementation is kept under [`java-app/`](java-app/).
 
 The interface follows the Windows 10 UWP/Metro design language; see [`DESIGN.md`](DESIGN.md) for tokens, typography, adaptive layout, and component rules, and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for bundled font and icon licences.
 
@@ -31,7 +31,7 @@ pnpm install
 pnpm dev
 ```
 
-This starts the Tauri desktop app. To run the legacy Electron app during transition, use `pnpm dev:electron`.
+This starts the Tauri desktop app.
 
 Run the automated checks and production build with:
 
@@ -47,23 +47,30 @@ pnpm seed
 pnpm dev:seed
 ```
 
-The seed database contains sample company, account, inventory, challan, voucher, transfer, and cheque records. It does not include a login account; use the normal first-administrator approval and setup process. `pnpm seed -- --reset` recreates the showcase database and deletes the app’s backup folder for the current operating system. Use it only when you intend to remove those local backups. The seed script can also target a separate test database; see `scripts/seed-demo.cjs` for the command syntax.
+The seed database contains fictional company and party accounts, multi-brand and multi-category items, dated openings across three locations, purchases, discounted sales, service lines, stock transfers, journal/payment/receipt vouchers, and pending, cleared, and bounced cheques. These records provide data for all seven sidebar reports: Party Ledger, Stock Ledger, Stock Ledger Item Wise, Party Wise Item Detail, Sales Profitability Report, Stock Valuation Summary, and Aging Report. It contains no login account. Run `pnpm seed -- --reset` to recreate only the showcase database; this does not remove application backups. To seed a separate file, pass its path, for example `pnpm seed -- ./build/report-demo.sqlite`. Do not point the seed command at an office database.
 
-## First administrator approval
+Close any running development app before starting the seed app. `pnpm dev:seed` points Tauri directly at `build/showcase-data.sqlite`, even when the normal local database already exists. If Vite reports that port 5173 is occupied, stop the earlier dev command with Ctrl+C before retrying.
 
-Before a local installation can create its first administrator or sign in, the company owner must approve that installation:
+## First administrator activation
 
-1. On the company computer, enter the administrator name and save the approval request from the sign-in page.
-2. Give the request file to the owner through a trusted channel.
-3. The owner signs it using the private key kept outside the app and repository:
+The first administrator must be approved once for each new installation. This protects the first account from being claimed by someone who can access the computer before the owner.
+
+1. Open TradeLedger Office. On the activation screen, enter the intended first administrator name and choose **Save approval request**. Save the JSON request file.
+2. Send that request file to the company owner through a trusted channel. The owner needs the Ed25519 private key paired with the public key built into this app at `src-tauri/bootstrap-owner-public.pem`. The current development workspace has that matching key at `owner-secrets/bootstrap-owner-private.pem`; the folder is ignored by Git. Keep the key private and move it to protected storage outside the repository for ongoing use.
+3. On the owner’s computer, run this command with Node.js 24. The request and approval paths can be changed as needed:
 
    ```sh
-   node scripts/approve-installation.cjs tradeledger-installation-request.json /path/to/bootstrap-owner-private.pem tradeledger-approval.json
+   node scripts/approve-installation.cjs tradeledger-installation-request.json /secure/location/bootstrap-owner-private.pem tradeledger-approval.json
    ```
 
-4. Return the approval file to the company computer and import it. The signature is valid for that installation and administrator name, and expires after 72 hours.
+   If signing from this development workspace before moving the key, use `owner-secrets/bootstrap-owner-private.pem` as the second argument. Do not run `pnpm bootstrap:keygen` for this app: it already has a public key, and a new key would not match it.
 
-The app package contains the matching public key at `electron/bootstrap-owner-public.pem`. Do not commit, package, or share the private key. Losing that private key means existing builds cannot accept grants signed by a replacement key. On first Tauri launch, the app can import the existing Electron SQLite database and compatible configuration files when the Tauri database does not yet exist; it leaves the source files untouched.
+4. Return `tradeledger-approval.json` to the same office computer. On the activation screen, enter the same administrator name, select the approval file, and choose **Import approval**.
+5. Create the first administrator account with a sign-in password. The approval is tied to this installation and administrator name and is valid for 72 hours after it is signed.
+
+The app repository contains the public key only. It cannot create a matching private key. If the owner does not have the existing matching private key, contact the person who prepared the app build or its owner; generating a new key will not approve this build. Keep the private key outside the repository and never send it with the request or approval. Later installations also need approvals signed by that same owner key. This is a one-time installation activation, not a paid product license.
+
+For local development, `pnpm dev` opens the same activation flow. `pnpm seed` creates showcase data but deliberately does not create or bypass administrator activation. On first Tauri launch, the app may import legacy Electron database/configuration files when its own database is absent; it reads/copies them without changing the source files.
 
 ## Shared office
 
@@ -85,7 +92,7 @@ Build an AppImage on Linux:
 pnpm package:linux
 ```
 
-Tauri packages are written under `src-tauri/target/release/bundle/`. Electron compatibility packages can still be built with `pnpm package:electron:win` or `pnpm package:electron:linux`; those are written to `build-electron/`. Verify data persistence on the target operating system before using the app with office records.
+Tauri packages are written under `src-tauri/target/release/bundle/`. Verify data persistence on the target operating system before using the app with office records.
 
 ## Codeberg Actions (Forgejo)
 
@@ -112,7 +119,7 @@ The office workflow is **Challan → Simple Payment / Receipt → Cheque Record*
 
 The Aging Report summarizes each party as **Party, Total, Paid, Remaining**. The Due Date field may be recorded on a challan for reference, but it is not used in calculations. There are no Days Overdue values, Overdue Only toggle, or aging buckets. TradeLedger Office is not a full accounting suite; review report meaning and totals against authorized office records before official use.
 
-Only three reports are reachable: Party Ledger, Stock Ledger, and Aging Report. Other reports are intentionally disabled per client request; this is not a bug. Shared-office clients depend on the host remaining on, and offline changes do not merge. The live database file is not encrypted by the app. There is no forgot-password flow. Verified legacy data migration and other accounting workflows may still need office review; keep approved records and regular backups authoritative.
+The sidebar exposes Party Ledger, Stock Ledger, Stock Ledger Item Wise, Party Wise Item Detail, Sales Profitability Report, Stock Valuation Summary, and Aging Report. Shared-office clients depend on the host remaining on, and offline changes do not merge. The live database file is not encrypted by the app. There is no forgot-password flow. Verified legacy data migration and other accounting workflows may still need office review; keep approved records and regular backups authoritative.
 
 Database Tools can restore a separate SQLite file after checking its schema version, SQLite integrity, and foreign-key references. Restore first creates a timestamped safety backup in the configured backup folder. In shared-office mode, restore is available only on the host; remote clients cannot invoke it. The portable JSON export is a data export, not a full backup. The opening-balance check is informational and does not prevent use when the totals differ.
 

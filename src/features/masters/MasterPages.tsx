@@ -641,16 +641,6 @@ export function ItemsTable({
           searchable: true,
         },
         {
-          key: "unit",
-          label: "Unit",
-          type: "persisted-select",
-          optionKind: "unit",
-          options: itemAttributes.units ?? [],
-          searchable: true,
-          required: true,
-          defaultValue: "Unit",
-        },
-        {
           key: "description",
           label: "Item name",
           type: "persisted-select",
@@ -663,6 +653,16 @@ export function ItemsTable({
           required: true,
           emptyHint: "Add the first item name to create a catalog item.",
           addDescription: "The name is saved when you save this item.",
+        },
+        {
+          key: "unit",
+          label: "Unit",
+          type: "persisted-select",
+          optionKind: "unit",
+          options: itemAttributes.units ?? [],
+          searchable: true,
+          required: true,
+          defaultValue: "Unit",
         },
         {
           key: "purchaseRate",
@@ -1564,6 +1564,8 @@ export function MasterTable({
                           ? "editor-categories"
                           : idKind === "item" && field.key === "categories"
                             ? "editor-description"
+                            : idKind === "item" && field.key === "description"
+                              ? "editor-unit"
                             : undefined
                       }
                       onAdd={async (value) => {

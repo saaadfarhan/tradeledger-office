@@ -485,13 +485,7 @@ export function ChallanPage({
           const selectedItem = items.find(
             (item) => item.code === next.itemCode,
           );
-          next.rate = selectedItem
-            ? Math.round(
-                type === "SALE"
-                  ? (selectedItem.saleRate ?? selectedItem.itemRate ?? selectedItem.purchaseRate)
-                  : selectedItem.purchaseRate,
-              )
-            : 0;
+          next.rate = selectedItem ? Math.round(selectedItem.purchaseRate) : 0;
           next.discountPercent = selectedItem ? "0" : "";
           next.discountAmount = selectedItem ? 0 : "";
           next.netRate = selectedItem ? next.rate : "";
@@ -868,7 +862,8 @@ export function ChallanPage({
     <section className="space-y-5">
       <PageHeader
         title={type === "PURCHASE" ? "Purchase Challans" : "Sale Challans"}
-        description="Select catalog items and review quantities, discounts, and final totals."
+        description="Create a document, review its item totals, and post it to update the ledger and stock."
+        actions={<Button data-operator-new title={`New ${type.toLowerCase()} challan (Ctrl+N)`} disabled={reservingNumber || posting} onClick={() => void beginCreate()}><Mdl2Icon name="add" data-icon="inline-start" />{reservingNumber ? "Preparing…" : `New ${type === "PURCHASE" ? "purchase" : "sale"}`}</Button>}
       />
       <Dialog
         open={editorOpen}
@@ -1407,20 +1402,11 @@ export function ChallanPage({
       <Card>
         <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <CardTitle className="text-base">Recorded documents</CardTitle>
+            <CardTitle className="text-base">Posted documents</CardTitle>
             <CardDescription>
               {rows.length} challan{rows.length === 1 ? "" : "s"}
             </CardDescription>
           </div>
-          <Button
-            data-operator-new
-            title="New challan (Ctrl+N)"
-            disabled={reservingNumber || posting}
-            onClick={() => void beginCreate()}
-          >
-            <Mdl2Icon name="add" data-icon="inline-start" />
-            {reservingNumber ? "Preparing…" : "New challan"}
-          </Button>
         </CardHeader>
         <CardContent>
           <TableSelectionToolbar
