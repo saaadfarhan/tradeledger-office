@@ -87,6 +87,22 @@ pnpm package:linux
 
 Tauri packages are written under `src-tauri/target/release/bundle/`. Electron compatibility packages can still be built with `pnpm package:electron:win` or `pnpm package:electron:linux`; those are written to `build-electron/`. Verify data persistence on the target operating system before using the app with office records.
 
+## Codeberg Actions (Forgejo)
+
+Forgejo Actions workflows live in `.forgejo/workflows/`. Enable Actions for the repository under **Settings → Units → Overview**.
+
+- `build.yml` runs frontend tests/build, packages the Linux AppImage, and can optionally package the Windows installer. It runs on pushes to `main`, pull requests, and manual dispatches.
+- `release.yml` runs when a tag matching `v*` is pushed (for example `v0.2.0`). It builds the packages, uploads them as workflow artifacts, and creates/updates the Codeberg Release with `forgejo-release`.
+
+Linux jobs use Codeberg's hosted `codeberg-medium` runner by default and the frontend checks use `codeberg-small`. Hosted runners are Linux-only and time-limited (`codeberg-medium`: 4 CPU, 8 GB RAM, 10 minutes); register a self-hosted Forgejo runner if the Rust/Tauri build needs more time, and set the repository variable `LINUX_RUNNER` to its label.
+
+Windows builds are opt-in until the repository variable `WINDOWS_RUNNER` is set to a self-hosted runner label:
+
+- On a Windows runner, the workflow builds the NSIS installer and MSI natively.
+- On a Linux runner, it cross-compiles the NSIS installer with `cargo-xwin` and `nsis`. Wine is not required for this Tauri cross-build path; install the usual Tauri Linux libraries plus `llvm`, `lld`, `clang`, and `nsis` on the runner. If the build needs signing or MSI output, use a Windows runner instead.
+
+Tag releases should match the version in `package.json` and `src-tauri/tauri.conf.json`; bump those files before pushing the tag.
+
 ## Project status and limits
 
 ### Version 0.3.1: Simplified Mode — Office Operations + Simple Udhaar
