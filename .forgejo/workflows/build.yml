@@ -29,6 +29,15 @@ jobs:
         with:
           node-version: 24
 
+      - name: Cache pnpm store
+        if: runner.os == 'Linux'
+        uses: https://code.forgejo.org/actions/cache@v4
+        with:
+          path: ~/.local/share/pnpm/store
+          key: ${{ runner.os }}-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-pnpm-
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
@@ -95,8 +104,49 @@ jobs:
         with:
           node-version: 24
 
+      - name: Cache Rust toolchain
+        if: runner.os == 'Linux'
+        uses: https://code.forgejo.org/actions/cache@v4
+        with:
+          path: ~/.rustup
+          key: ${{ runner.os }}-rustup-stable-v1
+
       - name: Install Rust
         uses: https://github.com/dtolnay/rust-toolchain@stable
+
+      - name: Cache pnpm store
+        if: runner.os == 'Linux'
+        uses: https://code.forgejo.org/actions/cache@v4
+        with:
+          path: ~/.local/share/pnpm/store
+          key: ${{ runner.os }}-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-pnpm-
+
+      - name: Cache Cargo registry
+        if: runner.os == 'Linux'
+        uses: https://code.forgejo.org/actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Cache cargo-xwin
+        if: runner.os == 'Linux'
+        uses: https://code.forgejo.org/actions/cache@v4
+        with:
+          path: .cargo-tools
+          key: ${{ runner.os }}-cargo-xwin-0.25.0-v1
+
+      - name: Cache Windows OpenSSL
+        if: runner.os == 'Linux'
+        uses: https://code.forgejo.org/actions/cache@v4
+        with:
+          path: .windows-openssl
+          key: ${{ runner.os }}-windows-openssl-3.5.10-v1
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -104,7 +154,12 @@ jobs:
       - name: Provision Windows OpenSSL
         if: runner.os == 'Linux'
         run: |
+          if [ -f .windows-openssl/lib/libssl.lib ] && [ -f .windows-openssl/lib/libcrypto.lib ] && [ -f .windows-openssl/include/openssl/ssl.h ]; then
+            echo "Using cached Windows OpenSSL"
+            exit 0
+          fi
           OPENSSL_VERSION=3.5.10
+          rm -rf .windows-openssl
           curl -fsSL "https://github.com/clamwin/openssl/archive/refs/tags/${OPENSSL_VERSION}.tar.gz" -o /tmp/openssl-win.tar.gz
           mkdir -p .windows-openssl
           tar -xzf /tmp/openssl-win.tar.gz --strip-components=1 -C .windows-openssl \
@@ -120,11 +175,21 @@ jobs:
 
       - name: Install cargo-xwin
         if: runner.os == 'Linux'
-        run: cargo install --locked cargo-xwin --version 0.25.0
+        run: |
+          if [ ! -x "$PWD/.cargo-tools/bin/cargo-xwin" ]; then
+            CARGO_INSTALL_ROOT="$PWD/.cargo-tools" cargo install --locked cargo-xwin --version 0.25.0
+          fi
 
       - name: Build Windows installers (native)
         if: runner.os == 'Windows'
         run: pnpm run build:tauri --bundles nsis,msi
+
+      - name: Cache xwin SDK
+        if: runner.os == 'Linux'
+        uses: https://code.forgejo.org/actions/cache@v4
+        with:
+          path: .xwin-cache
+          key: ${{ runner.os }}-xwin-msvc-v1
 
       - name: Build Windows installer (Linux cross-build)
         if: runner.os == 'Linux'
@@ -132,7 +197,9 @@ jobs:
           X86_64_PC_WINDOWS_MSVC_OPENSSL_DIR: ${{ github.workspace }}/.windows-openssl
           X86_64_PC_WINDOWS_MSVC_OPENSSL_STATIC: "1"
           XWIN_CACHE_DIR: ${{ github.workspace }}/.xwin-cache
-        run: pnpm run build:tauri --runner cargo-xwin --target x86_64-pc-windows-msvc --bundles nsis
+        run: |
+          export PATH="$PWD/.cargo-tools/bin:$PATH"
+          pnpm run build:tauri --runner cargo-xwin --target x86_64-pc-windows-msvc --bundles nsis
 
       - name: Stage Windows packages (native)
         if: runner.os == 'Windows'
