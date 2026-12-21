@@ -21,6 +21,51 @@ function printDisplayTitle(title: string) {
   return title;
 }
 
+function printColumnLabel(column: string) {
+  const key = column.trim().toLocaleLowerCase();
+  const shortLabels: Record<string, string> = {
+    category: "Cat",
+    quantity: "Qty",
+    "quantity in": "Qty In",
+    "quantity out": "Qty Out",
+    "quantity on hand": "Qty on hand",
+    "final quantity": "Final Qty",
+    "sales quantity": "Sales Qty",
+    "document no.": "Doc No.",
+    "document no": "Doc No.",
+    description: "Desc",
+    location: "Loc",
+    "cheque number": "Chq No.",
+    "cheque date": "Chq Date",
+    "reference date": "Ref Date",
+    "days outstanding": "Days Out.",
+    "opening debit": "Open Dr",
+    "opening credit": "Open Cr",
+    "period debit": "Period Dr",
+    "period credit": "Period Cr",
+    "closing debit": "Close Dr",
+    "closing credit": "Close Cr",
+    "sales less purchases": "Sales - Purch.",
+    "sales rate list": "Sales R/L",
+    "sales discount %": "Sales Disc %",
+    "sales amount": "Sales Amt",
+    "balance qty": "Bal Qty",
+    balance: "Bal",
+    amount: "Amt",
+    "rate list": "R/L",
+    discount: "Disc",
+    "discount %": "Disc %",
+    "net rate": "N/R",
+    "purchase amount": "P/A",
+    "total purchase amount": "Total P/A",
+    purchase: "Purch.",
+    "sale rate": "S/R",
+    "purchase rate": "P/R",
+    "profit %": "Profit %",
+  };
+  return shortLabels[key] ?? column;
+}
+
 const MIN_ZOOM = 0.5;
 const MAX_ZOOM = 4;
 const ZOOM_STEP = 0.25;
@@ -414,7 +459,7 @@ function PrintSheet({
 
   return (
     <article
-      className={`print-sheet${preview ? " print-preview-sheet" : ""}${challan ? " print-challan" : ""}${title === "Party Wise Item Detail" ? " print-challan-register" : ""}${landscape ? " print-landscape" : ""}${reportLayout ? " print-report" : ""}${preview && compactTable ? " print-report-compact" : ""}`}
+      className={`print-sheet${preview ? " print-preview-sheet" : ""}${title === "Stock Ledger" ? " print-stock-ledger" : ""}${challan ? " print-challan" : ""}${title === "Party Wise Item Detail" ? " print-challan-register" : ""}${landscape ? " print-landscape" : ""}${reportLayout ? " print-report" : ""}${preview && compactTable ? " print-report-compact" : ""}`}
     >
       <header className="print-company">
         <div className={reportLayout ? "print-report-brand" : "print-brand"}>
@@ -537,7 +582,7 @@ function PrintSheet({
                 className={`${title === "Party Wise Item Detail" || numericColumns.includes(column) || column === "Location" ? "print-number" : ""} ${title === "Party Wise Item Detail" && index >= 3 && index <= 5 ? "party-item-subhead-delivery" : ""}`}
                 key={column}
               >
-                {column}
+                {printColumnLabel(column)}
               </th>
             ))}
           </tr>
@@ -548,7 +593,7 @@ function PrintSheet({
               title === "Stock Ledger" &&
               row[columns.indexOf("Document No.")] === "Opening balance";
             return (
-            <tr className={`${["Stock Ledger Item Wise", "Stock Valuation Summary"].includes(title) && row[0] === "Item Total:" ? "print-item-total" : ""} ${isOpeningBalanceRow ? "print-opening-balance" : ""}`} key={index}>
+            <tr className={`${["Stock Ledger", "Stock Ledger Item Wise", "Stock Valuation Summary"].includes(title) && row[0] === "Item Total:" ? "print-item-total" : ""} ${isOpeningBalanceRow ? "print-opening-balance" : ""}`} key={index}>
               {title === "Stock Ledger Item Wise" && row[0] === "Item Total:" ? (() => {
                 const totalColumn = columns.findIndex((column) => ["Balance Qty", "Cost Price", "Amount"].includes(column));
                 const locationColumn = columns.indexOf("Location");
@@ -556,6 +601,13 @@ function PrintSheet({
                   if (cell < locationColumn) return cell === 0 ? <td colSpan={Math.max(1, locationColumn)} key={cell}></td> : null;
                   if (cell > locationColumn && cell < totalColumn) return null;
                   if (cell === locationColumn) return <td className="print-item-total-label" colSpan={Math.max(1, totalColumn - locationColumn)} key={cell}>Item Total:</td>;
+                  return <td className={`${numericColumns.includes(columns[cell]) ? "print-number" : ""} font-bold`} key={cell}>{value || ""}</td>;
+                });
+              })() : title === "Stock Ledger" && row[0] === "Item Total:" ? (() => {
+                const totalColumn = columns.findIndex((column) => column === "Quantity In");
+                return row.map((value, cell) => {
+                  if (cell > 0 && cell < totalColumn) return null;
+                  if (cell === 0) return <td className="print-item-total-label" colSpan={Math.max(1, totalColumn)} key={cell}>Item Total:</td>;
                   return <td className={`${numericColumns.includes(columns[cell]) ? "print-number" : ""} font-bold`} key={cell}>{value || ""}</td>;
                 });
               })() : row.map((value, cell) => (

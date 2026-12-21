@@ -727,7 +727,7 @@
 }
 .print-table th,
 .print-table td {
-  border: 0;
+  border: 1px solid #000;
   border-bottom: 1px solid #000;
   padding: 1.2mm 1.5mm;
   text-align: left;
@@ -805,7 +805,7 @@
 }
 .print-report .print-table .print-attribute-empty {
   border: 0 !important;
-  border-bottom: 1px solid #000 !important;
+  border-bottom: 0 !important;
 }
 .print-table thead {
   display: table-header-group;
@@ -826,11 +826,11 @@
   font-weight: 600;
 }
 .print-table .print-item-total td {
-  border-bottom: 0;
+  border: 0 !important;
   padding-bottom: 5mm;
 }
 .print-report .print-table .print-item-total td {
-  border-bottom: 1px solid #000;
+  border: 0 !important;
 }
 .print-table .print-item-total .print-item-total-label {
   text-align: right;
@@ -1132,6 +1132,9 @@
   line-height: 1.4;
 }
 .print-preview-sheet.print-challan-register .print-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+.print-preview-sheet.print-stock-ledger .print-table tbody tr:last-child td {
   border-bottom: 0;
 }
 .print-preview-sheet .print-report-summary h3 {

@@ -252,7 +252,7 @@ const REPORT_COLUMNS: Record<string, string[]> = {
     "Amount",
   ],
   "Party Wise Item Detail": ["Type", "Ref #", "Date", "Sales Quantity", "Sales Rate List", "Sales Discount %", "Sales Amount"],
-  "Sales Profitability Report": ["Date", "Ref #", "Item", "Quantity", "Purchase rate", "Sale rate", "Purchase amount", "Profit", "Profit %"],
+  "Sales Profitability Report": ["Date", "Ref #", "Purchase amount", "Sale amount", "Profit", "Profit %"],
   "Stock Valuation Summary": ["Brand", "Category", "Item", "Rate list", "Location", "Quantity", "Cost", "Amount", "Discount %"],
   "Post Dated Cheques": ["Number", "Date", "Party", "Bank", "Amount", "Status"],
   "Returned Cheques": ["Number", "Date", "Party", "Bank", "Amount", "Status"],
@@ -475,7 +475,9 @@ export function ReportsPage({
   const rows: ReportRow[] = nativeReport?.key === nativeReportKey
     ? nativeReport.result.rows.map((row) => Object.fromEntries(Object.entries(row).map(([key, value]) => [key, value ?? ""])))
     : fallbackRows;
-  const columns = (nativeReport?.key === nativeReportKey
+  const columns = (isSalesProfitReport
+    ? [...REPORT_COLUMNS[reportName]]
+    : nativeReport?.key === nativeReportKey
     ? [...nativeReport.result.columns]
     : rows.length
     ? (() => {
@@ -714,7 +716,27 @@ export function ReportsPage({
       .map((row) => String(row["Item Code"] ?? ""))
       .filter(Boolean),
     ).size > 1;
-  const screenRows = reportName === "Stock Valuation Summary"
+  const screenRows = reportName === "Stock Ledger"
+    ? (() => {
+        const groups = new Map<string, ReportRow[]>();
+        for (const row of rows) {
+          const key = [row.__itemCode ?? row.Item ?? "", row.Brand ?? "", row.Category ?? ""]
+            .map(String)
+            .join("\u0000");
+          groups.set(key, [...(groups.get(key) ?? []), row]);
+        }
+        return [...groups.values()].flatMap((group) => {
+          const movements = group.filter((row) => !row.__isOpeningBalanceRow);
+          const latest = [...group].reverse().find((row) => typeof row["Final Quantity"] === "number");
+          return [...group, {
+            "Quantity In": movements.reduce((total, row) => total + Number(row["Quantity In"] ?? 0), 0),
+            "Quantity Out": movements.reduce((total, row) => total + Number(row["Quantity Out"] ?? 0), 0),
+            "Final Quantity": latest?.["Final Quantity"] ?? 0,
+            __isTotalRow: 1,
+          }];
+        });
+      })()
+    : reportName === "Stock Valuation Summary"
     ? (() => {
         const grouped = new Map<string, ReportRow[]>();
         for (const row of rows) {
@@ -769,8 +791,8 @@ export function ReportsPage({
         }
         return printRows;
       })()
-    : rows.length
-    ? rows.map((row) =>
+    : (reportName === "Stock Ledger" ? screenRows : rows).length
+    ? (reportName === "Stock Ledger" ? screenRows : rows).map((row) =>
         printableColumns.map((column) => {
           if (row.__isTotalRow && printableColumns[0] === column) return "Item Total:";
           const value = row[column];
@@ -823,24 +845,24 @@ export function ReportsPage({
     ];
   })() : [];
   const salesProfitTotals = isSalesProfitReport ? rows.reduce<{
-    quantity: number;
     purchaseAmount: number;
+    saleAmount: number;
     profit: number;
   }>(
     (totals, row) => ({
-      quantity: totals.quantity + Number(row.Quantity ?? 0),
       purchaseAmount: totals.purchaseAmount + Number(row["Purchase amount"] ?? 0),
+      saleAmount: totals.saleAmount + Number(row["Sale amount"] ?? 0),
       profit: totals.profit + Number(row.Profit ?? 0),
     }),
-    { quantity: 0, purchaseAmount: 0, profit: 0 },
-  ) : { quantity: 0, purchaseAmount: 0, profit: 0 };
+    { purchaseAmount: 0, saleAmount: 0, profit: 0 },
+  ) : { purchaseAmount: 0, saleAmount: 0, profit: 0 };
   const salesProfitPercent = salesProfitTotals.purchaseAmount
     ? salesProfitTotals.profit * 100 / salesProfitTotals.purchaseAmount
     : 0;
   const printSummaryFigures = isSalesProfitReport
     ? [
-        { label: "Total quantity", value: formatValue("Quantity", salesProfitTotals.quantity) },
         { label: "Total purchase amount", value: formatValue("Amount", salesProfitTotals.purchaseAmount) },
+        { label: "Total sale amount", value: formatValue("Amount", salesProfitTotals.saleAmount) },
         { label: "Total profit", value: formatValue("Amount", salesProfitTotals.profit) },
         { label: "Profit %", value: formatPercent(salesProfitPercent) },
       ]
@@ -851,6 +873,7 @@ export function ReportsPage({
     value: `${formatValue(figure.label === "Final Balance" ? "Balance" : figure.label, figure.value)}${figure.label === "Discount %" ? "%" : ""}`,
   })) ?? [];
   if (reportName === "Stock Valuation Summary") printSummaryFigures.length = 0;
+  if (reportName === "Stock Ledger") printSummaryFigures.length = 0;
   if (reportName === "Stock Valuation Summary") {
     const discountFigure = printSummaryFigures.find((figure) => figure.label === "Discount %");
     if (discountFigure) {
@@ -861,8 +884,8 @@ export function ReportsPage({
   }
   const salesProfitTotalRow: ReportRow | null = isSalesProfitReport ? {
     Date: "Final totals",
-    Quantity: salesProfitTotals.quantity,
     "Purchase amount": salesProfitTotals.purchaseAmount,
+    "Sale amount": salesProfitTotals.saleAmount,
     Profit: salesProfitTotals.profit,
     "Profit %": salesProfitPercent,
   } : null;
@@ -1398,12 +1421,12 @@ export function ReportsPage({
                     <TableRow
                       key={index}
                       data-group-start={row.__isOpeningBalanceRow ? "true" : undefined}
-                      data-summary-group-end={["Stock Ledger Item Wise", "Stock Valuation Summary"].includes(reportName) && row.__isTotalRow ? "true" : undefined}
+                      data-summary-group-end={["Stock Ledger", "Stock Ledger Item Wise", "Stock Valuation Summary"].includes(reportName) && row.__isTotalRow ? "true" : undefined}
                       className={row.__isTotalRow ? "bg-transparent" : row.__isOpeningBalanceRow ? "bg-muted/40 font-bold [&>td]:border-t-2 [&>td]:border-t-foreground/30 [&>td]:pt-4" : undefined}
                     >
                       {columns.map((column, columnIndex) => {
                         const totalLabelSpan = row.__isTotalRow
-                          ? columns.findIndex((candidate) => reportName === "Stock Valuation Summary" ? candidate === "Quantity" : ["Balance Qty", "Cost Price", "Amount"].includes(candidate))
+                          ? columns.findIndex((candidate) => reportName === "Stock Valuation Summary" ? candidate === "Quantity" : reportName === "Stock Ledger" ? candidate === "Quantity In" : ["Balance Qty", "Cost Price", "Amount"].includes(candidate))
                           : -1;
                         if (row.__isTotalRow && columnIndex > 0 && columnIndex < totalLabelSpan) return null;
                         if (row.__isTotalRow && columnIndex === 0) {
@@ -1548,9 +1571,9 @@ export function ReportsPage({
                   </TableRow>}
                   {isSalesProfitReport && <TableRow data-summary-row="true" className="bg-transparent font-bold">
                     <TableCell className="border-x-0 border-b-0 border-t-2 border-t-foreground/30 px-2 py-2">Master totals</TableCell>
-                    <TableCell colSpan={2} className="border-x-0 border-b-0 border-t-2 border-t-foreground/30 px-2 py-2 text-center tabular-nums">Quantity: {formatValue("Quantity", salesProfitTotals.quantity)}</TableCell>
-                    <TableCell colSpan={2} className="border-x-0 border-b-0 border-t-2 border-t-foreground/30 px-2 py-2 text-center tabular-nums">Purchase amount: {formatValue("Amount", salesProfitTotals.purchaseAmount)}</TableCell>
-                    <TableCell colSpan={2} className="border-x-0 border-b-0 border-t-2 border-t-foreground/30 px-2 py-2 text-center tabular-nums">Profit: {formatValue("Amount", salesProfitTotals.profit)}</TableCell>
+                    <TableCell className="border-x-0 border-b-0 border-t-2 border-t-foreground/30 px-2 py-2 text-center tabular-nums">Purchase amount: {formatValue("Amount", salesProfitTotals.purchaseAmount)}</TableCell>
+                    <TableCell className="border-x-0 border-b-0 border-t-2 border-t-foreground/30 px-2 py-2 text-center tabular-nums">Sale amount: {formatValue("Amount", salesProfitTotals.saleAmount)}</TableCell>
+                    <TableCell className="border-x-0 border-b-0 border-t-2 border-t-foreground/30 px-2 py-2 text-center tabular-nums">Profit: {formatValue("Amount", salesProfitTotals.profit)}</TableCell>
                     <TableCell colSpan={2} className="border-x-0 border-b-0 border-t-2 border-t-foreground/30 px-2 py-2 text-center tabular-nums">Profit %: {formatPercent(salesProfitPercent)}</TableCell>
                   </TableRow>}
                   {(hasMultipleStockItems || reportName === "Stock Ledger Item Wise") && reportFigures && (
@@ -2347,7 +2370,7 @@ function buildReport(
             ...(!categoryFilter ? { Category: group.category } : {}), Item: group.description,
             Location: "", "Quantity In": Math.max(0, openingQuantity),
             "Quantity Out": Math.max(0, -openingQuantity), "Final Quantity": openingQuantity,
-            Party: "", Rate: "", __isOpeningBalanceRow: 1,
+            Party: "", Rate: "", __itemCode: itemCode, __isOpeningBalanceRow: 1,
           });
         }
         const rows: ReportRow[] = group.entries.map((movement) => {
@@ -2359,7 +2382,7 @@ function buildReport(
             Item: group.description, Location: location,
             "Quantity In": Math.max(0, movement.quantity), "Quantity Out": Math.max(0, -movement.quantity),
             "Final Quantity": finalQuantityByMovement.get(movement.id) ?? openingQuantity,
-            __stockMovementOrder: movement.id,
+            __itemCode: itemCode, __stockMovementOrder: movement.id,
             Party: sourceChallan ? accountDescription(sourceChallan.party) : "",
             Rate: sourceLine ? (sourceChallan?.type === "SALE" ? sourceLine.saleRate : sourceLine.purchaseRate || sourceLine.rate) : "",
           };

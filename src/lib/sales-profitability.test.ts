@@ -51,10 +51,8 @@ test("builds dated sale profit rows and excludes sales outside the date range", 
 
   assert.equal(rows.length, 1);
   assert.equal(rows[0]?.["Ref #"], "SC-2");
-  assert.equal(rows[0]?.Quantity, 2);
-  assert.equal(rows[0]?.["Purchase rate"], 8);
-  assert.equal(rows[0]?.["Sale rate"], 15);
   assert.equal(rows[0]?.["Purchase amount"], 16);
+  assert.equal(rows[0]?.["Sale amount"], 30);
   assert.equal(rows[0]?.Profit, 14);
   assert.equal(rows[0]?.["Profit %"], 87.5);
 });
