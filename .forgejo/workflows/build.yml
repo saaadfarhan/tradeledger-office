@@ -14,7 +14,7 @@ concurrency:
 jobs:
   checks:
     name: Frontend checks
-    runs-on: codeberg-small
+    runs-on: ${{ vars.LINUX_RUNNER || 'docker' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -41,15 +41,23 @@ jobs:
   build-linux:
     name: Build (Linux AppImage)
     needs: checks
-    runs-on: ${{ vars.LINUX_RUNNER || 'codeberg-medium' }}
+    runs-on: ${{ vars.LINUX_RUNNER || 'docker' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
       - name: Install Linux dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
+          if [ "$(id -u)" -eq 0 ]; then
+            SUDO=""
+          elif command -v sudo >/dev/null 2>&1; then
+            SUDO="sudo"
+          else
+            echo "Root or sudo is required to install system packages" >&2
+            exit 1
+          fi
+          $SUDO apt-get update
+          $SUDO apt-get install -y \
             build-essential \
             curl \
             file \
@@ -107,8 +115,16 @@ jobs:
       - name: Install Linux cross-compilation dependencies
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
+          if [ "$(id -u)" -eq 0 ]; then
+            SUDO=""
+          elif command -v sudo >/dev/null 2>&1; then
+            SUDO="sudo"
+          else
+            echo "Root or sudo is required to install system packages" >&2
+            exit 1
+          fi
+          $SUDO apt-get update
+          $SUDO apt-get install -y \
             build-essential \
             clang \
             file \

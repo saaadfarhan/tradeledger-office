@@ -94,12 +94,12 @@ Forgejo Actions workflows live in `.forgejo/workflows/`. Enable Actions for the 
 - `build.yml` runs frontend tests/build, packages the Linux AppImage, and can optionally package the Windows installer. It runs on pushes to `main`, pull requests, and manual dispatches.
 - `release.yml` runs when a tag matching `v*` is pushed (for example `v0.2.0`). It builds the packages, uploads them as workflow artifacts, and creates/updates the Codeberg Release with `forgejo-release`.
 
-Linux jobs use Codeberg's hosted `codeberg-medium` runner by default and the frontend checks use `codeberg-small`. Hosted runners are Linux-only and time-limited (`codeberg-medium`: 4 CPU, 8 GB RAM, 10 minutes); register a self-hosted Forgejo runner if the Rust/Tauri build needs more time, and set the repository variable `LINUX_RUNNER` to its label.
+Linux jobs use the runner label `docker` by default. That matches a local Forgejo runner configured with a label such as `"docker:docker://node:22-bookworm"`. To use Codeberg's hosted runners instead, set the repository variable `LINUX_RUNNER` to `codeberg-medium`. The jobs install their system packages inside the job container and work both as root and with `sudo`.
 
 Windows builds are opt-in until the repository variable `WINDOWS_RUNNER` is set to a self-hosted runner label:
 
 - On a Windows runner, the workflow builds the NSIS installer and MSI natively.
-- On a Linux runner, it cross-compiles the NSIS installer with `cargo-xwin` and `nsis`. Wine is not required for this Tauri cross-build path; install the usual Tauri Linux libraries plus `llvm`, `lld`, `clang`, and `nsis` on the runner. If the build needs signing or MSI output, use a Windows runner instead.
+- On a Linux runner, it cross-compiles the NSIS installer with `cargo-xwin` and `nsis`. Wine is not required for this Tauri cross-build path; install the usual Tauri Linux libraries plus `llvm`, `lld`, `clang`, and `nsis` on the runner. If the build needs signing or MSI output, use a Windows runner instead. The Linux cross-compile path also requires a Windows OpenSSL installation/toolchain if `openssl` is built without the `vendored` feature; otherwise configure a native Windows runner with OpenSSL available.
 
 Tag releases should match the version in `package.json` and `src-tauri/tauri.conf.json`; bump those files before pushing the tag.
 

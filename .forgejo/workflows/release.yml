@@ -12,15 +12,23 @@ concurrency:
 jobs:
   build-linux:
     name: Build Linux package
-    runs-on: ${{ vars.LINUX_RUNNER || 'codeberg-medium' }}
+    runs-on: ${{ vars.LINUX_RUNNER || 'docker' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
       - name: Install Linux dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
+          if [ "$(id -u)" -eq 0 ]; then
+            SUDO=""
+          elif command -v sudo >/dev/null 2>&1; then
+            SUDO="sudo"
+          else
+            echo "Root or sudo is required to install system packages" >&2
+            exit 1
+          fi
+          $SUDO apt-get update
+          $SUDO apt-get install -y \
             build-essential \
             curl \
             file \
@@ -80,8 +88,16 @@ jobs:
       - name: Install Linux cross-compilation dependencies
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
+          if [ "$(id -u)" -eq 0 ]; then
+            SUDO=""
+          elif command -v sudo >/dev/null 2>&1; then
+            SUDO="sudo"
+          else
+            echo "Root or sudo is required to install system packages" >&2
+            exit 1
+          fi
+          $SUDO apt-get update
+          $SUDO apt-get install -y \
             build-essential \
             clang \
             file \
@@ -152,7 +168,7 @@ jobs:
       - build-linux
       - build-windows
     if: ${{ always() && needs.build-linux.result == 'success' && (needs.build-windows.result == 'success' || needs.build-windows.result == 'skipped') }}
-    runs-on: codeberg-small
+    runs-on: ${{ vars.LINUX_RUNNER || 'docker' }}
     steps:
       - name: Download Linux package
         uses: https://code.forgejo.org/forgejo/download-artifact@v4
@@ -167,8 +183,21 @@ jobs:
           name: windows-package
           path: release-assets
 
+      - name: Install release tooling
+        run: |
+          if [ "$(id -u)" -eq 0 ]; then
+            SUDO=""
+          elif command -v sudo >/dev/null 2>&1; then
+            SUDO="sudo"
+          else
+            echo "Root or sudo is required to install system packages" >&2
+            exit 1
+          fi
+          $SUDO apt-get update
+          $SUDO apt-get install -y curl jq
+
       - name: Publish release on Codeberg
-        uses: https://code.forgejo.org/actions/forgejo-release@v2
+        uses: https://code.forgejo.org/actions/forgejo-release@v2.13.4
         with:
           direction: upload
           release-dir: release-assets
