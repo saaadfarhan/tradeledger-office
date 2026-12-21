@@ -98,10 +98,10 @@ Tauri packages are written under `src-tauri/target/release/bundle/`. Verify data
 
 Forgejo Actions workflows live in `.forgejo/workflows/`. Enable Actions for the repository under **Settings → Units → Overview**.
 
-- `build.yml` runs frontend tests/build, packages the Linux AppImage, and can optionally package the Windows installer. It runs on pushes to `main`, pull requests, and manual dispatches.
-- `release.yml` runs when a tag matching `v*` is pushed (for example `v0.2.0`). It builds the packages, uploads them as workflow artifacts, and creates/updates the Codeberg Release with `forgejo-release`.
+- `build.yml` runs frontend tests/build and can optionally package the Windows installer. It runs on pushes to `main`, pull requests, and manual dispatches.
+- `release.yml` runs when a tag matching `v*` is pushed (for example `v0.2.0`). It builds the Windows package, uploads it as a workflow artifact, and creates/updates the Codeberg Release with `forgejo-release`.
 
-Linux jobs use the runner label `docker` by default. That matches a local Forgejo runner configured with a label such as `"docker:docker://node:22-bookworm"`. To use Codeberg's hosted runners instead, set the repository variable `LINUX_RUNNER` to `codeberg-medium`. The jobs install their system packages inside the job container and work both as root and with `sudo`.
+Jobs that run on Linux use the runner label `docker` by default. That matches a local Forgejo runner configured with a label such as `"docker:docker://node:22-bookworm"`. To use Codeberg's hosted runners instead, set the repository variable `LINUX_RUNNER` to `codeberg-medium`. The jobs install their system packages inside the job container and work both as root and with `sudo`.
 
 Windows builds are opt-in until the repository variable `WINDOWS_RUNNER` is set to a runner label:
 
