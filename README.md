@@ -96,10 +96,11 @@ Forgejo Actions workflows live in `.forgejo/workflows/`. Enable Actions for the 
 
 Linux jobs use the runner label `docker` by default. That matches a local Forgejo runner configured with a label such as `"docker:docker://node:22-bookworm"`. To use Codeberg's hosted runners instead, set the repository variable `LINUX_RUNNER` to `codeberg-medium`. The jobs install their system packages inside the job container and work both as root and with `sudo`.
 
-Windows builds are opt-in until the repository variable `WINDOWS_RUNNER` is set to a self-hosted runner label:
+Windows builds are opt-in until the repository variable `WINDOWS_RUNNER` is set to a runner label:
 
-- On a Windows runner, the workflow builds the NSIS installer and MSI natively.
-- On a Linux runner, it cross-compiles the NSIS installer with `cargo-xwin` and `nsis`. Wine is not required for this Tauri cross-build path; install the usual Tauri Linux libraries plus `llvm`, `lld`, `clang`, and `nsis` on the runner. If the build needs signing or MSI output, use a Windows runner instead. The Linux cross-compile path also requires a Windows OpenSSL installation/toolchain if `openssl` is built without the `vendored` feature; otherwise configure a native Windows runner with OpenSSL available.
+- To build Windows packages on the local Linux runner shown above, set `WINDOWS_RUNNER` to `docker`. Because the runner has `capacity: 1`, its jobs run one after another.
+- On a Windows runner, the workflow builds the NSIS installer (`-setup.exe`) and MSI natively.
+- On a Linux runner, it cross-compiles the NSIS installer with `cargo-xwin` and `nsis`, and automatically provisions the Windows static OpenSSL headers and libraries needed by this project. Wine is **not** required for this build path; it is only useful if you want to run or smoke-test the produced Windows executable on Linux. MSI and signed Windows builds still require a native Windows runner.
 
 Tag releases should match the version in `package.json` and `src-tauri/tauri.conf.json`; bump those files before pushing the tag.
 

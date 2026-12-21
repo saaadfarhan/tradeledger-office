@@ -61,7 +61,7 @@ jobs:
         run: pnpm test
 
       - name: Build Linux AppImage
-        run: pnpm run build:tauri -- --bundles appimage
+        run: pnpm run build:tauri --bundles appimage
 
       - name: Stage Linux package
         run: |
@@ -100,12 +100,26 @@ jobs:
           $SUDO apt-get install -y \
             build-essential \
             clang \
+            curl \
             file \
             lld \
             llvm \
             nsis \
             pkg-config \
+            unzip \
             wget
+
+      - name: Update NSIS headers for Tauri
+        if: runner.os == 'Linux'
+        run: |
+          if [ "$(id -u)" -eq 0 ]; then
+            SUDO=""
+          else
+            SUDO="sudo"
+          fi
+          curl -fsSL "https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.13/nsis-3.13.zip" -o /tmp/nsis-3.13.zip
+          unzip -q /tmp/nsis-3.13.zip "nsis-3.13/Include/*" -d /tmp/nsis-3.13
+          $SUDO cp -r /tmp/nsis-3.13/nsis-3.13/Include/. /usr/share/nsis/Include/
 
       - name: Set up pnpm
         uses: https://github.com/pnpm/action-setup@v4
@@ -123,23 +137,38 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Provision Windows OpenSSL
+        if: runner.os == 'Linux'
+        run: |
+          OPENSSL_VERSION=3.5.10
+          curl -fsSL "https://github.com/clamwin/openssl/archive/refs/tags/${OPENSSL_VERSION}.tar.gz" -o /tmp/openssl-win.tar.gz
+          mkdir -p .windows-openssl
+          tar -xzf /tmp/openssl-win.tar.gz --strip-components=1 -C .windows-openssl \
+            "openssl-${OPENSSL_VERSION}/include" \
+            "openssl-${OPENSSL_VERSION}/lib/msvc/x64"
+          mkdir -p .windows-openssl/lib
+          cp .windows-openssl/lib/msvc/x64/libssl.lib .windows-openssl/lib/
+          cp .windows-openssl/lib/msvc/x64/libcrypto.lib .windows-openssl/lib/
+
       - name: Add Windows Rust target
         if: runner.os == 'Linux'
         run: rustup target add x86_64-pc-windows-msvc
 
       - name: Install cargo-xwin
         if: runner.os == 'Linux'
-        run: cargo install --locked cargo-xwin
+        run: cargo install --locked cargo-xwin --version 0.25.0
 
       - name: Build Windows installers (native)
         if: runner.os == 'Windows'
-        run: pnpm run build:tauri -- --bundles nsis,msi
+        run: pnpm run build:tauri --bundles nsis,msi
 
       - name: Build Windows installer (Linux cross-build)
         if: runner.os == 'Linux'
         env:
+          X86_64_PC_WINDOWS_MSVC_OPENSSL_DIR: ${{ github.workspace }}/.windows-openssl
+          X86_64_PC_WINDOWS_MSVC_OPENSSL_STATIC: "1"
           XWIN_CACHE_DIR: ${{ github.workspace }}/.xwin-cache
-        run: pnpm run build:tauri -- --runner cargo-xwin --target x86_64-pc-windows-msvc --bundles nsis
+        run: pnpm run build:tauri --runner cargo-xwin --target x86_64-pc-windows-msvc --bundles nsis
 
       - name: Stage Windows packages (native)
         if: runner.os == 'Windows'
