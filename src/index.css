@@ -397,6 +397,10 @@
   border-bottom: 1px solid color-mix(in srgb, var(--table-border) 72%, transparent);
 }
 
+.party-item-detail-table tbody tr:last-child > td {
+  border-bottom: 1px solid var(--table-border) !important;
+}
+
 /* Settings text-size slider. Sized in rem so the control itself grows with the
    scale it sets; accent-color keeps the track and thumb on the current accent
    and hands drawing back to the system in forced-colors mode. */
@@ -755,26 +759,8 @@
 .print-challan-register .print-table tbody td {
   text-align: center;
 }
-.print-challan-register .print-table .party-item-group-receipt,
-.print-challan-register .print-table .party-item-group-delivery {
-  border: 1px solid #000;
-  border-bottom: 0;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-.print-challan-register .print-table .party-item-group-receipt,
-.print-challan-register .print-table .party-item-subhead-receipt {
-  background: #e8e8e8;
-}
-.print-challan-register .print-table .party-item-group-delivery,
-.print-challan-register .print-table .party-item-subhead-delivery {
-  background: #d8d8d8;
-}
-.print-challan-register .print-table .party-item-subhead-receipt,
-.print-challan-register .print-table .party-item-subhead-delivery {
-  border-bottom: 2px solid #000;
-  font-weight: 700;
+.print-challan-register .print-table tbody tr:last-child td {
+  border-bottom: 1px solid #000 !important;
 }
 .print-challan-register .print-report-summary dl {
   display: grid;
@@ -783,6 +769,17 @@
 }
 .print-report-compact .print-table {
   table-layout: auto;
+}
+/* Trial Balance and Sales Profitability have few, short values; print them on
+   a narrower A5 sheet instead of leaving wide empty space on A4. */
+.print-preview-sheet.print-narrow-page {
+  width: min(148mm, 100%);
+  min-height: 210mm;
+}
+.print-preview-zoom > .print-preview-sheet.print-narrow-page {
+  width: 148mm;
+  min-width: 148mm;
+  max-width: none;
 }
 .print-preview-sheet.print-report-compact .print-table th,
 .print-preview-sheet.print-report-compact .print-table td {
@@ -1388,6 +1385,10 @@
     size: A4 landscape;
     margin: 8mm;
   }
+  @page report-narrow {
+    size: A5 portrait;
+    margin: 10mm;
+  }
   body.printing-document {
     background: white !important;
     color: #000 !important;
@@ -1403,6 +1404,9 @@
   }
   body.printing-document .print-sheet.print-landscape {
     page: report-landscape;
+  }
+  body.printing-document .print-sheet.print-narrow-page {
+    page: report-narrow;
   }
   body.printing-document .print-sheet:not(.print-challan) .print-table th,
   body.printing-document .print-sheet:not(.print-challan) .print-table td {

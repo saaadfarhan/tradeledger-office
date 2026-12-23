@@ -205,6 +205,9 @@ export function PrintPreviewDialog({
   // preview at one constant physical size regardless of main app zoom.
   const renderedZoom = zoom / Math.max(0.01, appZoomFactor);
   const zoomPercent = Math.round(zoom * 100);
+  const narrowPage =
+    title === "Trial Balance" || title === "Sales Profitability Report";
+  const pageSizeLabel = narrowPage ? "A5" : "A4";
 
   // Keep whatever the user was reading in the middle of the viewport when the
   // scale changes, otherwise zooming in throws away their place in the table.
@@ -290,7 +293,7 @@ export function PrintPreviewDialog({
             ))}
           </div>
           <p className="ml-auto hidden text-xs text-muted-foreground lg:block">
-            Preview only — the printed page stays A4.
+            Preview only — the printed page stays {pageSizeLabel}.
           </p>
         </div>
         <div
@@ -322,7 +325,7 @@ export function PrintPreviewDialog({
         </div>
         <DialogFooter className="shrink-0 flex-wrap items-center justify-between gap-2 border-t p-4 sm:p-5">
           <p className="mr-auto text-xs text-muted-foreground">
-            A4 page · Black &amp; white · Printed{" "}
+            {pageSizeLabel} page · Black &amp; white · Printed{" "}
             {new Intl.DateTimeFormat("en-GB", {
               day: "2-digit",
               month: "2-digit",
@@ -459,7 +462,7 @@ function PrintSheet({
 
   return (
     <article
-      className={`print-sheet${preview ? " print-preview-sheet" : ""}${title === "Stock Ledger" ? " print-stock-ledger" : ""}${challan ? " print-challan" : ""}${title === "Party Wise Item Detail" ? " print-challan-register" : ""}${landscape ? " print-landscape" : ""}${reportLayout ? " print-report" : ""}${preview && compactTable ? " print-report-compact" : ""}`}
+      className={`print-sheet${preview ? " print-preview-sheet" : ""}${title === "Stock Ledger" ? " print-stock-ledger" : ""}${title === "Trial Balance" || title === "Sales Profitability Report" ? " print-narrow-page" : ""}${challan ? " print-challan" : ""}${title === "Party Wise Item Detail" ? " print-challan-register" : ""}${landscape ? " print-landscape" : ""}${reportLayout ? " print-report" : ""}${preview && compactTable ? " print-report-compact" : ""}`}
     >
       <header className="print-company">
         <div className={reportLayout ? "print-report-brand" : "print-brand"}>
@@ -571,15 +574,10 @@ function PrintSheet({
       ) : null}
       <table className={`print-table${challan && columns.length > 11 ? " print-challan-expanded-table" : ""}`}>
         <thead>
-          {title === "Party Wise Item Detail" && <tr>
-            <th colSpan={3} />
-            <th colSpan={3} className="print-number party-item-group-delivery">Sales</th>
-            <th />
-          </tr>}
           <tr>
-            {columns.map((column, index) => (
+            {columns.map((column) => (
               <th
-                className={`${title === "Party Wise Item Detail" || numericColumns.includes(column) || column === "Location" ? "print-number" : ""} ${title === "Party Wise Item Detail" && index >= 3 && index <= 5 ? "party-item-subhead-delivery" : ""}`}
+                className={`${title === "Party Wise Item Detail" || numericColumns.includes(column) || column === "Location" ? "print-number" : ""}`}
                 key={column}
               >
                 {printColumnLabel(column)}
@@ -612,7 +610,7 @@ function PrintSheet({
                 });
               })() : row.map((value, cell) => (
                   <td
-                    className={`${title === "Party Wise Item Detail" || numericColumns.includes(columns[cell]) || columns[cell] === "Location" ? "print-number" : ""} ${columns[cell] === "P/L %" ? "print-profit-percent" : ""} ${title !== "Stock Valuation Summary" && ["Brand", "Category", "Description"].includes(columns[cell]) && !value ? "print-attribute-empty" : ""}`}
+                    className={`${title === "Party Wise Item Detail" || numericColumns.includes(columns[cell]) || columns[cell] === "Location" ? "print-number" : ""} ${columns[cell] === "P/L %" ? "print-profit-percent" : ""} ${title !== "Stock Valuation Summary" && ["Brand", "Category", "Item", "Description"].includes(columns[cell]) && !value ? "print-attribute-empty" : ""}`}
                     key={cell}
                   >
                     {title === "Party Wise Item Detail" && value === ""

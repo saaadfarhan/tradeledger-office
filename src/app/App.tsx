@@ -210,11 +210,12 @@ const navigationGroups: Array<{
   },
 ];
 const reportNavigationItems: Array<{
-  name: "Party Ledger" | "Stock Ledger" | "Stock Ledger Item Wise" | "Party Wise Item Detail" | "Sales Profitability Report" | "Stock Valuation Summary" | "Aging Report";
+  name: "Party Ledger" | "Trial Balance" | "Stock Ledger" | "Stock Ledger Item Wise" | "Party Wise Item Detail" | "Sales Profitability Report" | "Stock Valuation Summary" | "Aging Report";
   label: string;
   icon: Mdl2GlyphName;
 }> = [
   { name: "Party Ledger", label: "Party Ledger", icon: "bookOpen" },
+  { name: "Trial Balance", label: "Trial Balance", icon: "calculator" },
   { name: "Stock Ledger", label: "Stock Movement Ledger", icon: "package" },
   { name: "Stock Ledger Item Wise", label: "Item-wise Stock Balance", icon: "package" },
   { name: "Party Wise Item Detail", label: "Party Wise Item Detail", icon: "document" },

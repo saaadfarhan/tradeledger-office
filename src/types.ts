@@ -532,5 +532,5 @@ export type OfficeBridge = {
   };
 };
 
-export type ReportCriteria = { from: string; to: string; filter: string; party: string; item: string; location: string; brand: string; category: string };
+export type ReportCriteria = { from: string; to: string; filter: string; party: string; account: string; item: string; location: string; brand: string; category: string };
 export type ReportResult = { columns: string[]; rows: Record<string, string | number | null>[] };
