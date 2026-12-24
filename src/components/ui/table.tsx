@@ -129,6 +129,8 @@ function Table({
   }
   const isSummaryGroupEnd = (row: React.ReactNode) =>
     React.isValidElement<Record<string, unknown>>(row) && row.props["data-summary-group-end"] === "true"
+  const isGroupStartRow = (row: React.ReactNode) =>
+    React.isValidElement<Record<string, unknown>>(row) && row.props["data-group-start"] === "true"
   const findHeaders = (): Array<{ key: string; index: number; sortable: boolean }> => {
     const headers: Array<{ key: string; index: number; sortable: boolean }> = []
     const visit = (node: React.ReactNode) => {
@@ -186,12 +188,29 @@ function Table({
         group.push(row)
       })
       if (group.length) groups.push(group)
-      groups.sort((a, b) => compareTableText(
+      const orderedGroups = groups.map((group) => {
+        const startRows: React.ReactNode[] = []
+        let startIndex = 0
+        while (startIndex < group.length && isGroupStartRow(group[startIndex])) {
+          startRows.push(group[startIndex])
+          startIndex++
+        }
+        const remaining = group.slice(startIndex)
+        const summaryRows = remaining.filter(isSummaryGroupEnd)
+        const sortableRows = remaining.filter((row) => !isSummaryGroupEnd(row))
+        sortableRows.sort((aRow, bRow) => compareTableText(
+          rowText(cellsForRow(aRow)[header.index]),
+          rowText(cellsForRow(bRow)[header.index]),
+          sort.direction,
+        ))
+        return [...startRows, ...sortableRows, ...summaryRows]
+      })
+      orderedGroups.sort((a, b) => compareTableText(
         rowText(cellsForRow(a[0])[header.index]),
         rowText(cellsForRow(b[0])[header.index]),
         sort.direction,
       ))
-      return groups.flat()
+      return orderedGroups.flat()
     }
     // Rows form a multi-row record only when they end with a summary marker.
     // Without markers every row is its own record; treating them as one group

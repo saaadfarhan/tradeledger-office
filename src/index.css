@@ -397,6 +397,16 @@
   border-bottom: 1px solid color-mix(in srgb, var(--table-border) 72%, transparent);
 }
 
+[data-slot="table-row"].report-party-total > [data-slot="table-cell"] {
+  border: 0 !important;
+  padding-top: 0.5rem;
+  padding-bottom: 1.25rem;
+}
+
+[data-slot="table-body"] [data-slot="table-row"].report-party-total {
+  background-color: transparent !important;
+}
+
 .party-item-detail-table tbody tr:last-child > td {
   border-bottom: 1px solid var(--table-border) !important;
 }
@@ -762,6 +772,10 @@
 .print-challan-register .print-table tbody tr:last-child td {
   border-bottom: 1px solid #000 !important;
 }
+.print-challan-register .print-table tbody tr.print-party-item-type-total td {
+  border: 0 !important;
+  padding-top: 1mm;
+}
 .print-challan-register .print-report-summary dl {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -825,6 +839,20 @@
 .print-table .print-item-total td {
   border: 0 !important;
   padding-bottom: 5mm;
+}
+.print-table .print-party-total td {
+  border: 0 !important;
+  padding-bottom: 5mm;
+  font-weight: 700;
+}
+.print-report .print-table .print-party-total td {
+  border: 0 !important;
+}
+.print-table .print-party-total .print-party-total-label {
+  text-align: right;
+}
+.print-preview-sheet.print-report-compact .print-table .print-party-total td {
+  padding-bottom: 3.5mm;
 }
 .print-report .print-table .print-item-total td {
   border: 0 !important;

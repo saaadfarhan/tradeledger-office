@@ -1164,8 +1164,31 @@ fn reports_run_impl(name:&str, criteria:ReportCriteria, db:&OfficeDb)->Result<se
     let mut selected=HashSet::<String>::new();if !criteria.party.is_empty(){selected.insert(criteria.party.clone());let mut changed=true;while changed{changed=false;for a in &accounts{if let Some(parent)=&a.2{if selected.contains(parent)&&parties.contains(&a.0)&&selected.insert(a.0.clone()){changed=true;}}}}}
     let mut running=HashMap::<String,f64>::new();for code in &parties{let balance=accounts.iter().find(|a|&a.0==code).map(|a|if a.4=="CREDIT"{-a.3}else{a.3}).unwrap_or(0.0);running.insert(code.clone(),balance);}
     lines.retain(|line|!line.code.is_empty());lines.sort_by(|a,b|a.date.cmp(&b.date).then(a.doc.cmp(&b.doc)));
-    if !criteria.from.is_empty(){for code in &parties{if !criteria.party.is_empty()&&!selected.contains(code){continue;}let balance=accounts.iter().find(|a|&a.0==code).map(|a|if a.4=="CREDIT"{-a.3}else{a.3}).unwrap_or(0.0)+lines.iter().filter(|l|l.code==*code&&l.date<criteria.from).map(|l|l.debit-l.credit).sum::<f64>();if balance.abs()>1e-8&&report_contains(&format!("{} opening balance",desc(code)),&criteria.filter){rows.push(serde_json::json!({"Date":criteria.from,"Party":desc(code),"__partyCode":code,"Document No.":"","Description":"","Cheque number":"","Cheque date":"","Debit":0,"Credit":0,"Balance":balance}));}}}
-    for line in lines{if !criteria.party.is_empty()&&!selected.contains(&line.code){continue;}let balance=running.entry(line.code.clone()).or_default();*balance+=line.debit-line.credit;if (!criteria.from.is_empty()&&line.date<criteria.from)||(!criteria.to.is_empty()&&line.date>criteria.to){continue;}let party=desc(&line.code);let text=format!("{} {} {} {} {} {}",line.code,party,line.doc,line.narration,line.reference,line.cheque_number);if !report_contains(&text,&criteria.filter){continue;}rows.push(serde_json::json!({"__partyCode":line.code,"Party":party,"Date":line.date,"Document No.":line.doc,"Description":line.narration,"Cheque number":if line.cheque_number.is_empty(){line.reference}else{line.cheque_number},"Cheque date":line.cheque_date,"Debit":line.debit,"Credit":line.credit,"Balance":*balance}));}
+    let mut rows_by_party=HashMap::<String,Vec<serde_json::Value>>::new();
+    for line in &lines{
+      if !criteria.party.is_empty()&&!selected.contains(&line.code){continue;}
+      let balance=running.entry(line.code.clone()).or_default();*balance+=line.debit-line.credit;
+      if (!criteria.from.is_empty()&&line.date<criteria.from)||(!criteria.to.is_empty()&&line.date>criteria.to){continue;}
+      let party=desc(&line.code);
+      let text=format!("{} {} {} {} {} {}",line.code,party,line.doc,line.narration,line.reference,line.cheque_number);
+      if !report_contains(&text,&criteria.filter){continue;}
+      let cheque_number=if line.cheque_number.is_empty(){line.reference.clone()}else{line.cheque_number.clone()};
+      rows_by_party.entry(line.code.clone()).or_default().push(serde_json::json!({"__partyCode":line.code,"Party":party,"Date":line.date,"Document No.":line.doc,"Description":line.narration,"Cheque number":cheque_number,"Cheque date":line.cheque_date,"Debit":line.debit,"Credit":line.credit,"Balance":*balance}));
+    }
+    let mut ordered:Vec<String>=parties.iter().filter(|code|criteria.party.is_empty()||selected.contains(*code)).cloned().collect();
+    ordered.sort_by(|a,b|desc(a).to_lowercase().cmp(&desc(b).to_lowercase()).then(a.cmp(b)));
+    for code in ordered{
+      let opening=accounts.iter().find(|a|&a.0==&code).map(|a|if a.4=="CREDIT"{-a.3}else{a.3}).unwrap_or(0.0)+if criteria.from.is_empty(){0.0}else{lines.iter().filter(|l|l.code==code&&l.date<criteria.from).map(|l|l.debit-l.credit).sum::<f64>()};
+      let party_rows=rows_by_party.remove(&code).unwrap_or_default();
+      let has_opening=(opening.abs()>1e-8||!party_rows.is_empty())&&report_contains(&format!("{} opening balance",desc(&code)),&criteria.filter);
+      if has_opening{rows.push(serde_json::json!({"Date":criteria.from,"Party":desc(&code),"__partyCode":code.clone(),"__isOpeningBalanceRow":1,"Document No.":"","Description":"Opening balance","Cheque number":"","Cheque date":"","Debit":0,"Credit":0,"Balance":opening}));}
+      let debit_total:f64=party_rows.iter().filter_map(|r|r.get("Debit").and_then(serde_json::Value::as_f64)).sum();
+      let credit_total:f64=party_rows.iter().filter_map(|r|r.get("Credit").and_then(serde_json::Value::as_f64)).sum();
+      let closing=party_rows.iter().rev().find_map(|r|r.get("Balance").and_then(serde_json::Value::as_f64)).unwrap_or(opening);
+      let has_rows=has_opening||!party_rows.is_empty();
+      rows.extend(party_rows);
+      if has_rows{rows.push(serde_json::json!({"Date":"","Party":desc(&code),"__partyCode":code,"__isTotalRow":1,"Document No.":"","Description":"","Cheque number":"","Cheque date":"","Debit":debit_total,"Credit":credit_total,"Balance":closing}));}
+    }
   } else if name=="Party Wise Item Detail" {
     let mut q=conn.prepare("SELECT c.number,c.type,c.date,c.party,cl.item_code,COALESCE(cl.item_label,''),cl.quantity,CASE WHEN c.type='PURCHASE' THEN cl.purchase_rate ELSE cl.sale_rate END,cl.discount_percent,cl.amount,cl.brand,cl.category,i.description,(SELECT group_concat(brand,' ') FROM item_brand_assignments WHERE item_code=cl.item_code),(SELECT group_concat(category,' ') FROM item_category_assignments WHERE item_code=cl.item_code),COALESCE((SELECT description FROM accounts WHERE code=c.party OR code='Party: '||c.party LIMIT 1),c.party) FROM challans c JOIN challan_lines cl ON cl.challan_number=c.number LEFT JOIN items i ON i.code=cl.item_code WHERE c.type IN ('SALE','PURCHASE') AND (?1='' OR c.date>=?1) AND (?2='' OR c.date<=?2) AND (?3='' OR c.party=?3) AND (?4='' OR cl.item_code=?4) ORDER BY COALESCE((SELECT description FROM accounts WHERE code=c.party OR code='Party: '||c.party LIMIT 1),c.party) COLLATE NOCASE,cl.brand COLLATE NOCASE,cl.category COLLATE NOCASE,COALESCE(i.description,cl.item_label,cl.item_code) COLLATE NOCASE,c.date,c.number,cl.line_number").map_err(|e|e.to_string())?;
     let rs=q.query_map(rusqlite::params![criteria.from,criteria.to,criteria.party,criteria.item],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?,r.get::<_,f64>(6)?,r.get::<_,f64>(7)?,r.get::<_,f64>(8)?,r.get::<_,f64>(9)?,r.get::<_,String>(10)?,r.get::<_,String>(11)?,r.get::<_,Option<String>>(12)?.unwrap_or_default(),r.get::<_,String>(13)?,r.get::<_,String>(14)?,r.get::<_,String>(15)?))).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;

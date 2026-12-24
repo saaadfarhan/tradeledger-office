@@ -51,8 +51,8 @@ function printColumnLabel(column: string) {
     "sales amount": "Sales Amt",
     "balance qty": "Bal Qty",
     balance: "Bal",
-    amount: "Amt",
-    "rate list": "R/L",
+    amount: "Amount",
+    "rate list": "N/R",
     discount: "Disc",
     "discount %": "Disc %",
     "net rate": "N/R",
@@ -590,9 +590,19 @@ function PrintSheet({
             const isOpeningBalanceRow =
               title === "Stock Ledger" &&
               row[columns.indexOf("Document No.")] === "Opening balance";
+            const isPartyTotalRow =
+              title === "Party Ledger" && row[0] === "Party Total:";
+            const isPartyItemTypeTotalRow =
+              title === "Party Wise Item Detail" && ["Total Sales", "Total Purchases"].includes(row[0]);
             return (
-            <tr className={`${["Stock Ledger", "Stock Ledger Item Wise", "Stock Valuation Summary"].includes(title) && row[0] === "Item Total:" ? "print-item-total" : ""} ${isOpeningBalanceRow ? "print-opening-balance" : ""}`} key={index}>
-              {title === "Stock Ledger Item Wise" && row[0] === "Item Total:" ? (() => {
+            <tr className={`${["Stock Ledger", "Stock Ledger Item Wise", "Stock Valuation Summary"].includes(title) && row[0] === "Item Total:" ? "print-item-total" : ""} ${isPartyTotalRow ? "print-party-total" : ""} ${isPartyItemTypeTotalRow ? "print-party-item-type-total" : ""} ${isOpeningBalanceRow ? "print-opening-balance" : ""}`} key={index}>
+              {isPartyTotalRow ? (() => {
+                const debitColumn = columns.indexOf("Debit");
+                return row.map((value, cell) => {
+                  if (cell < debitColumn) return cell === 0 ? <td className="print-party-total-label" colSpan={Math.max(1, debitColumn)} key={cell}>{value}</td> : null;
+                  return <td className={`${numericColumns.includes(columns[cell]) ? "print-number" : ""} font-bold`} key={cell}>{value || ""}</td>;
+                });
+              })() : title === "Stock Ledger Item Wise" && row[0] === "Item Total:" ? (() => {
                 const totalColumn = columns.findIndex((column) => ["Balance Qty", "Cost Price", "Amount"].includes(column));
                 const locationColumn = columns.indexOf("Location");
                 return row.map((value, cell) => {

@@ -499,7 +499,11 @@ export function ReportsPage({
       !(reportName === "Stock Ledger" && appliedCriteria?.location && column === "Location") &&
       !(reportName === "Stock Ledger Item Wise" && column === "Item Code") &&
       !(reportName === "Stock Ledger Item Wise" && column === "Rate List" && appliedCriteria?.item) &&
-      !(reportName === "Stock Ledger Item Wise" && appliedCriteria?.item && column === "Description"),
+      !(reportName === "Stock Ledger Item Wise" && appliedCriteria?.item && column === "Description") &&
+      !(reportName === "Party Wise Item Detail" && appliedCriteria?.brand && column === "Brand") &&
+      !(reportName === "Party Wise Item Detail" && appliedCriteria?.category && column === "Category") &&
+      !(reportName === "Party Wise Item Detail" && appliedCriteria?.item && column === "Item") &&
+      !(reportName === "Party Wise Item Detail" && column === "Type"),
     );
   const hasStockAttributeColumns = ["Stock Ledger", "Stock Ledger Item Wise", "Stock Valuation Summary"].includes(reportName);
   const showStockBrandColumn = hasStockAttributeColumns && !appliedCriteria?.brand;
@@ -533,6 +537,7 @@ export function ReportsPage({
     rows.some((row) => typeof row[column] === "number") ||
     /amount|balance|debit|credit|quantity|\bqty\b|cost price|rate|purchase|sale|total|receipt|payment|days outstanding|current|days|^lines$|^cost$/i.test(column);
   const formatValue = (column: string, value: number) => {
+    if (reportName === "Party Ledger" && Math.abs(value) < 1e-8) return "—";
     const stockBalance =
       [
         "Stock Ledger",
@@ -640,7 +645,7 @@ export function ReportsPage({
       : rows.length
         ? columns.filter((column) => {
             if (reportName === "Party Ledger" && column === "Description") return true;
-            if (reportName === "Party Wise Item Detail" && ["Party", "Brand", "Category", "Item"].includes(column)) return true;
+            if (reportName === "Party Wise Item Detail" && ["Party", "Brand", "Category", "Item"].includes(column) && !(column === "Brand" && appliedCriteria?.brand) && !(column === "Category" && appliedCriteria?.category) && !(column === "Item" && appliedCriteria?.item)) return true;
             if (hasStockAttributeColumns && ["Brand", "Category", "Item", "Item Code", "Description", "Location"].includes(column)) return true;
             const exactlyFiltered = exactFilterValues.some((candidate) =>
               rows.every((row) => {
@@ -661,6 +666,9 @@ export function ReportsPage({
     if (!["Stock Ledger", "Stock Ledger Item Wise", "Stock Valuation Summary", "Aging Report", "Party Ledger"].includes(reportName)) return null;
     const sum = (key: string, sourceRows = rows) =>
       sourceRows.reduce((total, row) => total + (typeof row[key] === "number" ? row[key] as number : 0), 0);
+    const ledgerRows = reportName === "Party Ledger"
+      ? rows.filter((row) => !row.__isTotalRow)
+      : rows;
     const endingBalances = new Map<string, number>();
     for (const row of rows) {
       const group = String(row.__partyCode ?? row.Party ?? "");
@@ -715,8 +723,8 @@ export function ReportsPage({
       ];
     }
     return [
-      { label: "Debit", value: sum("Debit") },
-      { label: "Credit", value: sum("Credit") },
+      { label: "Debit", value: sum("Debit", ledgerRows) },
+      { label: "Credit", value: sum("Credit", ledgerRows) },
       { label: "Final Balance", value: [...endingBalances.values()].reduce((total, value) => total + value, 0) },
     ];
   })();
@@ -768,7 +776,19 @@ export function ReportsPage({
           }];
         });
       })()
-    : rows;
+    : reportName === "Party Wise Item Detail"
+      ? (() => {
+          const ordered = [...rows].sort((a, b) => (a.Type === b.Type ? 0 : a.Type === "SC" ? -1 : 1) || String(a["Ref #"]).localeCompare(String(b["Ref #"]), undefined, { numeric: true }) || String(a.Date).localeCompare(String(b.Date)));
+          const result: ReportRow[] = [];
+          for (const [type, label] of [["SC", "Total Sales"], ["PC", "Total Purchases"]] as const) {
+            const group = ordered.filter((row) => row.Type === type);
+            if (!group.length) continue;
+            result.push(...group);
+            result.push({ __isPartyTypeTotal: 1, __partyTotalLabel: label, Quantity: group.reduce((sum, row) => sum + Number(row.Quantity ?? 0), 0), Amount: group.reduce((sum, row) => sum + Number(row.Amount ?? 0), 0) });
+          }
+          return result;
+        })()
+      : rows;
   const basePrintRows = reportName === "Stock Valuation Summary" && rows.length
     ? (() => {
         const printRows: string[][] = [];
@@ -801,10 +821,13 @@ export function ReportsPage({
         }
         return printRows;
       })()
-    : (reportName === "Stock Ledger" ? screenRows : rows).length
-    ? (reportName === "Stock Ledger" ? screenRows : rows).map((row) =>
+    : (reportName === "Stock Ledger" || reportName === "Party Wise Item Detail" ? screenRows : rows).length
+    ? (reportName === "Stock Ledger" || reportName === "Party Wise Item Detail" ? screenRows : rows).map((row) =>
         printableColumns.map((column) => {
-          if (row.__isTotalRow && printableColumns[0] === column) return "Item Total:";
+          if (row.__isPartyTypeTotal) return column === printableColumns[0] ? String(row.__partyTotalLabel) : column === "Quantity" || column === "Amount" ? formatValue(column, Number(row[column] ?? 0)) : "";
+          if (row.__isTotalRow && printableColumns[0] === column) {
+            return reportName === "Party Ledger" ? "Party Total:" : "Item Total:";
+          }
           const value = row[column];
           if (
             (["Stock Ledger Item Wise", "Stock Valuation Summary"].includes(reportName) && column === "Discount %" || ["Party Wise Item Detail", "Sales Profitability Report"].includes(reportName) && column.endsWith("%")) &&
@@ -858,7 +881,7 @@ export function ReportsPage({
   const salesProfitPercent = salesProfitTotals.purchaseAmount
     ? salesProfitTotals.profit * 100 / salesProfitTotals.purchaseAmount
     : 0;
-  const printSummaryFigures = isSalesProfitReport
+  const printSummaryFigures = reportName === "Party Wise Item Detail" ? [] : isSalesProfitReport
     ? [
         { label: "Total purchase amount", value: formatValue("Amount", salesProfitTotals.purchaseAmount) },
         { label: "Total sale amount", value: formatValue("Amount", salesProfitTotals.saleAmount) },
@@ -1398,10 +1421,11 @@ export function ReportsPage({
               <Table
                 className={`min-w-3xl ${reportName === "Party Wise Item Detail" ? "party-item-detail-table" : ""} ${isStockLedgerReport ? "[&_th]:font-bold [&_th]:uppercase [&_th]:tracking-wide" : ""}`}
                 filterable={false}
-                groupStartIndices={reportName === "Stock Ledger"
+                groupStartIndices={reportName === "Stock Ledger" || reportName === "Party Ledger"
                   ? rows.flatMap((row, index) => row.__isOpeningBalanceRow ? [index] : [])
                   : []}
                 sortWithinSingleGroup={reportName === "Stock Ledger Item Wise"}
+                preserveOrder={reportName === "Party Wise Item Detail"}
                 suppressRepeatedColumns={reportName === "Stock Ledger"
                     ? ["Brand", "Category", "Item"]
                     : reportName === "Stock Ledger Item Wise"
@@ -1442,18 +1466,22 @@ export function ReportsPage({
                     <TableRow
                       key={index}
                       data-group-start={row.__isOpeningBalanceRow ? "true" : undefined}
-                      data-summary-group-end={["Stock Ledger", "Stock Ledger Item Wise", "Stock Valuation Summary"].includes(reportName) && row.__isTotalRow ? "true" : undefined}
-                      className={row.__isTotalRow ? "bg-transparent" : row.__isOpeningBalanceRow ? "bg-muted/40 font-bold [&>td]:border-t-2 [&>td]:border-t-foreground/30 [&>td]:pt-4" : undefined}
+                      data-summary-group-end={["Stock Ledger", "Stock Ledger Item Wise", "Stock Valuation Summary", "Party Ledger"].includes(reportName) && row.__isTotalRow ? "true" : undefined}
+                      className={row.__isPartyTypeTotal ? "bg-transparent font-bold [&>td]:!border-0 [&>td]:!pt-1 [&>td]:!pb-2" : row.__isTotalRow
+                        ? reportName === "Party Ledger"
+                          ? "report-party-total bg-transparent font-bold"
+                          : "bg-transparent"
+                        : row.__isOpeningBalanceRow ? "bg-muted/40 font-bold [&>td]:border-t-2 [&>td]:border-t-foreground/30 [&>td]:pt-4" : undefined}
                     >
-                      {columns.map((column, columnIndex) => {
+                      {row.__isPartyTypeTotal ? columns.map((column, columnIndex) => columnIndex === 0 ? <TableCell key={column} colSpan={Math.max(1, columns.length - 2)} className="!border-0 px-4 py-1 font-bold">{row.__partyTotalLabel}</TableCell> : column === "Quantity" || column === "Amount" ? <TableCell key={column} className="!border-0 px-4 py-1 text-center font-bold tabular-nums">{formatValue(column, Number(row[column] ?? 0))}</TableCell> : null) : columns.map((column, columnIndex) => {
                         const totalLabelSpan = row.__isTotalRow
-                          ? columns.findIndex((candidate) => reportName === "Stock Valuation Summary" ? candidate === "Quantity" : reportName === "Stock Ledger" ? candidate === "Quantity In" : ["Balance Qty", "Cost Price", "Amount"].includes(candidate))
+                          ? columns.findIndex((candidate) => reportName === "Party Ledger" ? candidate === "Debit" : reportName === "Stock Valuation Summary" ? candidate === "Quantity" : reportName === "Stock Ledger" ? candidate === "Quantity In" : ["Balance Qty", "Cost Price", "Amount"].includes(candidate))
                           : -1;
                         if (row.__isTotalRow && columnIndex > 0 && columnIndex < totalLabelSpan) return null;
                         if (row.__isTotalRow && columnIndex === 0) {
                           return (
                             <TableCell key={column} colSpan={Math.max(1, totalLabelSpan)} className="border-0 px-4 py-2">
-                              Item Total:
+                              {reportName === "Party Ledger" ? "Party Total:" : "Item Total:"}
                             </TableCell>
                           );
                         }
@@ -1585,10 +1613,6 @@ export function ReportsPage({
                       </TableCell>
                     </TableRow>
                   )}
-                  {reportName === "Party Wise Item Detail" && <TableRow data-summary-row="true" className="bg-transparent font-bold">
-                    <TableCell colSpan={4} className="border-x-0 border-t-2 border-b border-t-foreground/30 px-2 py-2">Master totals</TableCell>
-                    <TableCell colSpan={7} className="border-x-0 border-t-2 border-b border-t-foreground/30 px-2 py-2 text-center tabular-nums">Purchase quantity: {formatValue("Quantity", partyItemDetailTotals[5].value)} · Sales quantity: {formatValue("Quantity", partyItemDetailTotals[4].value)} · Total purchase amount: {formatValue("Amount", partyItemDetailTotals[0].value)} · Total sales amount: {formatValue("Amount", partyItemDetailTotals[1].value)} · Total profit: {formatValue("Amount", partyItemDetailTotals[2].value)} · Avg profit %: {partyItemDetailTotals[3].value.toFixed(2)}%</TableCell>
-                  </TableRow>}
                   {isSalesProfitReport && <TableRow data-summary-row="true" className="bg-transparent font-bold">
                     <TableCell className="border-x-0 border-b-0 border-t-2 border-t-foreground/30 px-2 py-2">Master totals</TableCell>
                     <TableCell className="border-x-0 border-b-0 border-t-2 border-t-foreground/30 px-2 py-2 text-center tabular-nums">Purchase amount: {formatValue("Amount", salesProfitTotals.purchaseAmount)}</TableCell>
@@ -1734,7 +1758,7 @@ function buildReport(
           };
         });
       })
-      .sort((a, b) => String(a.Party).localeCompare(String(b.Party), undefined, { sensitivity: "base" }) || String(a.Brand).localeCompare(String(b.Brand), undefined, { sensitivity: "base" }) || String(a.Category).localeCompare(String(b.Category), undefined, { sensitivity: "base" }) || String(a.Item).localeCompare(String(b.Item), undefined, { numeric: true, sensitivity: "base" }) || String(a.Date).localeCompare(String(b.Date)) || String(a["Ref #"]).localeCompare(String(b["Ref #"]), undefined, { numeric: true }));
+      .sort((a, b) => (a.Type === b.Type ? 0 : a.Type === "SC" ? -1 : 1) || String(a["Ref #"]).localeCompare(String(b["Ref #"]), undefined, { numeric: true }) || String(a.Date).localeCompare(String(b.Date)));
   }
   const allMoves = movements;
   const allVoucherLines = vouchers
@@ -1964,26 +1988,8 @@ function buildReport(
         (a, b) =>
           a.date.localeCompare(b.date) || a.voucher.localeCompare(b.voucher),
       );
-    const rows: ReportRow[] = [];
-    if (!asOfOnly && from) {
-      for (const code of partyCodes) {
-        if (partyFilter && !selectedPartyCodes.has(code)) continue;
-        const balance = openingBalance(code);
-        if (!balance || !has(`${accountDescription(code)} opening balance`)) continue;
-        rows.push({
-          Date: from,
-          Party: accountDescription(code),
-          __partyCode: code,
-          "Document No.": "",
-          Description: "",
-          "Cheque number": "",
-          "Cheque date": "",
-          Debit: 0,
-          Credit: 0,
-          Balance: balance,
-        });
-      }
-    }
+    const transactionRows: ReportRow[] = [];
+    const rowsByParty = new Map<string, ReportRow[]>();
     for (const line of partyLines) {
       const balance =
         (running.get(line.accountCode) ?? 0) + line.debit - line.credit;
@@ -2035,33 +2041,114 @@ function buildReport(
         )
       )
         continue;
-      if (asOfOnly) {
+      const row: ReportRow = asOfOnly
+        ? {
+            __partyCode: line.accountCode,
+            "Bill #": challan?.number ?? "",
+            Date: line.date,
+            "Cheque ID": cheque?.number ?? "",
+            "Cheque #": cheque?.checkNumber ?? "",
+            "Cheque date": cheque?.date ?? "",
+            Particulars: particulars,
+            Debit: line.debit,
+            Credit: line.credit,
+            Balance: balance,
+          }
+        : {
+            __partyCode: line.accountCode,
+            Party: party,
+            Date: line.date,
+            "Document No.": line.voucher,
+            Description: particulars,
+            "Cheque number": reference,
+            "Cheque date": cheque?.date ?? "",
+            Debit: line.debit,
+            Credit: line.credit,
+            Balance: balance,
+          };
+      transactionRows.push(row);
+      const partyRows = rowsByParty.get(line.accountCode) ?? [];
+      partyRows.push(row);
+      rowsByParty.set(line.accountCode, partyRows);
+    }
+    if (name !== "Party Ledger") {
+      const rows: ReportRow[] = [];
+      if (!asOfOnly && from) {
+        for (const code of partyCodes) {
+          if (partyFilter && !selectedPartyCodes.has(code)) continue;
+          const balance = openingBalance(code);
+          if (!balance || !has(`${accountDescription(code)} opening balance`)) continue;
+          rows.push({
+            Date: from,
+            Party: accountDescription(code),
+            __partyCode: code,
+            "Document No.": "",
+            Description: "",
+            "Cheque number": "",
+            "Cheque date": "",
+            Debit: 0,
+            Credit: 0,
+            Balance: balance,
+          });
+        }
+      }
+      return [...rows, ...transactionRows];
+    }
+    const orderedPartyCodes = [...partyCodes]
+      .filter((code) => !partyFilter || selectedPartyCodes.has(code))
+      .sort(
+        (a, b) =>
+          accountDescription(a).localeCompare(accountDescription(b), undefined, {
+            sensitivity: "base",
+          }) || a.localeCompare(b),
+      );
+    const rows: ReportRow[] = [];
+    for (const code of orderedPartyCodes) {
+      const partyRows = rowsByParty.get(code) ?? [];
+      const balance = openingBalance(code);
+      const hasOpeningRow = !asOfOnly && Boolean(balance || partyRows.length) &&
+        has(`${accountDescription(code)} opening balance`);
+      if (hasOpeningRow) {
         rows.push({
-          __partyCode: line.accountCode,
-          "Bill #": challan?.number ?? "",
-          Date: line.date,
-          "Cheque ID": cheque?.number ?? "",
-          "Cheque #": cheque?.checkNumber ?? "",
-          "Cheque date": cheque?.date ?? "",
-          Particulars: particulars,
-          Debit: line.debit,
-          Credit: line.credit,
-          Balance: balance,
-        });
-      } else {
-        rows.push({
-          __partyCode: line.accountCode,
-          Party: party,
-          Date: line.date,
-          "Document No.": line.voucher,
-          Description: particulars,
-          "Cheque number": reference,
-          "Cheque date": cheque?.date ?? "",
-          Debit: line.debit,
-          Credit: line.credit,
+          Date: from,
+          Party: accountDescription(code),
+          __partyCode: code,
+          __isOpeningBalanceRow: 1,
+          "Document No.": "",
+          Description: "Opening balance",
+          "Cheque number": "",
+          "Cheque date": "",
+          Debit: 0,
+          Credit: 0,
           Balance: balance,
         });
       }
+      rows.push(...partyRows);
+      if (!hasOpeningRow && !partyRows.length) continue;
+      const debitTotal = partyRows.reduce(
+        (total, row) => total + (typeof row.Debit === "number" ? row.Debit : 0),
+        0,
+      );
+      const creditTotal = partyRows.reduce(
+        (total, row) => total + (typeof row.Credit === "number" ? row.Credit : 0),
+        0,
+      );
+      const lastBalance = [...partyRows]
+        .reverse()
+        .find((row) => typeof row.Balance === "number")?.Balance;
+      rows.push({
+        Date: "",
+        Party: accountDescription(code),
+        __partyCode: code,
+        __isTotalRow: 1,
+        "Document No.": "",
+        Description: "",
+        "Cheque number": "",
+        "Cheque date": "",
+        Debit: debitTotal,
+        Credit: creditTotal,
+        Balance: typeof lastBalance === "number" ? lastBalance : balance,
+      });
     }
     return rows;
   };
