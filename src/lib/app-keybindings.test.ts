@@ -47,7 +47,7 @@ test("reload and zoom shortcuts distinguish the intended combinations", () => {
   assert.equal(key("Add", { ctrlKey: true, code: "NumpadAdd" }), "zoomIn");
   assert.equal(key("-", { ctrlKey: true }), "zoomOut");
   assert.equal(key("0", { ctrlKey: true }), "resetZoom");
-  assert.equal(key("r", { altKey: true }), null);
+  assert.equal(key("r", { altKey: true }), "rateList");
 });
 
 test("navigation, command, and editing shortcuts resolve to actions", () => {
@@ -59,6 +59,7 @@ test("navigation, command, and editing shortcuts resolve to actions", () => {
   assert.equal(key("ArrowLeft", { altKey: true }), "back");
   assert.equal(key("ArrowRight", { altKey: true }), "forward");
   assert.equal(key("Home", { altKey: true }), "home");
+  assert.equal(key("r", { altKey: true }), "rateList");
   assert.equal(key("F1"), "keybindings");
   assert.equal(key("F11"), "fullscreen");
   assert.equal(key("q", { ctrlKey: true }), "quit");
@@ -66,8 +67,3 @@ test("navigation, command, and editing shortcuts resolve to actions", () => {
   assert.equal(key("a", { ctrlKey: true }), "selectAll");
 });
 
-test("challan final cost utility shortcut uses Ctrl+Shift+L", () => {
-  assert.equal(key("l", { ctrlKey: true, shiftKey: true }), "finalCostUtility");
-  assert.equal(key("l", { ctrlKey: true }), null);
-  assert.ok(APP_KEYBINDINGS.some((binding) => binding.action === "finalCostUtility"));
-});

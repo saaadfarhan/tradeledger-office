@@ -31,13 +31,22 @@ import type {
   StockMovement,
   Voucher,
 } from "@/types";
-import { cashAndBankAccountCodes, cashAndBankAccounts } from "@/lib/account-hierarchy";
+import {
+  accountDescendantCodes,
+  buildAccountHierarchy,
+  cashAndBankAccountCodes,
+  cashAndBankAccounts,
+  type HierarchicalAccount,
+} from "@/lib/account-hierarchy";
+import { Mdl2Icon } from "@/components/ui/mdl2-icon";
 import {
   PrintDocument,
   PrintPreviewDialog,
 } from "@/features/printing/PrintDocument";
 import { requestPrint } from "@/features/printing/request-print";
 import { buildSalesProfitabilityRows } from "@/lib/sales-profitability.ts";
+import { buildPaymentExpenseBreakdown } from "@/lib/payment-expenses.ts";
+import { buildFifoCostOfSales } from "@/lib/inventory-profit.ts";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Field, FormSelect } from "@/components/forms/Fields";
 import { formatDate, formatMoney as money, formatQuantity } from "@/lib/formatters";
@@ -110,6 +119,42 @@ function karachiToday() {
     parts.find((value) => value.type === type)?.value ?? "";
   return `${part("year")}-${part("month")}-${part("day")}`;
 }
+const REPORT_MONTH_NAMES = [
+  "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+function reportMonthFromValue(value: string | undefined) {
+  const match = /^(\d{4})-(\d{2})/.exec(value?.trim() ?? "");
+  if (!match) return "";
+  const month = Number(match[2]);
+  return month >= 1 && month <= 12 ? `${match[1]}-${match[2]}` : "";
+}
+function reportMonthEnd(monthKey: string) {
+  const [year, month] = monthKey.split("-").map(Number);
+  if (!year || !month || month < 1 || month > 12) return "";
+  const day = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+function formatReportMonth(monthKey: string) {
+  const match = /^(\d{4})-(\d{2})$/.exec(monthKey);
+  if (!match) return monthKey;
+  const month = Number(match[2]);
+  if (month < 1 || month > 12) return monthKey;
+  return `${REPORT_MONTH_NAMES[month - 1]}-${match[1].slice(-2)}`;
+}
+function yearlyReportCriteria(monthKey: string): ReportCriteria {
+  return {
+    from: `${monthKey}-01`,
+    to: reportMonthEnd(monthKey),
+    filter: "",
+    party: "",
+    account: "",
+    item: "",
+    location: "",
+    brand: "",
+    category: "",
+  };
+}
 function partyCodesForFilter(accounts: Account[], account: Account) {
   if (/^(party|parties)$/i.test(account.description.trim())) return true;
   let parentCode = account.parentCode;
@@ -121,8 +166,104 @@ function partyCodesForFilter(accounts: Account[], account: Account) {
   }
   return false;
 }
+
+function buildTrialBalanceTreeRows(
+  accounts: Account[],
+  rows: ReportRow[],
+): ReportRow[] {
+  const balanceRows = rows.filter(
+    (row) => typeof row.__accountCode === "string" && row.__accountCode,
+  );
+  if (!balanceRows.length) return rows;
+  const balanceByCode = new Map(
+    balanceRows.map((row) => [String(row.__accountCode), row]),
+  );
+  const treeAccounts: HierarchicalAccount[] = accounts.map((account) => ({
+    code: account.code,
+    description: account.description,
+    parentCode: account.parentCode,
+  }));
+  const knownCodes = new Set(treeAccounts.map((account) => account.code));
+  for (const row of balanceRows) {
+    const code = String(row.__accountCode);
+    if (knownCodes.has(code)) continue;
+    treeAccounts.push({
+      code,
+      description: String(row.Account ?? code),
+      parentCode: null,
+    });
+    knownCodes.add(code);
+  }
+  const parentByCode = new Map(
+    treeAccounts.map((account) => [account.code, account.parentCode]),
+  );
+  const included = new Set<string>(
+    balanceRows.map((row) => String(row.__accountCode)),
+  );
+  for (const code of [...included]) {
+    let parentCode = parentByCode.get(code) ?? null;
+    while (
+      parentCode &&
+      parentByCode.has(parentCode) &&
+      !included.has(parentCode)
+    ) {
+      included.add(parentCode);
+      parentCode = parentByCode.get(parentCode) ?? null;
+    }
+  }
+  const hierarchy = buildAccountHierarchy(
+    treeAccounts
+      .filter((account) => included.has(account.code))
+      .sort(
+        (a, b) =>
+          a.code.localeCompare(b.code, undefined, { numeric: true, sensitivity: "base" }) ||
+          a.description.localeCompare(b.description, undefined, { sensitivity: "base" }),
+      ),
+  );
+  const treeRows: ReportRow[] = hierarchy.map(
+    ({ account, depth, hasChildren }) => {
+      const balanceRow = balanceByCode.get(account.code);
+      const base: ReportRow = balanceRow
+        ? { ...balanceRow }
+        : {
+            __accountCode: account.code,
+            Account: account.description,
+            "Opening Debit": "",
+            "Opening Credit": "",
+            "Period Debit": "",
+            "Period Credit": "",
+            "Closing Debit": "",
+            "Closing Credit": "",
+            __isTrialBalanceFolder: 1,
+          };
+      return {
+        ...base,
+        __accountCode: account.code,
+        __depth: depth,
+        __hasChildren: hasChildren ? 1 : 0,
+        __parentAccountCode: account.parentCode ?? "",
+      };
+    },
+  );
+  const trailingRows = rows.filter(
+    (row) => !balanceByCode.has(String(row.__accountCode ?? "")),
+  );
+  return [...treeRows, ...trailingRows];
+}
 const REPORT_COLUMNS: Record<string, string[]> = {
+  "Purchase Challan Profitability": ["Sale Bill #", "Party", "Item Code", "Description", "Qty", "Cost Price", "Sale Price", "Amount", "Balance Qty", "Balance Amount"],
+  "Yearly Report": ["Month", "Total", "Monthly"],
   "Aging Report": ["Party", "Total", "Paid", "Remaining"],
+  "Account Activity Summary": [
+    "A/C Code",
+    "Description",
+    "Balance",
+    "Last Payment Date",
+    "Last Payment Amount",
+    "Last Sale/Purchase Ref #",
+    "Last Sale/Purchase Date",
+    "Last Sale/Purchase Amount",
+  ],
   Transit: ["Date", "Document No.", "Item", "Location", "Quantity", "Movement"],
   "Company Profitability Report": [
     "Date",
@@ -176,6 +317,7 @@ const REPORT_COLUMNS: Record<string, string[]> = {
     "Credit",
     "Balance",
   ],
+  "Parchi Statement": ["Date", "Description", "Amount", "Cheque #", "Cheque date"],
   "Purchase Register": [
     "Date",
     "Document No.",
@@ -300,6 +442,23 @@ const REPORT_COLUMNS: Record<string, string[]> = {
   ],
 };
 
+const ACCOUNT_ACTIVITY_HEADER_GROUPS = [
+  {
+    label: "Last Payment",
+    columns: ["Last Payment Date", "Last Payment Amount"],
+    labels: ["Date", "Amount"],
+  },
+  {
+    label: "Last Sale/Purchase",
+    columns: [
+      "Last Sale/Purchase Ref #",
+      "Last Sale/Purchase Date",
+      "Last Sale/Purchase Amount",
+    ],
+    labels: ["Ref #", "Date", "Amount"],
+  },
+];
+
 export function ReportsPage({
   reportName,
   onSelectReport,
@@ -331,7 +490,8 @@ export function ReportsPage({
   canOpenAccounts: boolean;
   onExit: () => void;
 }) {
-  const [filterDialogOpen, setFilterDialogOpen] = useState(true);
+  const isYearlyReport = reportName === "Yearly Report";
+  const [filterDialogOpen, setFilterDialogOpen] = useState(!isYearlyReport);
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [filter, setFilter] = useState("");
@@ -341,6 +501,10 @@ export function ReportsPage({
   const [locationFilter, setLocationFilter] = useState("");
   const [brandFilter, setBrandFilter] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("");
+  const [challanFilter, setChallanFilter] = useState("");
+  const [collapsedTrialAccounts, setCollapsedTrialAccounts] = useState<Set<string>>(
+    () => new Set(),
+  );
   const [itemAttributes, setItemAttributes] = useState<ItemAttributes>({
     brands: [],
     categories: [],
@@ -360,12 +524,18 @@ export function ReportsPage({
     };
   }, []);
   const [appliedCriteria, setAppliedCriteria] = useState<ReportCriteria | null>(
-    null,
+    () =>
+      isYearlyReport
+        ? yearlyReportCriteria(
+            reportMonthFromValue(karachiToday()) || karachiToday().slice(0, 7),
+          )
+        : null,
   );
+  const [appliedChallanNumber, setAppliedChallanNumber] = useState("");
   const [nativeReport, setNativeReport] = useState<{ key: string; result: OfficeReportResult } | null>(null);
   const nativeReportKey = JSON.stringify([reportName, appliedCriteria]);
   useEffect(() => {
-    if (!appliedCriteria || !("__TAURI_INTERNALS__" in window)) {
+    if (!appliedCriteria || reportName === "Purchase Challan Profitability" || !("__TAURI_INTERNALS__" in window)) {
       setNativeReport(null);
       return;
     }
@@ -377,6 +547,39 @@ export function ReportsPage({
     });
     return () => { active = false; };
   }, [reportName, appliedCriteria]);
+  const yearlySelectedMonth = isYearlyReport
+    ? reportMonthFromValue(appliedCriteria?.from) ||
+      reportMonthFromValue(appliedCriteria?.to) ||
+      reportMonthFromValue(karachiToday())
+    : "";
+  const yearlyYearOptions = useMemo(() => {
+    if (!isYearlyReport) return [];
+    const years = new Set<number>();
+    const currentYear = Number(reportMonthFromValue(karachiToday())?.slice(0, 4));
+    if (currentYear) years.add(currentYear);
+    const selectedYear = Number(yearlySelectedMonth.slice(0, 4));
+    if (selectedYear) years.add(selectedYear);
+    for (const value of [
+      ...vouchers.map((voucher) => voucher.date),
+      ...challans.map((challan) => challan.date),
+      ...movements.map((movement) => movement.date),
+      ...cheques.flatMap((cheque) => [cheque.date, cheque.clearedDate]),
+    ]) {
+      const year = Number(String(value ?? "").slice(0, 4));
+      if (year >= 1900 && year <= 9999) years.add(year);
+    }
+    return [...years].sort((a, b) => b - a).map((year) => ({ value: String(year), label: String(year) }));
+  }, [isYearlyReport, yearlySelectedMonth, vouchers, challans, movements, cheques]);
+  const yearlySelectedYear = yearlySelectedMonth.slice(0, 4);
+  const yearlySelectedMonthNumber = yearlySelectedMonth.slice(5, 7);
+  const changeYearlySelection = (month: string, year: string) => {
+    const monthKey = `${year}-${month}`;
+    if (!reportMonthFromValue(monthKey)) return;
+    const criteria = yearlyReportCriteria(monthKey);
+    setAppliedCriteria(criteria);
+    setFrom(criteria.from);
+    setTo(criteria.to);
+  };
   const stockReportLines = [
     ...challans.flatMap((challan) =>
       challan.lines.map((line) => ({
@@ -430,7 +633,9 @@ export function ReportsPage({
   const [pdfExporting, setPdfExporting] = useState(false);
   const isAsOfReport = AS_OF_REPORTS.includes(reportName);
   const isChallanRegister = reportName === "Party Wise Item Detail";
+  const isPurchaseChallanProfitability = reportName === "Purchase Challan Profitability";
   const isSalesProfitReport = reportName === "Sales Profitability Report";
+  const isAccountActivityReport = reportName === "Account Activity Summary";
   const isStockLedgerReport =
     reportName === "Stock Ledger" || reportName === "Stock Ledger Item Wise" || reportName === "Stock Valuation Summary";
   const showStockLedgerPartyRate = reportName === "Stock Ledger";
@@ -439,7 +644,10 @@ export function ReportsPage({
     reportName === "Party Ledger" ||
     reportName === "Trial Balance" ||
     isChallanRegister ||
-    isSalesProfitReport;
+    isSalesProfitReport ||
+    isPurchaseChallanProfitability ||
+    isAccountActivityReport ||
+    isYearlyReport;
   // Every report preview uses the compact table style so wide ledgers stay readable.
   const compactReportTable = Boolean(appliedCriteria);
   const fromDate = appliedCriteria?.from ?? "";
@@ -463,6 +671,7 @@ export function ReportsPage({
             appliedCriteria.location,
             appliedCriteria.brand,
             appliedCriteria.category,
+            isPurchaseChallanProfitability ? appliedChallanNumber : "",
           ),
     [
       reportName,
@@ -475,13 +684,70 @@ export function ReportsPage({
       fromDate,
       toDate,
       appliedCriteria,
+      appliedChallanNumber,
       invalidDateRange,
     ],
   );
   const rows: ReportRow[] = nativeReport?.key === nativeReportKey
     ? nativeReport.result.rows.map((row) => Object.fromEntries(Object.entries(row).map(([key, value]) => [key, value ?? ""])))
     : fallbackRows;
-  const columns = (isSalesProfitReport
+  useEffect(() => {
+    setCollapsedTrialAccounts(new Set());
+  }, [appliedCriteria, reportName]);
+  const accountFilterOptions = useMemo(() => {
+    const orderedAccounts = [...accounts].sort(
+      (a, b) =>
+        a.code.localeCompare(b.code, undefined, {
+          numeric: true,
+          sensitivity: "base",
+        }) ||
+        a.description.localeCompare(b.description, undefined, {
+          sensitivity: "base",
+        }),
+    );
+    return [
+      { value: "", label: "All accounts" },
+      ...buildAccountHierarchy(orderedAccounts).map(
+        ({ account, depth }) => ({
+          value: account.code,
+          label: `${account.description} — ${account.code}`,
+          depth,
+        }),
+      ),
+    ];
+  }, [accounts]);
+  const trialBalanceTreeRows = useMemo(
+    () =>
+      reportName === "Trial Balance"
+        ? buildTrialBalanceTreeRows(accounts, rows)
+        : null,
+    [reportName, accounts, rows],
+  );
+  const trialBalanceScreenRows = useMemo(() => {
+    if (!trialBalanceTreeRows) return null;
+    const hidden = new Set<string>();
+    const visible: ReportRow[] = [];
+    for (const row of trialBalanceTreeRows) {
+      if (typeof row.__depth !== "number") {
+        visible.push(row);
+        continue;
+      }
+      const parentCode = String(row.__parentAccountCode ?? "");
+      if (parentCode && hidden.has(parentCode)) {
+        hidden.add(String(row.__accountCode));
+        continue;
+      }
+      visible.push(row);
+      if (
+        Number(row.__hasChildren) > 0 &&
+        collapsedTrialAccounts.has(String(row.__accountCode))
+      ) {
+        hidden.add(String(row.__accountCode));
+      }
+    }
+    return visible;
+  }, [trialBalanceTreeRows, collapsedTrialAccounts]);
+  const columns = (isSalesProfitReport || isPurchaseChallanProfitability || isYearlyReport
     ? [...REPORT_COLUMNS[reportName]]
     : nativeReport?.key === nativeReportKey
     ? [...nativeReport.result.columns]
@@ -560,7 +826,7 @@ export function ReportsPage({
     if (/quantity|\bqty\b|\blines\b|days outstanding/i.test(column) || stockBalance) {
       if (/quantity|\bqty\b|balance/i.test(column)) {
         // Accounting convention: a negative stock balance reads as (12), not -12.
-        if (column === "Final Quantity" && value < -1e-8) {
+        if ((column === "Final Quantity" || column === "Balance Qty" || column === "Bal. Qty") && value < -1e-8) {
           return `(${formatQuantity(Math.abs(value))})`;
         }
         return formatQuantity(value);
@@ -640,11 +906,12 @@ export function ReportsPage({
       })
     : [];
   const printColumns =
-    ["Stock Ledger Item Wise", "Stock Valuation Summary"].includes(reportName)
+    ["Stock Ledger Item Wise", "Stock Valuation Summary", "Purchase Challan Profitability", "Yearly Report"].includes(reportName)
       ? columns
       : rows.length
         ? columns.filter((column) => {
             if (reportName === "Party Ledger" && column === "Description") return true;
+            if (isAccountActivityReport && ["A/C Code", "Description"].includes(column)) return true;
             if (reportName === "Party Wise Item Detail" && ["Party", "Brand", "Category", "Item"].includes(column) && !(column === "Brand" && appliedCriteria?.brand) && !(column === "Category" && appliedCriteria?.category) && !(column === "Item" && appliedCriteria?.item)) return true;
             if (hasStockAttributeColumns && ["Brand", "Category", "Item", "Item Code", "Description", "Location"].includes(column)) return true;
             const exactlyFiltered = exactFilterValues.some((candidate) =>
@@ -662,6 +929,22 @@ export function ReportsPage({
           })
         : columns;
   const printableColumns = printColumns.length ? printColumns : columns;
+  const purchaseReportTotals = isPurchaseChallanProfitability ? rows.reduce<{
+    purchase: number;
+    sold: number;
+    balance: number;
+    purchaseQty: number;
+    soldQty: number;
+  }>((totals, row) => {
+    const isSaleRow = Boolean(row["Sale Bill #"]);
+    return {
+      purchase: totals.purchase + (isSaleRow ? 0 : Number(row.Amount ?? 0)),
+      sold: totals.sold + (isSaleRow ? Number(row.Amount ?? 0) : 0),
+      balance: totals.balance + Number(row["Balance Amount"] ?? 0),
+      purchaseQty: totals.purchaseQty + (isSaleRow ? 0 : Number(row.Qty ?? 0)),
+      soldQty: totals.soldQty + (isSaleRow ? Number(row.Qty ?? 0) : 0),
+    };
+  }, { purchase: 0, sold: 0, balance: 0, purchaseQty: 0, soldQty: 0 }) : { purchase: 0, sold: 0, balance: 0, purchaseQty: 0, soldQty: 0 };
   const reportFigures = (() => {
     if (!["Stock Ledger", "Stock Ledger Item Wise", "Stock Valuation Summary", "Aging Report", "Party Ledger"].includes(reportName)) return null;
     const sum = (key: string, sourceRows = rows) =>
@@ -734,7 +1017,34 @@ export function ReportsPage({
       .map((row) => String(row["Item Code"] ?? ""))
       .filter(Boolean),
     ).size > 1;
-  const screenRows = reportName === "Stock Ledger"
+  const accountActivityTotalRow: ReportRow | null =
+    isAccountActivityReport && rows.length
+      ? (() => {
+          const total = (column: string) =>
+            rows.reduce(
+              (sum, row) =>
+                sum +
+                (typeof row[column] === "number" ? (row[column] as number) : 0),
+              0,
+            );
+          return {
+            "A/C Code": "Total",
+            Description: "",
+            Balance: total("Balance"),
+            "Last Payment Date": "",
+            "Last Payment Amount": total("Last Payment Amount"),
+            "Last Sale/Purchase Ref #": "",
+            "Last Sale/Purchase Date": "",
+            "Last Sale/Purchase Amount": total("Last Sale/Purchase Amount"),
+            __isAccountActivityTotal: 1,
+          };
+        })()
+      : null;
+  const screenRows = isAccountActivityReport
+    ? accountActivityTotalRow
+      ? [...rows, accountActivityTotalRow]
+      : rows
+    : reportName === "Stock Ledger"
     ? (() => {
         const groups = new Map<string, ReportRow[]>();
         for (const row of rows) {
@@ -788,8 +1098,174 @@ export function ReportsPage({
           }
           return result;
         })()
-      : rows;
-  const basePrintRows = reportName === "Stock Valuation Summary" && rows.length
+      : trialBalanceScreenRows ?? rows;
+  const printSourceRows =
+    reportName === "Trial Balance" && trialBalanceTreeRows
+      ? trialBalanceTreeRows
+      : reportName === "Stock Ledger" || reportName === "Party Wise Item Detail" || isAccountActivityReport
+        ? screenRows
+        : rows;
+  const yearlySelectedRow = isYearlyReport
+    ? rows.find((row) => String(row.__month ?? "") === yearlySelectedMonth) ??
+      rows.find((row) => String(row.Month ?? "") === formatReportMonth(yearlySelectedMonth))
+    : undefined;
+  const yearlyMetric = (key: string) =>
+    typeof yearlySelectedRow?.[key] === "number"
+      ? (yearlySelectedRow[key] as number)
+      : 0;
+  const yearlyReceivable = yearlyMetric("__receivable");
+  const yearlyStock = yearlyMetric("__stock");
+  const yearlyTotal = yearlyMetric("__total");
+  const yearlyPayable = yearlyMetric("__payable");
+  const yearlyNetPf = yearlyMetric("__netPf");
+  const yearlyMonthFrom = isYearlyReport && yearlySelectedMonth
+    ? `${yearlySelectedMonth}-01`
+    : "";
+  const yearlyMonthTo = isYearlyReport && yearlySelectedMonth
+    ? reportMonthEnd(yearlySelectedMonth)
+    : "";
+  const yearlyProfitabilityReportRows = useMemo(
+    () => isYearlyReport
+      ? buildSalesProfitabilityRows(challans, items, yearlyMonthFrom, yearlyMonthTo)
+      : [],
+    [isYearlyReport, challans, items, yearlyMonthFrom, yearlyMonthTo],
+  );
+  const yearlySales = yearlyProfitabilityReportRows.reduce(
+    (sum, row) => sum + Number(row["Sale amount"] ?? 0),
+    0,
+  );
+  const yearlyCostOfSales = useMemo(
+    () => isYearlyReport
+      ? buildFifoCostOfSales(movements, challans, items, yearlyMonthFrom, yearlyMonthTo)
+      : 0,
+    [isYearlyReport, movements, challans, items, yearlyMonthFrom, yearlyMonthTo],
+  );
+  const yearlyGrossProfit = yearlySales - yearlyCostOfSales;
+  const yearlyPaymentExpenses = useMemo(
+    () => isYearlyReport
+      ? buildPaymentExpenseBreakdown(vouchers, accounts, yearlyMonthFrom, yearlyMonthTo)
+      : { expenses: 0, subExpenses: [], zakat: 0 },
+    [isYearlyReport, vouchers, accounts, yearlyMonthFrom, yearlyMonthTo],
+  );
+  const yearlyExpenses = yearlyPaymentExpenses.expenses;
+  const yearlyZakat = yearlyPaymentExpenses.zakat;
+  const yearlyOperatingNet = yearlyGrossProfit - yearlyExpenses - yearlyZakat;
+  const yearlySalesPercent = (value: number) => yearlySales ? value * 100 / yearlySales : 0;
+  const yearlyProfitabilityRows = [
+    { measure: "Gross Profit", amount: yearlyGrossProfit, percent: yearlySalesPercent(yearlyGrossProfit) },
+    ...yearlyPaymentExpenses.subExpenses.map((entry) => ({
+      measure: entry.description,
+      amount: entry.amount,
+      percent: yearlySalesPercent(entry.amount),
+      isSubExpense: true,
+    })),
+    { measure: "Zakat", amount: yearlyZakat, percent: yearlySalesPercent(yearlyZakat), isSubExpense: false },
+    { measure: "Net P/F", amount: yearlyOperatingNet, percent: yearlySalesPercent(yearlyOperatingNet), isSubExpense: false },
+  ];
+  const yearlyMonthlyTotal = isYearlyReport
+    ? (() => {
+        const backendTotal = rows.find(
+          (row) => typeof row.__monthlyTotal === "number",
+        )?.__monthlyTotal;
+        if (typeof backendTotal === "number") return backendTotal;
+        return rows.reduce(
+          (sum, row) => sum + (typeof row.Monthly === "number" ? row.Monthly : 0),
+          0,
+        );
+      })()
+    : 0;
+  const yearlyMonthlyRows = rows.filter((row) =>
+    (typeof row.Total === "number" && Number.isFinite(row.Total)) ||
+    (typeof row.Monthly === "number" && Number.isFinite(row.Monthly)),
+  );
+  const yearlySummaryFigures = isYearlyReport
+    ? [
+        { label: "Receivable", value: money(yearlyReceivable) },
+        { label: "Stock", value: money(yearlyStock) },
+        { label: "Total", value: money(yearlyTotal) },
+        { label: "Payable", value: money(yearlyPayable) },
+        { label: "Net PF", value: money(yearlyNetPf) },
+      ]
+    : [];
+  const yearlyBrandStock = isYearlyReport && Array.isArray(yearlySelectedRow?.__brandStock)
+    ? yearlySelectedRow.__brandStock as Array<{ brand: string; quantity: number; amount: number }>
+    : [];
+  const yearlyBrandStockTotals = yearlyBrandStock.reduce(
+    (totals, entry) => ({ quantity: totals.quantity + Number(entry.quantity || 0), amount: totals.amount + Number(entry.amount || 0) }),
+    { quantity: 0, amount: 0 },
+  );
+  const yearlyMonthlyPrintRows = isYearlyReport
+    ? [
+        ...yearlyMonthlyRows.map((row) => [
+          String(row.Month ?? ""),
+          typeof row.Total === "number" ? formatValue("Total", row.Total) : "",
+          typeof row.Monthly === "number" ? formatValue("Monthly", row.Monthly) : "",
+        ]),
+        ["Total", "", formatValue("Monthly", yearlyMonthlyTotal)],
+      ]
+    : [];
+  const yearlyBrandPrintRows = isYearlyReport
+    ? [
+        ...(yearlyBrandStock.length
+          ? yearlyBrandStock.map((entry) => [entry.brand || "Unspecified", formatQuantity(entry.quantity), formatValue("Total", entry.amount)])
+          : [["No stock", "", ""]]),
+        ["Total", formatQuantity(yearlyBrandStockTotals.quantity), formatValue("Total", yearlyBrandStockTotals.amount)],
+      ]
+    : [];
+  const yearlyPrintTables = isYearlyReport
+    ? [
+        { title: "Monthly", columns: ["Month", "Total", "Monthly"], rows: yearlyMonthlyPrintRows },
+        { title: "Stock by Brand", columns: ["Brand", "Quantity", "Stock Value"], rows: yearlyBrandPrintRows },
+        {
+          title: "Selected Month Profitability",
+          headingRight: `Sales: ${money(yearlySales)}`,
+          columns: ["Measure", "Amount", "% of Sales"],
+          rows: yearlyProfitabilityRows.map(({ measure, amount, percent }) => [
+            measure,
+            money(amount),
+            formatPercent(percent),
+          ]),
+        },
+      ]
+    : undefined;
+  const basePrintRows = isYearlyReport && rows.length
+    ? [...yearlyMonthlyPrintRows, ...yearlyBrandPrintRows]
+    : isPurchaseChallanProfitability && rows.length
+    ? (() => {
+        const purchaseRows = rows.filter((row) => !row["Sale Bill #"]);
+        const saleRows = rows.filter((row) => row["Sale Bill #"]);
+        const descriptionFor = (row: ReportRow) =>
+          [row.Brand, row.Category, row.Item ?? row.Description]
+            .map((part) => String(part ?? "").trim())
+            .filter(Boolean)
+            .join(" ");
+        const purchaseCells = purchaseRows.map((row) => [
+          String(row["Item Code"] ?? ""),
+          descriptionFor(row),
+          formatValue("Qty", Number(row.Qty ?? 0)),
+          formatValue("Cost Price", Number(row["Cost Price"] ?? 0)),
+          formatValue("Amount", Number(row.Amount ?? 0)),
+          formatValue("Balance Qty", Number(row["Balance Qty"] ?? 0)),
+          formatValue("Balance Amount", Number(row["Balance Amount"] ?? 0)),
+        ]);
+        const saleCells = saleRows.map((row) => [
+          String(row["Sale Bill #"] ?? ""),
+          String(row.Party ?? ""),
+          String(row["Item Code"] ?? ""),
+          descriptionFor(row),
+          formatValue("Qty", Number(row.Qty ?? 0)),
+          formatValue("Sale Price", Number(row["Sale Price"] ?? 0)),
+          formatValue("Amount", Number(row.Amount ?? 0)),
+        ]);
+        return [
+          ...purchaseCells,
+          ["Total:", "", formatValue("Qty", purchaseReportTotals.purchaseQty), "", formatValue("Amount", purchaseReportTotals.purchase), "", formatValue("Balance Amount", purchaseReportTotals.balance)],
+          ["Sale Bill #", "", "", "", "", "", ""],
+          ...saleCells,
+          ["Total:", "", "", "", formatValue("Qty", purchaseReportTotals.soldQty), "", formatValue("Amount", purchaseReportTotals.sold)],
+        ];
+      })()
+    : reportName === "Stock Valuation Summary" && rows.length
     ? (() => {
         const printRows: string[][] = [];
         const itemGroups = new Map<string, ReportRow[]>();
@@ -821,14 +1297,19 @@ export function ReportsPage({
         }
         return printRows;
       })()
-    : (reportName === "Stock Ledger" || reportName === "Party Wise Item Detail" ? screenRows : rows).length
-    ? (reportName === "Stock Ledger" || reportName === "Party Wise Item Detail" ? screenRows : rows).map((row) =>
+    : printSourceRows.length
+    ? printSourceRows.map((row) =>
         printableColumns.map((column) => {
           if (row.__isPartyTypeTotal) return column === printableColumns[0] ? String(row.__partyTotalLabel) : column === "Quantity" || column === "Amount" ? formatValue(column, Number(row[column] ?? 0)) : "";
           if (row.__isTotalRow && printableColumns[0] === column) {
             return reportName === "Party Ledger" ? "Party Total:" : "Item Total:";
           }
           const value = row[column];
+          if (reportName === "Trial Balance" && column === "Account") {
+            const depth = typeof row.__depth === "number" ? Math.max(0, row.__depth) : 0;
+            const label = typeof value === "number" ? formatValue(column, value) : String(value ?? "");
+            return `${"\u00A0".repeat(depth * 2)}${label}`;
+          }
           if (
             (["Stock Ledger Item Wise", "Stock Valuation Summary"].includes(reportName) && column === "Discount %" || ["Party Wise Item Detail", "Sales Profitability Report"].includes(reportName) && column.endsWith("%")) &&
             typeof value === "number"
@@ -881,7 +1362,13 @@ export function ReportsPage({
   const salesProfitPercent = salesProfitTotals.purchaseAmount
     ? salesProfitTotals.profit * 100 / salesProfitTotals.purchaseAmount
     : 0;
-  const printSummaryFigures = reportName === "Party Wise Item Detail" ? [] : isSalesProfitReport
+  const printSummaryFigures = isYearlyReport ? yearlySummaryFigures : isPurchaseChallanProfitability ? [
+    { label: "PC Total Amount", value: formatValue("Amount", purchaseReportTotals.purchase) },
+    { label: "Balance Amount", value: formatValue("Amount", purchaseReportTotals.balance) },
+    { label: "Cost of Goods", value: formatValue("Amount", purchaseReportTotals.purchase - purchaseReportTotals.balance) },
+    { label: "Goods Sold", value: formatValue("Amount", purchaseReportTotals.sold) },
+    { label: "Profit/Loss", value: formatValue("Amount", purchaseReportTotals.sold - (purchaseReportTotals.purchase - purchaseReportTotals.balance)) },
+  ] : reportName === "Party Wise Item Detail" ? [] : isSalesProfitReport
     ? [
         { label: "Total purchase amount", value: formatValue("Amount", salesProfitTotals.purchaseAmount) },
         { label: "Total sale amount", value: formatValue("Amount", salesProfitTotals.saleAmount) },
@@ -911,9 +1398,40 @@ export function ReportsPage({
     Profit: salesProfitTotals.profit,
     "Profit %": salesProfitPercent,
   } : null;
-  const exportRows = salesProfitTotalRow
+  const trialBalanceExportRows =
+    reportName === "Trial Balance" && trialBalanceTreeRows
+      ? trialBalanceTreeRows.map<ReportRow>((row) => {
+          const depth = typeof row.__depth === "number" ? Math.max(0, row.__depth) : 0;
+          return {
+            ...row,
+            Account: `${"  ".repeat(depth)}${String(row.Account ?? "")}`,
+          };
+        })
+      : null;
+  const yearlyExportRow: ReportRow = {
+    Month: "Total",
+    Total: "",
+    Monthly: yearlyMonthlyTotal,
+  };
+  const yearlySummaryExportRows: ReportRow[] = isYearlyReport
+    ? [
+        { Month: "Selected month sales", Total: yearlySales },
+        ...yearlyProfitabilityRows.map(({ measure, amount, percent }) => ({
+          Month: measure,
+          Total: amount,
+          [`${measure} %`]: percent,
+        })),
+      ]
+    : [];
+  const exportRows = isYearlyReport
+    ? [...rows, yearlyExportRow, ...yearlySummaryExportRows]
+    : isPurchaseChallanProfitability
+    ? rows
+    : isAccountActivityReport && accountActivityTotalRow
+    ? [...rows, accountActivityTotalRow]
+    : salesProfitTotalRow
     ? [...rows, salesProfitTotalRow]
-    : reportFiguresRow ? [...rows, reportFiguresRow] : rows;
+    : trialBalanceExportRows ?? (reportFiguresRow ? [...rows, reportFiguresRow] : rows);
   const selectedBrand = appliedCriteria?.brand ?? "";
   const selectedCategory = appliedCriteria?.category ?? "";
   const partyWiseItemDetailFilters = [
@@ -936,11 +1454,28 @@ export function ReportsPage({
       ? `Rate list: ${money(selectedItem.purchaseRate)}`
       : "",
   ].filter(Boolean);
+  const selectedPurchaseChallan = isPurchaseChallanProfitability && appliedChallanNumber
+    ? challans.find((challan) => challan.number === appliedChallanNumber)
+    : undefined;
+  const purchaseChallanFilters = isPurchaseChallanProfitability && appliedChallanNumber
+    ? [
+        `P/C: ${appliedChallanNumber}`,
+        selectedPurchaseChallan ? `Date: ${formatDate(selectedPurchaseChallan.date)}` : "",
+        selectedPurchaseChallan
+          ? `Party: ${accounts.find((account) => account.code === selectedPurchaseChallan.party)?.description ?? selectedPurchaseChallan.party}`
+          : "",
+      ].filter(Boolean)
+    : [];
+  const yearlyMonthFilter = isYearlyReport
+    ? `Month: ${formatReportMonth(yearlySelectedMonth)}`
+    : "";
   const appliedFilters = [
-    isAsOfReport
+    yearlyMonthFilter,
+    !isYearlyReport && isPurchaseChallanProfitability && appliedChallanNumber ? `P/C: ${appliedChallanNumber}` : "",
+    !isYearlyReport && isAsOfReport
       ? appliedCriteria?.to ? `As of ${formatDate(toDate)}` : ""
-      : appliedCriteria?.from ? `Date from: ${formatDate(appliedCriteria.from)}` : "",
-    !isAsOfReport && appliedCriteria?.to ? `Date to: ${formatDate(appliedCriteria.to)}` : "",
+      : !isYearlyReport && appliedCriteria?.from ? `Date from: ${formatDate(appliedCriteria.from)}` : "",
+    !isYearlyReport && !isAsOfReport && appliedCriteria?.to ? `Date to: ${formatDate(appliedCriteria.to)}` : "",
     appliedCriteria?.party
       ? `Party: ${selectedParty?.description ?? appliedCriteria?.party}`
       : "",
@@ -961,7 +1496,13 @@ export function ReportsPage({
       : "",
     ...repeatedColumnFilters,
   ].filter(Boolean);
-  const visibleFilters = isChallanRegister ? partyWiseItemDetailFilters : appliedFilters;
+  const visibleFilters = isChallanRegister
+    ? partyWiseItemDetailFilters
+    : isYearlyReport
+      ? [yearlyMonthFilter]
+      : isPurchaseChallanProfitability
+        ? purchaseChallanFilters
+        : appliedFilters;
   const stockLedgerPrintFilters = [
     appliedCriteria?.brand ? `Brand: ${appliedCriteria.brand}` : "",
     appliedCriteria?.category ? `Category: ${appliedCriteria.category}` : "",
@@ -977,6 +1518,10 @@ export function ReportsPage({
   ].filter(Boolean);
   const reportPrintFilters = isChallanRegister
     ? partyWiseItemDetailFilters
+    : isYearlyReport
+    ? [yearlyMonthFilter]
+    : isPurchaseChallanProfitability
+    ? purchaseChallanFilters
     : isStockLedgerReport
     ? stockLedgerPrintFilters
     : [
@@ -1001,8 +1546,11 @@ export function ReportsPage({
       ? `${appliedCriteria.location || "All Locations"} As On ${formatDate(toDate)}`
       : "";
   const exportSubtitle = [...appliedFilters, `Records: ${rows.length}`].join("  |  ");
-  const caution =
-    reportName === "Party Ledger"
+  const caution = isYearlyReport
+    ? "Receivable, stock, payable, and net position are shown for the selected month across the year."
+    : isPurchaseChallanProfitability
+    ? "Purchase cost and remaining stock are matched with later sales of the same items."
+    : reportName === "Party Ledger"
       ? "Transactions include readable party and item details, references, and a running balance."
       : isChallanRegister
         ? "Shows challan entries matching the selected filters."
@@ -1010,6 +1558,8 @@ export function ReportsPage({
         ? "Shows sales quantity, resolved purchase cost, and profit for each sale line in the selected period."
       : reportName === "Aging Report"
         ? "Party balances show challan totals, recorded payments or receipts, and remaining amounts. Due Date is informational only."
+        : isAccountActivityReport
+          ? "Balance is shown as of the date to filter. Last payment and last sale/purchase use transactions inside the selected date range."
         : ["Stock Ledger Item Wise", "Stock Valuation Summary"].includes(reportName)
           ? `${appliedCriteria?.location || "All Locations"} As On ${formatDate(toDate)}`
           : isStockLedgerReport
@@ -1037,6 +1587,9 @@ export function ReportsPage({
       return `"${safe.replaceAll('"', '""')}"`;
     };
     const csv = [
+      [reportName],
+      [exportSubtitle],
+      [],
       columns,
       ...exportRows.map((row) => columns.map((column) => row[column] ?? "")),
     ]
@@ -1087,7 +1640,8 @@ export function ReportsPage({
       if (needsBrowserPrintStyles) {
         await new Promise((resolve) => window.setTimeout(resolve, 120));
       }
-      const content = [reportName, appliedFilters.join(" | "), columns.join(" | "), ...rows.map((row) => columns.map((column) => String(row[column] ?? "")).join(" | "))].join("\n");
+      const pdfRows = isYearlyReport ? exportRows : trialBalanceExportRows ?? rows;
+      const content = [reportName, appliedFilters.join(" | "), columns.join(" | "), ...pdfRows.map((row) => columns.map((column) => String(row[column] ?? "")).join(" | "))].join("\n");
       const result = await officeBridge.reports.exportPdf(reportName.toLowerCase().replaceAll(/[^a-z0-9]+/g, "-"), false, content);
       if (!result.canceled && result.path) toast.success(`PDF saved · ${result.path}`);
     } catch (error) {
@@ -1107,6 +1661,7 @@ export function ReportsPage({
     setLocationFilter(criteria?.location ?? "");
     setBrandFilter(criteria?.brand ?? "");
     setCategoryFilter(criteria?.category ?? "");
+    setChallanFilter(reportName === "Purchase Challan Profitability" ? appliedChallanNumber : "");
   };
   const openFilters = () => {
     restoreDraftFilters();
@@ -1190,11 +1745,51 @@ export function ReportsPage({
           </DialogHeader>
           <div className="grid gap-4 p-5">
             <FormSectionHeading
-              title={isStockLedgerReport ? "Stock criteria" : "Report criteria"}
+              title={isStockLedgerReport ? "Stock criteria" : isPurchaseChallanProfitability ? "Purchase challan" : isYearlyReport ? "Report month" : "Report criteria"}
               className="w-full"
             />
             <FieldGroup className={`-m-1 grid max-h-[60vh] grid-cols-1 gap-4 overflow-y-auto p-1 sm:grid-cols-2 ${isChallanRegister ? "xl:grid-cols-3" : ""}`}>
-            {["Party Activity Report", "Party Ledger", "Aging Report"].includes(reportName) || isChallanRegister ? (
+            {isYearlyReport ? <div className="grid gap-4 sm:col-span-2 sm:grid-cols-2">
+              <Field label="Month" id="dialog-report-month">
+                <FormSelect
+                  id="dialog-report-month"
+                  value={(reportMonthFromValue(from) || yearlySelectedMonth).slice(5, 7)}
+                  onChange={(month) => {
+                    const year = (reportMonthFromValue(from) || yearlySelectedMonth).slice(0, 4);
+                    const criteria = yearlyReportCriteria(`${year}-${month}`);
+                    setFrom(criteria.from);
+                    setTo(criteria.to);
+                  }}
+                  options={REPORT_MONTH_NAMES.map((label, index) => ({ value: String(index + 1).padStart(2, "0"), label }))}
+                  placeholder="Choose a month"
+                  clearable={false}
+                />
+              </Field>
+              <Field label="Year" id="dialog-report-year">
+                <FormSelect
+                  id="dialog-report-year"
+                  value={(reportMonthFromValue(from) || yearlySelectedMonth).slice(0, 4)}
+                  onChange={(year) => {
+                    const month = (reportMonthFromValue(from) || yearlySelectedMonth).slice(5, 7);
+                    const criteria = yearlyReportCriteria(`${year}-${month}`);
+                    setFrom(criteria.from);
+                    setTo(criteria.to);
+                  }}
+                  options={yearlyYearOptions}
+                  placeholder="Choose a year"
+                  clearable={false}
+                  searchable
+                />
+              </Field>
+            </div> : null}
+            {isPurchaseChallanProfitability ? <Field label="Purchase challan" id="dialog-report-challan" className="sm:col-span-2">
+              <FormSelect id="dialog-report-challan" value={challanFilter} onChange={setChallanFilter}
+                options={[{ value: "", label: "Choose a purchase challan" }, ...challans.filter((challan) => challan.type === "PURCHASE")
+                  .sort((a, b) => a.date.localeCompare(b.date) || a.number.localeCompare(b.number, undefined, { numeric: true }))
+                  .map((challan) => ({ value: challan.number, label: `${challan.number} · ${formatDate(challan.date)} · ${accounts.find((account) => account.code === challan.party)?.description ?? challan.party}` }))]}
+                placeholder="Choose a purchase challan" clearable={false} searchable />
+            </Field> : null}
+            {!isPurchaseChallanProfitability && !isYearlyReport && (["Party Activity Report", "Party Ledger", "Parchi Statement", "Aging Report"].includes(reportName) || isChallanRegister) ? (
               <Field label="Party" id="dialog-report-party" className={isChallanRegister ? "sm:col-span-2 xl:col-span-3" : "sm:col-span-2"}>
                 <FormSelect
                   id="dialog-report-party"
@@ -1219,28 +1814,20 @@ export function ReportsPage({
                 />
               </Field>
             ) : null}
-            {reportName === "Trial Balance" ? (
+            {!isPurchaseChallanProfitability && !isYearlyReport && (reportName === "Trial Balance" || isAccountActivityReport) ? (
               <Field label="Account" id="dialog-report-account" className="sm:col-span-2">
                 <FormSelect
                   id="dialog-report-account"
                   value={accountFilter}
                   onChange={setAccountFilter}
-                  options={[
-                    { value: "", label: "All accounts" },
-                    ...[...accounts]
-                      .sort((a, b) => a.description.localeCompare(b.description))
-                      .map((account) => ({
-                        value: account.code,
-                        label: `${account.description} — ${account.code}`,
-                      })),
-                  ]}
+                  options={accountFilterOptions}
                   placeholder="All accounts"
                   clearable
                   searchable
                 />
               </Field>
             ) : null}
-            {isStockLedgerReport || isChallanRegister ? (
+            {!isPurchaseChallanProfitability && !isYearlyReport && (isStockLedgerReport || isChallanRegister) ? (
               <>
                 <Field label="Brand" id="dialog-report-brand">
                   <FormSelect
@@ -1316,8 +1903,8 @@ export function ReportsPage({
                 </Field> : null}
               </>
             ) : null}
-            <div className={isChallanRegister ? "grid gap-4 sm:col-span-2 sm:grid-cols-2 xl:col-span-3" : "contents"}>
-              {!isAsOfReport ? (
+            {!isPurchaseChallanProfitability && !isYearlyReport ? <div className={isChallanRegister ? "grid gap-4 sm:col-span-2 sm:grid-cols-2 xl:col-span-3" : "contents"}>
+              {!isAsOfReport && !isPurchaseChallanProfitability ? (
                 <Field label="Date from:" id="dialog-report-from" className={isChallanRegister ? "" : "sm:col-span-2"}>
                   <DatePicker
                     id="dialog-report-from"
@@ -1327,15 +1914,15 @@ export function ReportsPage({
                   />
                 </Field>
               ) : null}
-              <Field label={isAsOfReport ? "As of date" : "Date to:"} id="dialog-report-to" className={isChallanRegister ? "" : "sm:col-span-2"}>
+              {!isPurchaseChallanProfitability ? <Field label={isAsOfReport ? "As of date" : "Date to:"} id="dialog-report-to" className={isChallanRegister ? "" : "sm:col-span-2"}>
                 <DatePicker
                   id="dialog-report-to"
                   value={to}
                   onChange={setTo}
                   nextFocusId="dialog-report-apply"
                 />
-              </Field>
-            </div>
+              </Field> : null}
+            </div> : null}
             {invalidDateRange ? (
               <p className="text-sm text-destructive sm:col-span-2">
                 Start date must be on or before the end date.
@@ -1347,12 +1934,22 @@ export function ReportsPage({
             <Button
               variant="outline"
               onClick={() => {
+                if (isYearlyReport) {
+                  const criteria = yearlyReportCriteria(
+                    reportMonthFromValue(karachiToday()) ||
+                      karachiToday().slice(0, 7),
+                  );
+                  setFrom(criteria.from);
+                  setTo(criteria.to);
+                  return;
+                }
                 setPartyFilter("");
                 setAccountFilter("");
                 setItemFilter("");
                 setLocationFilter("");
                 setBrandFilter("");
                 setCategoryFilter("");
+                setChallanFilter("");
                 setFrom("");
                 setTo("");
                 setFilter("");
@@ -1362,7 +1959,7 @@ export function ReportsPage({
             </Button>
             <Button
               id="dialog-report-apply"
-              disabled={invalidDateRange}
+              disabled={invalidDateRange || (isPurchaseChallanProfitability && !challanFilter)}
               onClick={() => {
                 setAppliedCriteria({
                   from: isAsOfReport ? "" : from,
@@ -1375,6 +1972,7 @@ export function ReportsPage({
                   brand: brandFilter,
                   category: categoryFilter,
                 });
+                setAppliedChallanNumber(challanFilter);
                 setFilterDialogOpen(false);
               }}
             >
@@ -1417,15 +2015,157 @@ export function ReportsPage({
             )}
           </CardHeader>
           <CardContent className="flex flex-col gap-4 px-4 pb-4 pt-0">
-            <div className="overflow-x-auto">
+            {isYearlyReport ? (
+              <div className="yearly-report-layout grid gap-4">
+                <div className="yearly-report-month-bar flex flex-wrap items-center gap-3 rounded-[2px] border border-primary/40 bg-primary/10 px-3 py-2">
+                  <span className="text-sm font-semibold text-primary">Report month</span>
+                  <FormSelect
+                    id="yearly-report-month-number"
+                    value={yearlySelectedMonthNumber}
+                    onChange={(month) => changeYearlySelection(month, yearlySelectedYear)}
+                    options={REPORT_MONTH_NAMES.map((label, index) => ({ value: String(index + 1).padStart(2, "0"), label }))}
+                    placeholder="Month"
+                    ariaLabel="Report month"
+                    clearable={false}
+                    triggerClassName="h-9 w-32 bg-background font-semibold"
+                  />
+                  <FormSelect
+                    id="yearly-report-year"
+                    value={yearlySelectedYear}
+                    onChange={(year) => changeYearlySelection(yearlySelectedMonthNumber, year)}
+                    options={yearlyYearOptions}
+                    placeholder="Year"
+                    ariaLabel="Report year"
+                    clearable={false}
+                    searchable
+                    triggerClassName="h-9 w-28 bg-background font-semibold"
+                  />
+                </div>
+                <div className="yearly-report-summary-grid">
+                  <dl className="purchase-profit-summary yearly-report-summary" aria-label="Yearly position">
+                  {printSummaryFigures.filter((figure) => !["Sales", "Gross Profit", "Expenses", "Net P/F"].includes(figure.label)).map((figure) => (
+                    <div key={figure.label} className={figure.label === "Net PF" ? "yearly-report-net" : undefined}>
+                      <dt>{figure.label}</dt>
+                      <dd>{figure.value}</dd>
+                    </div>
+                  ))}
+                  </dl>
+                  <section className="yearly-report-metrics-table" aria-label="Selected month profitability">
+                    <div className="yearly-report-metrics-heading">
+                      <h3>Selected Month Profitability</h3>
+                      <span className="yearly-report-metrics-sales">Sales: {money(yearlySales)}</span>
+                    </div>
+                    <Table managed={false} className="purchase-profit-screen-table yearly-report-screen-table">
+                      <TableHeader><TableRow><TableHead>Measure</TableHead><TableHead>Amount</TableHead><TableHead>% of Sales</TableHead></TableRow></TableHeader>
+                      <TableBody>
+                        {yearlyProfitabilityRows.map(({ measure, amount, percent }, index) => (
+                          <TableRow key={`${measure}-${index}`} className={measure === "Net P/F" ? "purchase-profit-total" : undefined}>
+                            <TableCell>{measure}</TableCell>
+                            <TableCell className="text-right tabular-nums">{money(amount)}</TableCell>
+                            <TableCell className="text-right tabular-nums">{formatPercent(percent)}</TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  </section>
+                </div>
+                <div className="yearly-report-month-table overflow-x-auto">
+                  <h3 className="mb-2 text-sm font-semibold text-foreground">Monthly</h3>
+                  <Table managed={false} className="purchase-profit-screen-table yearly-report-screen-table">
+                    <colgroup>
+                      <col style={{ width: "34%" }} />
+                      <col style={{ width: "33%" }} />
+                      <col style={{ width: "33%" }} />
+                    </colgroup>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Month</TableHead>
+                        <TableHead>Total</TableHead>
+                        <TableHead>Monthly</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {yearlyMonthlyRows.map((row) => (
+                        <TableRow key={String(row.__month ?? row.Month ?? "")}>
+                          <TableCell className="text-center">{String(row.Month ?? "")}</TableCell>
+                          <TableCell className="text-right tabular-nums">
+                            {typeof row.Total === "number" ? formatValue("Total", row.Total) : ""}
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums">
+                            {typeof row.Monthly === "number" ? formatValue("Monthly", row.Monthly) : ""}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                      <TableRow className="purchase-profit-total yearly-report-total">
+                        <TableCell>Total</TableCell>
+                        <TableCell />
+                        <TableCell className="text-right tabular-nums">
+                          {formatValue("Monthly", yearlyMonthlyTotal)}
+                        </TableCell>
+                      </TableRow>
+                    </TableBody>
+                  </Table>
+                </div>
+                <section className="yearly-report-brand-table grid gap-2" aria-label="Stock by brand">
+                  <h3 className="text-sm font-semibold text-foreground">Stock by Brand</h3>
+                  <div className="overflow-x-auto">
+                    <Table managed={false} className="purchase-profit-screen-table yearly-report-screen-table">
+                      <TableHeader><TableRow><TableHead>Brand</TableHead><TableHead>Quantity</TableHead><TableHead>Stock Value</TableHead></TableRow></TableHeader>
+                      <TableBody>
+                        {yearlyBrandStock.length ? yearlyBrandStock.map((entry) => <TableRow key={entry.brand}><TableCell>{entry.brand || "Unspecified"}</TableCell><TableCell className="text-right tabular-nums">{formatQuantity(entry.quantity)}</TableCell><TableCell className="text-right tabular-nums">{formatValue("Total", entry.amount)}</TableCell></TableRow>) : <TableRow><TableCell colSpan={3} className="text-center text-muted-foreground">No stock</TableCell></TableRow>}
+                        <TableRow className="purchase-profit-total yearly-report-brand-total"><TableCell>Total</TableCell><TableCell className="text-right tabular-nums">{formatQuantity(yearlyBrandStockTotals.quantity)}</TableCell><TableCell className="text-right tabular-nums">{formatValue("Total", yearlyBrandStockTotals.amount)}</TableCell></TableRow>
+                      </TableBody>
+                    </Table>
+                  </div>
+                </section>
+              </div>
+            ) : isPurchaseChallanProfitability && appliedChallanNumber ? (() => {
+              const purchaseRows = rows.filter((row) => !row["Sale Bill #"]);
+              const saleRows = rows.filter((row) => row["Sale Bill #"]);
+              const purchaseColumns = ["Item Code", "Description", "Qty", "Cost Price", "Amount", "Bal. Qty", "Balance Amount"];
+              const saleColumns = ["Sale Bill #", "Party", "Item Code", "Description", "Qty", "Sale Price", "Amount"];
+              const columnWidths = { "Item Code": "8.5%", Description: "24.5%", Qty: "7%", "Cost Price": "11.5%", Amount: "17%", "Bal. Qty": "12.5%", "Balance Amount": "19%", "Sale Bill #": "8.5%", Party: "20.5%", "Sale Price": "14%" };
+              const renderRows = (sectionRows: ReportRow[], sectionColumns: string[]) => sectionRows.map((row, index) => <TableRow key={`${String(row["Sale Bill #"] ?? "purchase")}-${index}`}>{sectionColumns.map((column) => {
+          const value = column === "Bal. Qty" ? row["Balance Qty"] : column === "Description" ? [row.Brand, row.Category, row.Item ?? row.Description].filter((part) => String(part ?? "").trim()).join(" ") : row[column];
+                return <TableCell key={column} className={`${column === "Qty" || column === "Bal. Qty" ? "text-center tabular-nums" : isNumericColumn(column) ? "text-right tabular-nums" : "text-center"}`}>{typeof value === "number" ? formatValue(column, value) : String(value ?? "")}</TableCell>;
+              })}</TableRow>);
+              const table = (sectionColumns: string[], body: React.ReactNode) => <Table managed={false} className="purchase-profit-screen-table"><colgroup>{sectionColumns.map((column) => <col key={column} style={{ width: columnWidths[column as keyof typeof columnWidths] ?? "20.5%" }} />)}</colgroup><TableHeader><TableRow>{sectionColumns.map((column) => <TableHead key={column}>{column}</TableHead>)}</TableRow></TableHeader><TableBody>{body}</TableBody></Table>;
+              const totalCellClass = "text-right tabular-nums";
+              const totalQtyCellClass = "text-center tabular-nums";
+              const purchaseTotalCells = <TableRow className="purchase-profit-total"><TableCell>Total:</TableCell><TableCell /><TableCell className={totalQtyCellClass}>{formatValue("Qty", purchaseReportTotals.purchaseQty)}</TableCell><TableCell /><TableCell className={totalCellClass}>{formatValue("Amount", purchaseReportTotals.purchase)}</TableCell><TableCell /><TableCell className={totalCellClass}>{formatValue("Balance Amount", purchaseReportTotals.balance)}</TableCell></TableRow>;
+              const saleTotalCells = <TableRow className="purchase-profit-total"><TableCell>Total:</TableCell><TableCell /><TableCell /><TableCell /><TableCell className={totalQtyCellClass}>{formatValue("Qty", purchaseReportTotals.soldQty)}</TableCell><TableCell /><TableCell className={totalCellClass}>{formatValue("Amount", purchaseReportTotals.sold)}</TableCell></TableRow>;
+              return <div className="grid gap-4">
+                {visibleFilters.length > 0 && (
+                  <div className="flex min-w-0 flex-wrap items-center gap-1.5" aria-label="Applied report filters">
+                    {visibleFilters.map((appliedFilter) => {
+                      const separator = appliedFilter.indexOf(":");
+                      const label = separator >= 0 ? appliedFilter.slice(0, separator) : "";
+                      const value = separator >= 0 ? appliedFilter.slice(separator + 1).trim() : appliedFilter;
+                      return (
+                        <span key={appliedFilter} className="inline-flex max-w-full items-center gap-1.5 border border-primary/30 bg-primary/10 px-2 py-1 text-xs text-foreground">
+                          {label ? <span className="font-bold text-primary">{label}</span> : null}
+                          <span className="break-words">{value}</span>
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
+                <div className="grid gap-5">
+                  {table(purchaseColumns, <>{renderRows(purchaseRows, purchaseColumns)}{purchaseTotalCells}</>)}
+                  {table(saleColumns, <>{saleRows.length ? renderRows(saleRows, saleColumns) : <TableRow><TableCell colSpan={saleColumns.length} className="py-5 text-center text-muted-foreground">No sale challans contain these items.</TableCell></TableRow>}{saleTotalCells}</>)}
+                </div>
+                <dl className="purchase-profit-summary">{printSummaryFigures.map((figure) => <div key={figure.label}><dt>{figure.label}</dt><dd>{figure.value}</dd></div>)}</dl>
+              </div>;
+            })() : <div className="overflow-x-auto">
               <Table
                 className={`min-w-3xl ${reportName === "Party Wise Item Detail" ? "party-item-detail-table" : ""} ${isStockLedgerReport ? "[&_th]:font-bold [&_th]:uppercase [&_th]:tracking-wide" : ""}`}
                 filterable={false}
+                sorting={reportName !== "Trial Balance" && !isAccountActivityReport}
                 groupStartIndices={reportName === "Stock Ledger" || reportName === "Party Ledger"
                   ? rows.flatMap((row, index) => row.__isOpeningBalanceRow ? [index] : [])
                   : []}
                 sortWithinSingleGroup={reportName === "Stock Ledger Item Wise"}
-                preserveOrder={reportName === "Party Wise Item Detail"}
+                preserveOrder={reportName === "Party Wise Item Detail" || reportName === "Parchi Statement"}
                 suppressRepeatedColumns={reportName === "Stock Ledger"
                     ? ["Brand", "Category", "Item"]
                     : reportName === "Stock Ledger Item Wise"
@@ -1453,13 +2193,52 @@ export function ReportsPage({
                 ) : undefined}
               >
                 <TableHeader>
-                  <TableRow>
-                    {columns.map((column) => (
-                      <TableHead className={`px-4 py-3 ${isNumericColumn(column) || column === "Location" ? "text-center" : ""}`} key={column}>
-                        {column}
-                      </TableHead>
-                    ))}
-                  </TableRow>
+                  {isAccountActivityReport ? (
+                    <>
+                      <TableRow>
+                        {columns
+                          .filter((column) => !ACCOUNT_ACTIVITY_HEADER_GROUPS.some((group) => group.columns.includes(column)))
+                          .map((column) => (
+                            <TableHead
+                              rowSpan={2}
+                              className={`px-4 py-3 ${isNumericColumn(column) || column === "Location" ? "text-center" : ""}`}
+                              key={column}
+                            >
+                              {column}
+                            </TableHead>
+                          ))}
+                        {ACCOUNT_ACTIVITY_HEADER_GROUPS.map((group) => (
+                          <TableHead
+                            colSpan={group.columns.length}
+                            className="px-4 py-3 text-center"
+                            key={group.label}
+                          >
+                            {group.label}
+                          </TableHead>
+                        ))}
+                      </TableRow>
+                      <TableRow>
+                        {ACCOUNT_ACTIVITY_HEADER_GROUPS.flatMap((group) =>
+                          group.columns.map((column, index) => (
+                            <TableHead
+                              className={`px-4 py-2 text-center ${isNumericColumn(column) ? "tabular-nums" : ""}`}
+                              key={column}
+                            >
+                              {group.labels[index]}
+                            </TableHead>
+                          )),
+                        )}
+                      </TableRow>
+                    </>
+                  ) : (
+                    <TableRow>
+                      {columns.map((column) => (
+                        <TableHead className={`px-4 py-3 ${isNumericColumn(column) || column === "Location" ? "text-center" : ""}`} key={column}>
+                          {column}
+                        </TableHead>
+                      ))}
+                    </TableRow>
+                  )}
                 </TableHeader>
                 <TableBody>
                   {screenRows.map((row, index) => (
@@ -1467,7 +2246,7 @@ export function ReportsPage({
                       key={index}
                       data-group-start={row.__isOpeningBalanceRow ? "true" : undefined}
                       data-summary-group-end={["Stock Ledger", "Stock Ledger Item Wise", "Stock Valuation Summary", "Party Ledger"].includes(reportName) && row.__isTotalRow ? "true" : undefined}
-                      className={row.__isPartyTypeTotal ? "bg-transparent font-bold [&>td]:!border-0 [&>td]:!pt-1 [&>td]:!pb-2" : row.__isTotalRow
+                      className={row.__isAccountActivityTotal ? "bg-muted/30 font-bold" : row.__isPartyTypeTotal ? "bg-transparent font-bold [&>td]:!border-0 [&>td]:!pt-1 [&>td]:!pb-2" : row.__isTotalRow
                         ? reportName === "Party Ledger"
                           ? "report-party-total bg-transparent font-bold"
                           : "bg-transparent"
@@ -1482,6 +2261,71 @@ export function ReportsPage({
                           return (
                             <TableCell key={column} colSpan={Math.max(1, totalLabelSpan)} className="border-0 px-4 py-2">
                               {reportName === "Party Ledger" ? "Party Total:" : "Item Total:"}
+                            </TableCell>
+                          );
+                        }
+                        if (reportName === "Trial Balance" && column === "Account") {
+                          const accountCode = String(row.__accountCode ?? "");
+                          const depth = typeof row.__depth === "number" ? Math.max(0, row.__depth) : null;
+                          const hasChildren = Number(row.__hasChildren) > 0;
+                          const collapsed = collapsedTrialAccounts.has(accountCode);
+                          const label = String(row[column] ?? "");
+                          const record = accounts.find((account) => account.code === accountCode);
+                          if (depth === null) {
+                            return (
+                              <TableCell key={column} className="px-4 py-3 align-top font-semibold">
+                                {label}
+                              </TableCell>
+                            );
+                          }
+                          return (
+                            <TableCell key={column} className="px-4 py-3 align-top">
+                              <div
+                                className="flex min-w-40 items-center gap-1"
+                                style={{ paddingLeft: `${depth * 18}px` }}
+                              >
+                                {depth > 0 ? (
+                                  <Mdl2Icon
+                                    name="cornerDownRight"
+                                    className="size-4 shrink-0 text-muted-foreground"
+                                  />
+                                ) : null}
+                                {hasChildren ? (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="icon-sm"
+                                    className="size-7 shrink-0"
+                                    aria-label={`${collapsed ? "Expand" : "Collapse"} ${label}`}
+                                    aria-expanded={!collapsed}
+                                    onClick={() =>
+                                      setCollapsedTrialAccounts((current) => {
+                                        const next = new Set(current);
+                                        if (next.has(accountCode)) next.delete(accountCode);
+                                        else next.add(accountCode);
+                                        return next;
+                                      })
+                                    }
+                                  >
+                                    <Mdl2Icon name={collapsed ? "chevronRight" : "chevronDown"} />
+                                  </Button>
+                                ) : (
+                                  <span className="inline-block size-7 shrink-0" aria-hidden="true" />
+                                )}
+                                {record && canOpenAccounts ? (
+                                  <Button
+                                    variant="link"
+                                    className="h-auto p-0 text-left font-medium"
+                                    onClick={() => onOpenRecord("accounts", record.code)}
+                                  >
+                                    {label}
+                                  </Button>
+                                ) : (
+                                  <span className={hasChildren ? "min-w-0 font-semibold" : "min-w-0"}>
+                                    {label}
+                                  </span>
+                                )}
+                              </div>
                             </TableCell>
                           );
                         }
@@ -1543,7 +2387,7 @@ export function ReportsPage({
                                 : null;
                         return (
                           <TableCell
-                          className={`px-4 py-3 align-top ${(["Brand", "Category", "Item", "Description"].includes(column) && !value) ? "border-0" : ""} ${reportName === "Party Wise Item Detail" || isNumericColumn(column) || column === "Location" ? "text-center" : ""} ${isNumericColumn(column) ? "tabular-nums" : ""} ${row.__isTotalRow ? "border-0 font-bold" : ""}`}
+                          className={`px-4 py-3 align-top ${(["Brand", "Category", "Item", "Description"].includes(column) && !value) ? "border-0" : ""} ${reportName === "Party Wise Item Detail" || isNumericColumn(column) || column === "Location" || reportName === "Party Ledger" && ["Date", "Cheque number"].includes(column) ? "text-center" : ""} ${isNumericColumn(column) ? "tabular-nums" : ""} ${row.__isRunningBalanceRow && column === "Amount" ? "font-bold" : ""} ${row.__isTotalRow ? "border-0 font-bold" : ""}`}
                             key={column}
                           >
                             {partyItemReferences.length ? (
@@ -1613,12 +2457,12 @@ export function ReportsPage({
                       </TableCell>
                     </TableRow>
                   )}
-                  {isSalesProfitReport && <TableRow data-summary-row="true" className="bg-transparent font-bold">
-                    <TableCell className="border-x-0 border-b-0 border-t-2 border-t-foreground/30 px-2 py-2">Master totals</TableCell>
-                    <TableCell className="border-x-0 border-b-0 border-t-2 border-t-foreground/30 px-2 py-2 text-center tabular-nums">Purchase amount: {formatValue("Amount", salesProfitTotals.purchaseAmount)}</TableCell>
-                    <TableCell className="border-x-0 border-b-0 border-t-2 border-t-foreground/30 px-2 py-2 text-center tabular-nums">Sale amount: {formatValue("Amount", salesProfitTotals.saleAmount)}</TableCell>
-                    <TableCell className="border-x-0 border-b-0 border-t-2 border-t-foreground/30 px-2 py-2 text-center tabular-nums">Profit: {formatValue("Amount", salesProfitTotals.profit)}</TableCell>
-                    <TableCell colSpan={2} className="border-x-0 border-b-0 border-t-2 border-t-foreground/30 px-2 py-2 text-center tabular-nums">Profit %: {formatPercent(salesProfitPercent)}</TableCell>
+                  {isSalesProfitReport && <TableRow data-summary-row="true" className="bg-muted/30 font-bold [&>td]:border [&>td]:border-border">
+                    <TableCell>Master totals</TableCell>
+                    <TableCell className="text-center tabular-nums">Purchase amount: {formatValue("Amount", salesProfitTotals.purchaseAmount)}</TableCell>
+                    <TableCell className="text-center tabular-nums">Sale amount: {formatValue("Amount", salesProfitTotals.saleAmount)}</TableCell>
+                    <TableCell className="text-center tabular-nums">Profit: {formatValue("Amount", salesProfitTotals.profit)}</TableCell>
+                    <TableCell colSpan={2} className="text-center tabular-nums">Profit %: {formatPercent(salesProfitPercent)}</TableCell>
                   </TableRow>}
                   {(hasMultipleStockItems || reportName === "Stock Ledger Item Wise") && reportFigures && (
                     <TableRow data-summary-row="true" className="bg-transparent">
@@ -1641,7 +2485,7 @@ export function ReportsPage({
                   )}
                 </TableBody>
               </Table>
-            </div>
+            </div>}
           </CardContent>
         </Card>
         </div>
@@ -1653,6 +2497,7 @@ export function ReportsPage({
         subtitle={printSubtitle}
         columns={printableColumns}
         rows={printRows}
+        yearlyTables={yearlyPrintTables}
         numericColumns={printableColumns.filter(isNumericColumn)}
         reportLayout
         reportFilters={reportPrintFilters}
@@ -1670,6 +2515,7 @@ export function ReportsPage({
         subtitle={undefined}
         columns={printableColumns}
         rows={printRows}
+        yearlyTables={yearlyPrintTables}
         numericColumns={printableColumns.filter(isNumericColumn)}
         reportLayout
         compactTable={compactReportTable}
@@ -1699,6 +2545,7 @@ function buildReport(
   locationFilter = "",
   brandFilter = "",
   categoryFilter = "",
+  selectedChallanNumber = "",
 ): ReportRow[] {
   const { challans, items, accounts, movements, cheques, vouchers } =
     data;
@@ -1714,6 +2561,9 @@ function buildReport(
   const accountDescription = (code: string) =>
     accounts.find((account) => account.code === code)?.description ??
     code.replace(/^Party: /, "");
+  const selectedAccountCodes = accountFilter
+    ? accountDescendantCodes(accounts, accountFilter)
+    : null;
   const docs = challans.filter(
     (row) =>
       dated(row.date) &&
@@ -1721,6 +2571,273 @@ function buildReport(
         `${row.number} ${row.party} ${accountDescription(row.party)} ${row.location} ${row.lines.map((line) => `${line.itemCode} ${line.itemLabel ?? ""} ${items.find((item) => item.code === line.itemCode)?.description ?? ""}`).join(" ")}`,
       ),
   );
+  if (name === "Purchase Challan Profitability") {
+    const purchase = challans.find((challan) => challan.number === selectedChallanNumber && challan.type === "PURCHASE");
+    if (!purchase) return [];
+    const salesByItem = new Map<string, Array<{ challan: Challan; quantity: number; amount: number; brand: string; category: string; party: string }>>();
+    for (const sale of challans.filter((challan) => challan.type === "SALE" && challan.date >= purchase.date)) {
+      for (const line of sale.lines) {
+        const matches = purchase.lines.some((purchaseLine) => purchaseLine.itemCode === line.itemCode);
+        if (!matches) continue;
+        const list = salesByItem.get(line.itemCode) ?? [];
+        list.push({
+          challan: sale,
+          quantity: line.quantity,
+          amount: line.amount,
+          brand: line.brand,
+          category: line.category,
+          party: accountDescription(sale.party),
+        });
+        salesByItem.set(line.itemCode, list);
+      }
+    }
+    const purchaseRows: ReportRow[] = [];
+    const saleRows: ReportRow[] = [];
+    for (const line of purchase.lines) {
+      const item = items.find((record) => record.code === line.itemCode);
+      const description = item?.description ?? line.itemLabel ?? line.itemCode;
+      const brand = line.brand?.trim() || item?.brands?.[0] || "";
+      const category = line.category?.trim() || item?.categories?.[0] || "";
+      const sales = salesByItem.get(line.itemCode) ?? [];
+      const qtySold = sales.reduce((sum, sale) => sum + sale.quantity, 0);
+      const balanceQty = line.quantity - qtySold;
+      const cost = line.purchaseRate || line.rate;
+      purchaseRows.push({
+        "Item Code": line.itemCode,
+        Brand: brand,
+        Category: category,
+        Description: description,
+        Qty: line.quantity,
+        "Cost Price": cost,
+        Amount: line.quantity * cost,
+        "Balance Qty": balanceQty,
+        "Balance Amount": balanceQty * cost,
+      });
+      for (const sale of sales) saleRows.push({
+        "Sale Bill #": sale.challan.number,
+        Party: sale.party,
+        "Item Code": line.itemCode,
+        Brand: sale.brand?.trim() || brand,
+        Category: sale.category?.trim() || category,
+        Description: description,
+        Qty: sale.quantity,
+        "Cost Price": cost,
+        "Sale Price": sale.amount / (sale.quantity || 1),
+        Amount: sale.amount,
+        "Balance Qty": "",
+        "Balance Amount": "",
+      });
+    }
+    saleRows.sort((a, b) =>
+      String(a["Sale Bill #"] ?? "").localeCompare(String(b["Sale Bill #"] ?? ""), undefined, { numeric: true }));
+    return [...purchaseRows, ...saleRows];
+  }
+  if (name === "Yearly Report") {
+    const monthKey =
+      reportMonthFromValue(from) ||
+      reportMonthFromValue(to) ||
+      reportMonthFromValue(karachiToday());
+    if (!monthKey) return [];
+    const yearString = monthKey.slice(0, 4);
+    const accountsByCode = new Map(accounts.map((account) => [account.code, account]));
+    const salesParties = new Set(
+      challans.filter((challan) => challan.type === "SALE").map((challan) => challan.party),
+    );
+    const purchaseParties = new Set(
+      challans.filter((challan) => challan.type === "PURCHASE").map((challan) => challan.party),
+    );
+    const classifiedAccounts = accounts.map((account) => {
+      const pathParts: string[] = [];
+      const seen = new Set<string>();
+      let current: Account | undefined = account;
+      let partyGroup = false;
+      while (current && !seen.has(current.code)) {
+        seen.add(current.code);
+        const label = current.description.trim().toLowerCase();
+        if (label === "party" || label === "parties") partyGroup = true;
+        pathParts.push(label);
+        current = current.parentCode ? accountsByCode.get(current.parentCode) : undefined;
+      }
+      const pathText = pathParts.join(" ");
+      const own = account.description.trim().toLowerCase();
+      const code = account.code.trim().toUpperCase();
+      const receivable =
+        /receiv|reciev|debtor|customer/.test(pathText) ||
+        own === "ar" || own === "a/r" || pathText.includes("a/r");
+      const payable =
+        /payable|creditor|supplier|vender|vendor/.test(pathText) ||
+        own === "ap" || own === "a/p" || pathText.includes("a/p");
+      let kind: 1 | -1 | 0 = receivable ? 1 : payable ? -1 : 0;
+      if (!kind) {
+        if (code.startsWith("CUS") || code.startsWith("CUST")) kind = 1;
+        else if (code.startsWith("SUP") || code.startsWith("VEND") || code.startsWith("VEN")) kind = -1;
+        else if (partyGroup) {
+          if (salesParties.has(account.code) && !purchaseParties.has(account.code)) kind = 1;
+          else if (purchaseParties.has(account.code) && !salesParties.has(account.code)) kind = -1;
+        }
+      }
+      return { account, kind, partyGroup };
+    });
+    const purchaseAccount =
+      accounts.find((account) => /purchase/i.test(account.description))?.code ?? "Purchases";
+    const salesAccount =
+      accounts.find((account) => /\bsales\b/i.test(account.description))?.code ?? "Sales Revenue";
+    const balanceAsOf = (account: Account, asOf: string) => {
+      let balance = account.openingBalanceSide === "CREDIT"
+        ? -account.openingBalance
+        : account.openingBalance;
+      for (const voucher of vouchers) {
+        if (voucher.date > asOf) continue;
+        for (const line of voucher.lines) {
+          if (line.accountCode === account.code) balance += line.debit - line.credit;
+        }
+      }
+      for (const challan of challans) {
+        if (challan.voucherNumber || challan.date > asOf) continue;
+        if (account.code === purchaseAccount && challan.type === "PURCHASE") balance += challan.total;
+        if (account.code === salesAccount && challan.type === "SALE") balance -= challan.total;
+        if (challan.party === account.code) {
+          balance += challan.type === "PURCHASE" ? -challan.total : challan.total;
+        }
+      }
+      for (const cheque of cheques) {
+        if (
+          cheque.status !== "CLEARED" ||
+          !["PAYMENT", "RECEIPT"].includes(cheque.direction) ||
+          !cheque.clearedDate ||
+          cheque.clearedDate > asOf
+        ) continue;
+        if (cheque.direction === "PAYMENT" && cheque.party === account.code) balance += cheque.amount;
+        else if (cheque.direction === "RECEIPT" && cheque.party === account.code) balance -= cheque.amount;
+        else if (cheque.direction === "PAYMENT" && cheque.bankAccountCode === account.code) balance -= cheque.amount;
+        else if (cheque.direction === "RECEIPT" && cheque.bankAccountCode === account.code) balance += cheque.amount;
+      }
+      return balance;
+    };
+    const stockByBrandAsOf = (asOf: string) => {
+      const sorted = movements
+        .filter((movement) => movement.date <= asOf)
+        .sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id);
+      const queues = new Map<string, Array<{ qty: number; cost: number; brand: string }>>();
+      const transferCosts = new Map<string, number>();
+      for (const movement of sorted) {
+        const key = `${movement.itemCode}\u0000${movement.location}`;
+        const queue = queues.get(key) ?? [];
+        queues.set(key, queue);
+        if (movement.quantity > 0) {
+          const sourceChallan = challans.find((challan) => challan.number === movement.document);
+          const sourceLine = sourceChallan?.lines.find((line) => line.itemCode === movement.itemCode);
+          const item = items.find((record) => record.code === movement.itemCode);
+          const transferKey = `${movement.document}\u0000${movement.itemCode}`;
+          const cost =
+            movement.rate > 0
+              ? movement.rate
+              : movement.type === "TRANSFER IN"
+                ? (transferCosts.get(transferKey) ?? item?.purchaseRate ?? 0)
+                : (sourceLine?.purchaseRate ?? sourceLine?.rate ?? item?.purchaseRate ?? 0);
+          const brand = (
+            sourceLine?.brand ||
+            movement.brand ||
+            item?.brands?.[0] ||
+            ""
+          ).trim();
+          queue.push({ qty: movement.quantity, cost, brand });
+        } else if (
+          movement.quantity < 0 &&
+          (movement.type === "SALE" || movement.type === "TRANSFER OUT")
+        ) {
+          let remaining = Math.abs(movement.quantity);
+          let usedQty = 0;
+          let usedAmount = 0;
+          for (const lot of queue) {
+            const take = Math.min(lot.qty, remaining);
+            if (take <= 1e-8) break;
+            lot.qty -= take;
+            remaining -= take;
+            usedQty += take;
+            usedAmount += take * lot.cost;
+            if (remaining <= 1e-8) break;
+          }
+          if (movement.type === "TRANSFER OUT" && usedQty > 1e-8) {
+            transferCosts.set(
+              `${movement.document}\u0000${movement.itemCode}`,
+              usedAmount / usedQty,
+            );
+          }
+        }
+      }
+      const brandTotals = new Map<string, { quantity: number; amount: number }>();
+      for (const queue of queues.values()) {
+        for (const lot of queue) {
+          if (lot.qty <= 1e-8) continue;
+          const brand = lot.brand.trim();
+          const total = brandTotals.get(brand) ?? { quantity: 0, amount: 0 };
+          total.quantity += lot.qty;
+          total.amount += lot.qty * lot.cost;
+          brandTotals.set(brand, total);
+        }
+      }
+      return [...brandTotals.entries()].map(([brand, total]) => ({ brand, ...total })).sort((a, b) => a.brand.localeCompare(b.brand));
+    };
+    const result: ReportRow[] = [];
+    let previousNet = 0;
+    let previousHasData = false;
+    let monthlyTotal = 0;
+    for (let month = 1; month <= 12; month += 1) {
+      const currentMonthKey = `${yearString}-${String(month).padStart(2, "0")}`;
+      const asOf = reportMonthEnd(currentMonthKey);
+      const hasData =
+        vouchers.some((voucher) => voucher.date.startsWith(currentMonthKey)) ||
+        challans.some((challan) => challan.date.startsWith(currentMonthKey)) ||
+        movements.some((movement) => movement.date.startsWith(currentMonthKey)) ||
+        cheques.some(
+          (cheque) =>
+            (cheque.clearedDate && cheque.clearedDate.startsWith(currentMonthKey)) ||
+            (cheque.date && cheque.date.startsWith(currentMonthKey)),
+        );
+      let receivable = 0;
+      let payable = 0;
+      for (const classified of classifiedAccounts) {
+        if (classified.kind === 0 && !classified.partyGroup) continue;
+        const balance = balanceAsOf(classified.account, asOf);
+        if (classified.kind === 1) receivable += balance;
+        else if (classified.kind === -1) payable -= balance;
+        else if (classified.partyGroup) {
+          if (balance > 0) receivable += balance;
+          else payable -= balance;
+        }
+      }
+      const brandStock = stockByBrandAsOf(asOf);
+      const stock = brandStock.reduce((sum, entry) => sum + entry.amount, 0);
+      const total = receivable + stock;
+      const netPf = total - payable;
+      const previous = month === 1 || !previousHasData ? 0 : previousNet;
+      const monthly = hasData ? netPf - previous : 0;
+      if (hasData) monthlyTotal += monthly;
+      result.push({
+        __month: currentMonthKey,
+        Month: `${REPORT_MONTH_NAMES[month - 1]}-${yearString.slice(-2)}`,
+        Total: hasData ? netPf : "",
+        Monthly: hasData ? monthly : "",
+        __receivable: receivable,
+        __stock: stock,
+        __brandStock: brandStock as unknown as string | number,
+        __total: total,
+        __payable: payable,
+        __netPf: netPf,
+        __hasData: hasData ? 1 : 0,
+      });
+      if (hasData) {
+        previousNet = netPf;
+        previousHasData = true;
+      } else {
+        previousNet = 0;
+        previousHasData = false;
+      }
+    }
+    for (const row of result) row.__monthlyTotal = monthlyTotal;
+    return result;
+  }
   if (name === "Sales Profitability Report") {
     return buildSalesProfitabilityRows(challans, items, from, to);
   }
@@ -2073,11 +3190,11 @@ function buildReport(
     }
     if (name !== "Party Ledger") {
       const rows: ReportRow[] = [];
-      if (!asOfOnly && from) {
+      if (!asOfOnly && (from || name === "Parchi Statement")) {
         for (const code of partyCodes) {
           if (partyFilter && !selectedPartyCodes.has(code)) continue;
           const balance = openingBalance(code);
-          if (!balance || !has(`${accountDescription(code)} opening balance`)) continue;
+          if ((!balance && !(rowsByParty.get(code)?.length)) || !has(`${accountDescription(code)} opening balance`)) continue;
           rows.push({
             Date: from,
             Party: accountDescription(code),
@@ -2091,6 +3208,15 @@ function buildReport(
             Balance: balance,
           });
         }
+      }
+      if (name === "Parchi Statement") {
+        const orderedCodes = [...partyCodes]
+          .filter((code) => !partyFilter || selectedPartyCodes.has(code))
+          .sort((a, b) => accountDescription(a).localeCompare(accountDescription(b), undefined, { sensitivity: "base" }) || a.localeCompare(b));
+        return orderedCodes.flatMap((code) => [
+          ...rows.filter((row) => row.__partyCode === code),
+          ...(rowsByParty.get(code) ?? []),
+        ]);
       }
       return [...rows, ...transactionRows];
     }
@@ -2964,7 +4090,7 @@ function buildReport(
     }
     const balances = accountBalances().filter(
       (row) =>
-        (!accountFilter || row.code === accountFilter) &&
+        (!accountFilter || selectedAccountCodes?.has(row.code)) &&
         has(`${row.code} ${row.description}`) &&
         (row.opening !== 0 ||
           row.debit !== 0 ||
@@ -3011,6 +4137,7 @@ function buildReport(
   if (
     name === "Party Activity Report" ||
     name === "Party Ledger" ||
+    name === "Parchi Statement" ||
     name === "Party Item Detail"
   ) {
     if (name === "Party Item Detail")
@@ -3026,6 +4153,26 @@ function buildReport(
         })),
       );
     const statementRows = partyStatementRows(false);
+    if (name === "Parchi Statement") {
+      return statementRows.flatMap((row) => {
+        if (row.__isTotalRow) return [];
+        const isOpening = Boolean(row.__isOpeningBalanceRow);
+        const amount = isOpening
+          ? Number(row.Balance ?? 0)
+          : Number(row.Debit ?? 0) + Number(row.Credit ?? 0);
+        const result: ReportRow[] = [{
+          Date: isOpening ? "Opening" : row.Date,
+          Description: isOpening
+            ? partyFilter ? "" : String(row.Party ?? "")
+            : [...(partyFilter ? [] : [row.Party]), row.Description, row["Document No."]].filter(Boolean).join(" · "),
+          Amount: amount,
+          "Cheque #": isOpening ? "" : row["Cheque number"] ?? "",
+          "Cheque date": isOpening ? "" : row["Cheque date"] ?? "",
+        }];
+        if (!isOpening) result.push({ Date: "", Description: "", Amount: Number(row.Balance ?? 0), "Cheque #": "", "Cheque date": "", __isRunningBalanceRow: 1 });
+        return result;
+      });
+    }
     if (name === "Party Activity Report")
       return statementRows.map((row) => ({
         Date: row.Date,
@@ -3038,6 +4185,121 @@ function buildReport(
         Balance: row.Balance,
       }));
     return statementRows;
+  }
+  if (name === "Account Activity Summary") {
+    const selectedCodes = accountFilter
+      ? accountDescendantCodes(accounts, accountFilter)
+      : null;
+    type ActivityEntry = { date: string; amount: number; doc: string };
+    const latestPayment = new Map<string, ActivityEntry>();
+    const considerPayment = (code: string, entry: ActivityEntry) => {
+      const current = latestPayment.get(code);
+      if (
+        !current ||
+        entry.date > current.date ||
+        (entry.date === current.date && entry.doc.localeCompare(current.doc) > 0)
+      ) {
+        latestPayment.set(code, entry);
+      }
+    };
+    for (const voucher of vouchers) {
+      if (
+        voucher.isAuto ||
+        (voucher.type !== "PAYMENT" && voucher.type !== "RECEIPT") ||
+        !dated(voucher.date)
+      ) continue;
+      const perAccount = new Map<string, number>();
+      for (const line of voucher.lines) {
+        if (!line.accountCode) continue;
+        perAccount.set(
+          line.accountCode,
+          (perAccount.get(line.accountCode) ?? 0) + Math.abs(line.debit - line.credit),
+        );
+      }
+      for (const [code, amount] of perAccount) {
+        if (amount <= 1e-8) continue;
+        considerPayment(code, { date: voucher.date, amount, doc: voucher.number });
+      }
+    }
+    for (const cheque of cheques) {
+      if (
+        cheque.status !== "CLEARED" ||
+        !cheque.clearedDate ||
+        (cheque.direction !== "PAYMENT" && cheque.direction !== "RECEIPT") ||
+        !dated(cheque.clearedDate)
+      ) continue;
+      const codes = new Set([cheque.party, cheque.bankAccountCode].filter(Boolean));
+      for (const code of codes) {
+        considerPayment(code, {
+          date: cheque.clearedDate,
+          amount: cheque.amount,
+          doc: cheque.number,
+        });
+      }
+    }
+    const latestSalePurchase = new Map<string, ActivityEntry>();
+    for (const challan of challans) {
+      if (
+        (challan.type !== "SALE" && challan.type !== "PURCHASE") ||
+        !dated(challan.date)
+      ) continue;
+      const current = latestSalePurchase.get(challan.party);
+      if (
+        !current ||
+        challan.date > current.date ||
+        (challan.date === current.date &&
+          challan.number.localeCompare(current.doc, undefined, { numeric: true }) > 0)
+      ) {
+        latestSalePurchase.set(challan.party, {
+          date: challan.date,
+          amount: challan.total,
+          doc: challan.number,
+        });
+      }
+    }
+    const balances = new Map<string, number>();
+    for (const account of accounts) {
+      balances.set(
+        account.code,
+        (account.openingBalanceSide === "CREDIT" ? -1 : 1) * account.openingBalance,
+      );
+    }
+    for (const line of financialLines) {
+      if (!throughTo(line.date)) continue;
+      balances.set(
+        line.accountCode,
+        (balances.get(line.accountCode) ?? 0) + line.debit - line.credit,
+      );
+    }
+    return [...accounts]
+      .sort(
+        (a, b) =>
+          a.code.localeCompare(b.code, undefined, { numeric: true, sensitivity: "base" }) ||
+          a.description.localeCompare(b.description, undefined, { sensitivity: "base" }),
+      )
+      .flatMap((account) => {
+        if (selectedCodes && !selectedCodes.has(account.code)) return [];
+        if (!has(`${account.code} ${account.description}`)) return [];
+        const balance = balances.get(account.code) ?? 0;
+        const payment = latestPayment.get(account.code);
+        const salePurchase = latestSalePurchase.get(account.code);
+        if (
+          Math.abs(balance) < 1e-8 &&
+          !payment &&
+          !salePurchase &&
+          account.code !== accountFilter
+        ) return [];
+        return [{
+          "A/C Code": account.code,
+          Description: account.description,
+          Balance: balance,
+          "Last Payment Date": payment?.date ?? "",
+          "Last Payment Amount": payment ? payment.amount : "",
+          "Last Sale/Purchase Ref #": salePurchase?.doc ?? "",
+          "Last Sale/Purchase Date": salePurchase?.date ?? "",
+          "Last Sale/Purchase Amount": salePurchase ? salePurchase.amount : "",
+        }];
+      });
   }
   if (name === "Aging Report") {
     const totals = new Map<string, { total: number; paid: number }>();

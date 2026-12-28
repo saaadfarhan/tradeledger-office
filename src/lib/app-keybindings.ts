@@ -1,7 +1,6 @@
 export type AppKeybindingAction =
   | "search"
   | "globalSearch"
-  | "finalCostUtility"
   | "focusSearch"
   | "closeDialog"
   | "newRecord"
@@ -11,6 +10,7 @@ export type AppKeybindingAction =
   | "forward"
   | "home"
   | "keybindings"
+  | "rateList"
   | "reload"
   | "forceReload"
   | "zoomIn"
@@ -36,7 +36,6 @@ export const APP_KEYBINDINGS: Array<{
     description: "Open navigation commands",
   },
   { keys: "Ctrl+Shift+F", action: "globalSearch", description: "Open and focus global record search" },
-  { keys: "Ctrl+Shift+L", action: "finalCostUtility", description: "Open the challan final cost checker" },
   { keys: "Ctrl+F", action: "focusSearch", description: "Focus the current page’s search or filter, when available" },
   { keys: "Esc", action: "closeDialog", description: "Close the active dialog or panel when allowed" },
   { keys: "Ctrl+N", action: "newRecord", description: "Start a new record where creation is available" },
@@ -46,6 +45,7 @@ export const APP_KEYBINDINGS: Array<{
   { keys: "Alt+→", action: "forward", description: "Go to the next page" },
   { keys: "Alt+Home", action: "home", description: "Open the overview" },
   { keys: "F1", action: "keybindings", description: "Show keyboard shortcuts" },
+  { keys: "Alt+R", action: "rateList", description: "Open the rate list with item filters and rate calculator" },
   { keys: "Ctrl+R", action: "reload", description: "Reload the application" },
   {
     keys: "Ctrl+Shift+R",
@@ -90,14 +90,13 @@ export function matchAppKeybinding(
     return "search";
   if (modifier && !event.altKey && key === "f" && event.shiftKey)
     return "globalSearch";
-  if (modifier && !event.altKey && key === "l" && event.shiftKey)
-    return "finalCostUtility";
   if (modifier && !event.altKey && !event.shiftKey && key === "f") return "focusSearch";
   if (modifier && !event.altKey && !event.shiftKey && key === "n") return "newRecord";
   if (modifier && !event.altKey && !event.shiftKey && key === "s") return "saveRecord";
   if (event.altKey && !modifier && key === "arrowleft") return "back";
   if (event.altKey && !modifier && key === "arrowright") return "forward";
   if (event.altKey && !modifier && key === "home") return "home";
+  if (event.altKey && !modifier && key === "r") return "rateList";
   if (!modifier && !event.altKey && key === "f1") return "keybindings";
   if (!modifier && !event.altKey && !event.shiftKey && key === "f5")
     return "refresh";

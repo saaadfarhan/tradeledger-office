@@ -167,6 +167,7 @@ export type Dashboard = {
   canSeeRecent: boolean;
   stockedItems: number | null;
 };
+export type DashboardPreferences = { pinnedTasks: string[]; pinnedSnapshot: string[] };
 export type OfficeUser = {
   username: string;
   permissions: string[];
@@ -414,7 +415,12 @@ export type OfficeBridge = {
         | "voucher",
     ) => Promise<string>;
   };
-  dashboard: () => Promise<Dashboard>;
+  dashboard: (() => Promise<Dashboard>) & {
+    preferences: {
+      get: () => Promise<DashboardPreferences>;
+      save: (value: DashboardPreferences) => Promise<DashboardPreferences>;
+    };
+  };
   company: {
     get: () => Promise<CompanyProfile>;
     save: (value: CompanyProfile) => Promise<CompanyProfile>;

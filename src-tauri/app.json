@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "scope": "tradeledger-company-installation",
+  "requestId": "oDT1QqvWGL2kAouLgX-WzkZ_UlL-qhNg",
+  "installationPublicKey": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAo0Q25dSifAa73DITBZdr0hjjJRntAMvCvTo+gIVp/BE=\n-----END PUBLIC KEY-----\n",
+  "firstAdminUsername": "ElectroZone",
+  "issuedAt": 1797849890326,
+  "expiresAt": 1798109090326,
+  "signature": "611Fr+GSegjsoF3bNHgq2P2290byO9o2uZCLWPAdNu44z8ELt71sczx9970m28tZKqpdvQE24w37I4MfeyjtBw=="
+}

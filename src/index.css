@@ -531,6 +531,42 @@
   gap: 0.75rem;
 }
 
+/* Dashboard grids follow the space left by the resizable navigation pane.
+   Viewport breakpoints alone can create cramped columns when that pane is open. */
+.dashboard-page {
+  container-type: inline-size;
+}
+
+.dashboard-quick-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+}
+
+.dashboard-overview-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.dashboard-quick-section {
+  container-name: dashboard-quick;
+}
+
+.dashboard-summary-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+}
+
+.dashboard-activity-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@container (min-width: 900px) {
+  .dashboard-overview-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .dashboard-activity-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 .app-workspace [data-slot="field-label"] {
   line-height: 1.35;
 }
@@ -637,13 +673,25 @@
   width: min(210mm, 100%);
   min-height: 297mm;
   margin-inline: auto;
-  border: 1px solid var(--border);
-  padding: 9mm;
-  font: 400 10pt/1.4 "Segoe UI", Selawik, Arial, sans-serif;
+  outline: 1px solid var(--border);
+  padding: 12mm 16mm 16mm;
+  font: 400 8pt/1.35 "Segoe UI", Selawik, Arial, sans-serif;
 }
 .print-preview-sheet.print-landscape {
   width: min(297mm, 100%);
   min-height: 210mm;
+  padding: 8mm;
+}
+.print-preview-sheet.print-party-ledger {
+  width: 210mm;
+  min-width: 210mm;
+  max-width: none;
+  min-height: 297mm;
+}
+.print-preview-sheet.print-yearly-page {
+  width: min(148mm, 100%);
+  min-height: 0;
+  padding: 7mm;
 }
 /* Preview stage. The sheet always keeps its physical A4 width and is scaled
    only by the preview's own zoom control, so resizing the main window or
@@ -656,6 +704,16 @@
   width: max-content;
   margin-inline: auto;
 }
+.print-preview-can-pan {
+  cursor: grab;
+}
+.print-preview-panning {
+  cursor: grabbing;
+  user-select: none;
+}
+.print-preview-panning .print-preview-sheet {
+  user-select: none;
+}
 .print-preview-zoom > .print-preview-sheet {
   width: 210mm;
   min-width: 210mm;
@@ -664,6 +722,11 @@
 .print-preview-zoom > .print-preview-sheet.print-landscape {
   width: 297mm;
   min-width: 297mm;
+  max-width: none;
+}
+.print-preview-zoom > .print-preview-sheet.print-yearly-page {
+  width: 148mm;
+  min-width: 148mm;
   max-width: none;
 }
 .print-company {
@@ -739,6 +802,27 @@
   width: 100%;
   border-collapse: collapse;
 }
+.party-statement-print-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3mm;
+  align-items: start;
+}
+.party-statement-print-table {
+  table-layout: fixed;
+  font-size: 7pt;
+}
+.party-statement-print-table th,
+.party-statement-print-table td {
+  overflow-wrap: anywhere;
+  padding: 0.55mm 0.65mm;
+}
+.party-statement-print-table th { white-space: nowrap; font-size: 6.5pt; }
+.party-statement-print-table th:nth-child(1) { width: 20%; }
+.party-statement-print-table th:nth-child(2) { width: 32%; }
+.party-statement-print-table th:nth-child(3) { width: 18%; }
+.party-statement-print-table th:nth-child(4) { width: 16%; }
+.party-statement-print-table th:nth-child(5) { width: 14%; }
 .print-table th,
 .print-table td {
   border: 1px solid #000;
@@ -746,6 +830,79 @@
   padding: 1.2mm 1.5mm;
   text-align: left;
   vertical-align: top;
+}
+.purchase-profit-screen-table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.purchase-profit-screen-table th {
+  height: auto;
+  padding: 0.65rem 0.75rem;
+  text-align: center;
+  font-weight: 700;
+}
+.purchase-profit-screen-table td {
+  border: 1px solid var(--table-border);
+  padding: 0.65rem 0.75rem;
+  line-height: 1.45;
+}
+.purchase-profit-screen-table .purchase-profit-total td {
+  border: 0 !important;
+  padding-top: 0.75rem;
+  padding-bottom: 0.75rem;
+  font-weight: 700;
+}
+.purchase-profit-summary { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 0.5rem; width: 100%; margin: 1.5rem 0 0; text-align: center; white-space: nowrap; }
+.purchase-profit-summary dt { font-weight: 700; }
+.purchase-profit-summary dd { margin: 0.25rem 0 0; font-variant-numeric: tabular-nums; }
+.yearly-report-month-bar { box-shadow: inset 3px 0 0 var(--primary); }
+.yearly-report-layout { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+.yearly-report-layout > .yearly-report-month-bar,
+.yearly-report-layout > .yearly-report-summary-grid { grid-column: 1 / -1; }
+.yearly-report-summary-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; align-items: start; }
+.yearly-report-metrics-table { min-width: 0; }
+.yearly-report-metrics-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 0.75rem; margin-bottom: 0.5rem; }
+.yearly-report-metrics-table h3 { margin-bottom: 0; font-size: 0.875rem; font-weight: 600; }
+.yearly-report-metrics-sales { font-size: 0.8125rem; font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.yearly-report-month-table,
+.yearly-report-brand-table { min-width: 0; }
+.yearly-report-screen-table [data-slot="table-header"] { box-shadow: none; }
+.yearly-report-brand-table { align-content: start; }
+.yearly-report-summary { margin-top: 0; gap: 0.75rem; grid-template-columns: repeat(5, minmax(0, 1fr)); text-align: center; }
+.yearly-report-summary > div { display: block; border-bottom: 0; padding: 0; }
+.yearly-report-summary .yearly-report-net {
+  border: 1px solid var(--primary);
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--primary) 14%, transparent);
+  padding: 0.35rem 0.5rem;
+}
+.yearly-report-summary .yearly-report-net dt,
+.yearly-report-summary .yearly-report-net dd { font-weight: 700; }
+@media (max-width: 760px) {
+  .yearly-report-summary { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+.yearly-report-screen-table .yearly-report-total td,
+.yearly-report-screen-table .yearly-report-brand-total td { border-top: 2px solid var(--table-border); padding-top: 0.75rem; font-weight: 700; }
+.purchase-profit-print { display: grid; gap: 0.5mm; font-family: Arial, Helvetica, sans-serif; }
+.purchase-profit-print-table:first-child { margin-bottom: 3mm; }
+.purchase-profit-print-table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.purchase-profit-print-table th,
+.purchase-profit-print-table td { border: 1px solid #222; padding: 1mm 1.2mm; font-size: 7.5pt; }
+.purchase-profit-print-table th { text-align: center; font-weight: 700; }
+.purchase-profit-print-table .purchase-profit-center { text-align: center; }
+.purchase-profit-print-table .purchase-profit-right { text-align: right; }
+.purchase-profit-print-table .purchase-profit-description { text-align: left; }
+.purchase-profit-print-table .purchase-profit-print-total td { border: 0 !important; font-weight: 700; }
+.purchase-profit-print-table .purchase-profit-print-total td.purchase-profit-box { border: 1px solid #222 !important; }
+section.print-report-summary.print-report-summary-purchase-profit dl {
+  display: flex;
+  flex-wrap: nowrap;
+  justify-content: flex-end;
+  gap: 5mm;
+  margin: 0;
+  white-space: nowrap;
+  text-align: right;
+}
+section.print-report-summary.print-report-summary-purchase-profit dl div {
+  min-width: 0;
+  text-align: center;
 }
 .print-table th {
   font-size: 7pt;
@@ -781,38 +938,27 @@
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 2mm;
 }
-.print-report-compact .print-table {
-  table-layout: auto;
-}
 /* Trial Balance and Sales Profitability have few, short values; print them on
    a narrower A5 sheet instead of leaving wide empty space on A4. */
 .print-preview-sheet.print-narrow-page {
   width: min(148mm, 100%);
   min-height: 210mm;
+  padding: 10mm;
 }
 .print-preview-zoom > .print-preview-sheet.print-narrow-page {
   width: 148mm;
   min-width: 148mm;
   max-width: none;
 }
-.print-preview-sheet.print-report-compact .print-table th,
-.print-preview-sheet.print-report-compact .print-table td {
-  padding: 1mm 1.1mm;
-  font-size: 7.5pt;
-  line-height: 1.15;
-  overflow-wrap: anywhere;
+/* Match the printed page table sizing for every non-challan sheet. */
+.print-sheet:not(.print-challan) .print-table th,
+.print-sheet:not(.print-challan) .print-table td {
+  padding: 2px 3px;
+  font-size: 7pt;
 }
-.print-preview-sheet .print-table .print-profit-percent {
-  text-align: center;
-}
-.print-preview-sheet.print-report-compact .print-table .print-opening-balance td {
-  padding-top: 2.2mm;
-}
-.print-preview-sheet.print-report-compact .print-table th {
-  padding-block: 1.2mm;
-}
-.print-preview-sheet.print-report-compact .print-table .print-item-total td {
-  padding-bottom: 3.5mm;
+.print-sheet:not(.print-challan) .print-table .print-opening-balance td {
+  border-top: 1.5px solid #000;
+  padding-top: 5px;
 }
 .print-report .print-table .print-attribute-empty {
   border: 0 !important;
@@ -851,8 +997,9 @@
 .print-table .print-party-total .print-party-total-label {
   text-align: right;
 }
-.print-preview-sheet.print-report-compact .print-table .print-party-total td {
-  padding-bottom: 3.5mm;
+.print-table .print-account-activity-total td {
+  border-top: 1.5px solid #000;
+  font-weight: 700;
 }
 .print-report .print-table .print-item-total td {
   border: 0 !important;
@@ -980,9 +1127,13 @@
   align-self: center;
 }
 .print-report-filter-section {
+  width: fit-content;
+  max-width: 100%;
   min-width: 0;
   margin: 0;
   padding: 0;
+  justify-self: end;
+  text-align: right;
 }
 .print-report-filter-section h3 {
   margin: 0 0 0.5mm;
@@ -991,22 +1142,21 @@
   text-align: right;
 }
 .print-report-filters {
-  display: block;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: 2.5mm;
+  row-gap: 0.4mm;
   margin: 0;
 }
 .print-report-filters div {
-  display: grid;
-  grid-template-columns: 22mm minmax(0, 1fr);
-  gap: 1.5mm;
-  min-width: 0;
-  padding: 0.2mm 0;
-  text-align: left;
+  display: contents;
 }
 .print-report-filters dt {
   font-size: 7pt;
   font-weight: 600;
   line-height: 1.2;
   text-align: left;
+  white-space: nowrap;
 }
 .print-report-filters dt::after {
   content: ":";
@@ -1019,16 +1169,12 @@
   line-height: 1.2;
   text-align: left;
 }
-.stock-ledger-report-filters div {
-  display: grid;
-  grid-template-columns: 22mm minmax(0, 1fr);
-  justify-content: initial;
-  gap: 2mm;
-  text-align: left;
+.print-party-ledger .print-party-ledger-filter {
+  font-weight: 700;
 }
-.stock-ledger-report-filters dt,
-.stock-ledger-report-filters dd {
-  text-align: left;
+.print-party-ledger .print-party-ledger-filter dt,
+.print-party-ledger .print-party-ledger-filter dd {
+  font-weight: 700;
 }
 .print-report-summary {
   margin-top: 2mm;
@@ -1063,113 +1209,59 @@
 .print-report-summary-sales-profitability dl {
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
+.print-report-summary-yearly dl {
+  width: fit-content;
+  min-width: 42mm;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+  white-space: nowrap;
+  margin-left: auto;
+}
+.print-report-summary-yearly dl div { display: flex; justify-content: space-between; align-items: baseline; gap: 2mm; border: 1px solid #000; padding: 1mm 1.5mm; text-align: left; }
+.print-report-summary-yearly dt,
+.print-report-summary-yearly dd { text-align: left; }
+.print-report-summary-yearly dt { font-size: 7pt; }
+.print-report-summary-yearly dd { margin-top: 0.5mm; font-size: 9pt; }
+.print-report-summary-yearly { margin-top: 1mm; padding: 1mm 0; }
+.print-sheet.print-yearly-page { font-size: 8pt; line-height: 1.25; }
+.print-sheet.print-yearly-page .print-company { padding-bottom: 1.5mm; }
+.print-sheet.print-yearly-page .print-company { border-bottom: 0; }
+.print-sheet.print-yearly-page .print-report-title { margin: 1.5mm 0; }
+.print-table.yearly-report-print-table th,
+.print-table.yearly-report-print-table td { padding: 2px 3px; font-size: 7pt; line-height: 1.2; }
+.print-table.yearly-report-print-table thead,
+.print-table.yearly-report-print-table thead tr,
+.print-table.yearly-report-print-table thead th { box-shadow: none !important; }
+.yearly-report-print-tables { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3mm; align-items: start; }
+.yearly-report-profitability-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 3mm; align-items: start; margin-top: 3mm; }
+.yearly-report-profitability-row .print-report-summary-yearly { margin: 0; padding: 0; }
+.yearly-report-profitability-row .print-report-summary-yearly dl { width: 100%; min-width: 0; margin: 0; }
+.yearly-report-profitability-row .print-report-summary-yearly dd { font-size: 7pt; }
+.yearly-report-profitability-row .print-report-summary-yearly dl div + div { border-top: 0; }
+.yearly-report-print-column { min-width: 0; }
+.yearly-report-print-column h3 { margin: 0 0 1mm; font-size: 8pt; font-weight: 700; }
+.yearly-report-print-column h3.yearly-report-print-heading { display: flex; justify-content: space-between; gap: 2mm; }
+.yearly-report-print-column .yearly-report-print-table { width: 100%; table-layout: fixed; }
+.print-table.yearly-report-print-table tbody td:nth-child(1) { text-align: center; }
+.print-table.yearly-report-print-table tbody td:nth-child(n + 2) { text-align: right; }
+.print-table.yearly-report-print-table tbody tr.yearly-report-print-total td { border: 0 !important; font-weight: 700; }
+.print-table.yearly-report-print-table tbody tr.yearly-report-brand-section td { border: 0 !important; padding-top: 2.5mm; font-weight: 700; text-align: left; }
+.print-table.yearly-report-print-table tbody tr.yearly-report-brand-header td { background: #e5e7eb; border: 1px solid #000 !important; font-weight: 700; text-align: center; }
+.print-table.yearly-report-print-table tbody tr.yearly-report-brand-total td { border-top: 1px solid #000 !important; font-weight: 700; }
 .print-report-summary dl div {
   min-width: 0;
+  text-align: center;
 }
 .print-report-summary dt {
   font-size: 7pt;
+  text-align: center;
 }
 .print-report-summary dd {
   margin: 0.5mm 0 0;
   font-size: 9pt;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-}
-.print-preview-sheet .print-company h1 {
-  font-size: 12pt;
-}
-.print-preview-sheet .print-company-details {
-  font-size: 8pt;
-  line-height: 1.25;
-}
-.print-preview-sheet .print-report-title h2 {
-  font-size: 13pt;
-}
-.print-preview-sheet .print-report-title p {
-  font-size: 8.5pt;
-}
-.print-preview-sheet .print-report-filter-section {
-  width: fit-content;
-  max-width: 100%;
-  justify-self: end;
-  text-align: right;
-}
-.print-preview-sheet .print-report-filter-section h3 {
-  margin-bottom: 1.5mm;
-  font-size: 9pt;
-  text-align: right;
-}
-.print-preview-sheet .print-report-filters div {
-  display: contents;
-}
-.print-preview-sheet .print-report-filters {
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
-  column-gap: 1ch;
-}
-.print-preview-sheet .print-report-filters dt,
-.print-preview-sheet .print-report-filters dd {
-  grid-row: auto;
-}
-.print-preview-sheet .print-report-filters dt {
-  grid-column: 1;
-}
-.print-preview-sheet .print-report-filters dd {
-  grid-column: 2;
-}
-.print-preview-sheet .print-report-filters div {
-  column-gap: 0;
-  padding: 0.5mm 0;
-  text-align: left;
-}
-.print-preview-sheet .print-report-filters dt {
-  font-size: 8.5pt;
-  line-height: 1.1;
-  text-align: left;
-}
-.print-preview-sheet .print-report-filters dt::after {
-  content: ": ";
-}
-.print-preview-sheet .print-report-filters dd {
-  font-size: 9pt;
-  font-weight: 600;
-  line-height: 1.1;
-  text-align: left;
-}
-.print-preview-sheet .print-report-filters.stock-ledger-report-filters div {
-  display: contents;
-  justify-content: initial;
-  text-align: left;
-}
-.print-preview-sheet .stock-ledger-report-filters dt,
-.print-preview-sheet .stock-ledger-report-filters dd {
-  text-align: left;
-}
-.print-preview-sheet .print-report-no-filters {
-  margin: 0;
-  font-size: 9pt;
-  text-align: right;
-}
-.print-preview-sheet .print-table th,
-.print-preview-sheet .print-table td {
-  padding: 2mm 2.2mm;
-  font-size: 10pt;
-  line-height: 1.4;
-}
-.print-preview-sheet.print-challan-register .print-table tbody tr:last-child td {
-  border-bottom: 0;
-}
-.print-preview-sheet.print-stock-ledger .print-table tbody tr:last-child td {
-  border-bottom: 0;
-}
-.print-preview-sheet .print-report-summary h3 {
-  font-size: 10pt;
-}
-.print-preview-sheet .print-report-summary dt {
-  font-size: 9pt;
-}
-.print-preview-sheet .print-report-summary dd {
-  font-size: 11pt;
+  text-align: center;
 }
 .print-challan {
   font-size: 9pt;
@@ -1406,6 +1498,10 @@
     size: A4 portrait;
     margin: 16mm;
   }
+  @page report-a4 {
+    size: A4 portrait;
+    margin: 16mm;
+  }
   @page :first {
     margin-top: 12mm;
   }
@@ -1416,6 +1512,10 @@
   @page report-narrow {
     size: A5 portrait;
     margin: 10mm;
+  }
+  @page report-yearly {
+    size: A5 portrait;
+    margin: 7mm;
   }
   body.printing-document {
     background: white !important;
@@ -1433,17 +1533,14 @@
   body.printing-document .print-sheet.print-landscape {
     page: report-landscape;
   }
+  body.printing-document .print-sheet.print-party-ledger {
+    page: report-a4;
+  }
   body.printing-document .print-sheet.print-narrow-page {
     page: report-narrow;
   }
-  body.printing-document .print-sheet:not(.print-challan) .print-table th,
-  body.printing-document .print-sheet:not(.print-challan) .print-table td {
-    padding: 2px 3px;
-    font-size: 7pt;
-  }
-  body.printing-document .print-sheet:not(.print-challan) .print-table .print-opening-balance td {
-    border-top: 1.5px solid #000;
-    padding-top: 5px;
+  body.printing-document .print-sheet.print-yearly-page {
+    page: report-yearly;
   }
   body.printing-document .print-footer {
     break-inside: avoid;

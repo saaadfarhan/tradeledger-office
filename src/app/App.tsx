@@ -116,8 +116,8 @@ import {
   ItemsTable,
   MasterPage,
 } from "@/features/masters/MasterPages";
+import { RateListPage } from "@/features/masters/RateListPage";
 import { ChallanPage } from "@/features/challans/ChallanPage";
-import { ChallanCostUtility } from "@/features/challans/ChallanCostUtility";
 import { ChequePage } from "@/features/cheques/ChequePage";
 import type { Page } from "@/app/navigation";
 import { formatDate, todayIsoDate as today } from "@/lib/formatters";
@@ -185,7 +185,7 @@ const navigationGroups: Array<{
   {
     title: "Masters",
     icon: "dashboard",
-    pages: ["accounts", "items"],
+    pages: ["accounts", "items", "rateList"],
   },
   {
     title: "Stockroom",
@@ -210,18 +210,22 @@ const navigationGroups: Array<{
   },
 ];
 const reportNavigationItems: Array<{
-  name: "Party Ledger" | "Trial Balance" | "Stock Ledger" | "Stock Ledger Item Wise" | "Party Wise Item Detail" | "Sales Profitability Report" | "Stock Valuation Summary" | "Aging Report";
+  name: "Party Ledger" | "Parchi Statement" | "Trial Balance" | "Stock Ledger" | "Stock Ledger Item Wise" | "Purchase Challan Profitability" | "Yearly Report" | "Party Wise Item Detail" | "Sales Profitability Report" | "Stock Valuation Summary" | "Aging Report" | "Account Activity Summary";
   label: string;
   icon: Mdl2GlyphName;
 }> = [
   { name: "Party Ledger", label: "Party Ledger", icon: "bookOpen" },
+  { name: "Parchi Statement", label: "Parchi Statement", icon: "bookOpen" },
   { name: "Trial Balance", label: "Trial Balance", icon: "calculator" },
   { name: "Stock Ledger", label: "Stock Movement Ledger", icon: "package" },
   { name: "Stock Ledger Item Wise", label: "Item-wise Stock Balance", icon: "package" },
+  { name: "Purchase Challan Profitability", label: "Purchase Challan Profitability", icon: "document" },
+  { name: "Yearly Report", label: "Yearly Report", icon: "calendar" },
   { name: "Party Wise Item Detail", label: "Party Wise Item Detail", icon: "document" },
   { name: "Sales Profitability Report", label: "Sales Profitability Report", icon: "document" },
   { name: "Stock Valuation Summary", label: "Stock Valuation Summary", icon: "walletCards" },
   { name: "Aging Report", label: "Aging Report", icon: "history" },
+  { name: "Account Activity Summary", label: "Account Activity Summary", icon: "history" },
 ];
 
 const sidebarHeadingClassName =
@@ -370,7 +374,6 @@ export function App() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState("");
-  const [challanCostUtilityOpen, setChallanCostUtilityOpen] = useState(false);
   const [searchResultsQuery, setSearchResultsQuery] = useState("");
   const [searchResultKind, setSearchResultKind] = useState("all");
   const [confirmAction, setConfirmAction] = useState<"logout" | "quit" | null>(
@@ -659,7 +662,7 @@ export function App() {
           can("reports")
             ? officeBridge.accounts.list()
             : [],
-          can("items") || can("purchase") || can("sale") || can("reports")
+          can("items") || can("rateList") || can("purchase") || can("sale") || can("reports")
             ? officeBridge.items.list()
             : [],
           can("reports") || can("payment") || (can("purchase") && can("sale"))
@@ -851,9 +854,6 @@ export function App() {
         case "globalSearch":
           openGlobalSearch();
           break;
-        case "finalCostUtility":
-          if (!openOverlays().length) setChallanCostUtilityOpen(true);
-          break;
         case "newRecord": {
           if (openOverlays().length) break;
           const createButton = [
@@ -891,6 +891,9 @@ export function App() {
           break;
         case "home":
           navigate("home");
+          break;
+        case "rateList":
+          navigate("rateList");
           break;
         case "keybindings":
           navigate("keybindings");
@@ -1100,6 +1103,7 @@ export function App() {
     { id: "company" as const, label: "Company Profile", icon: "building" as Mdl2GlyphName },
     { id: "accounts" as const, label: "Chart of Accounts", icon: "bank" as Mdl2GlyphName },
     { id: "items" as const, label: "Items", icon: "package" as Mdl2GlyphName },
+    { id: "rateList" as const, label: "Rate List", icon: "calculator" as Mdl2GlyphName },
     { id: "locations" as const, label: "Locations", icon: "mapPin" as Mdl2GlyphName },
     { id: "transfer" as const, label: "Transfer", icon: "arrowLeftRight" as Mdl2GlyphName },
     { id: "cheques" as const, label: "Cheque Detail", icon: "walletCards" as Mdl2GlyphName },
@@ -1332,6 +1336,18 @@ export function App() {
       paletteTerms.every((term) => normalized.includes(term))
     );
   };
+  const paletteMatches = (label: string, keywords = "") =>
+    !paletteQuery.trim() || matchesPaletteText(`${label} ${keywords}`);
+  const paletteActions = [
+    { label: "Global search", keywords: "records find", icon: "search" as const, shortcut: "Ctrl+Shift+F", run: openGlobalSearch },
+    { label: "Create new record", keywords: "add new", icon: "add" as const, shortcut: "Ctrl+N", run: () => { setPaletteOpen(false); requestAnimationFrame(() => [...document.querySelectorAll<HTMLButtonElement>("button[data-operator-new]")].find((node) => node.getClientRects().length > 0 && !node.disabled)?.click()); } },
+    { label: "Save current record", keywords: "submit form", icon: "check" as const, shortcut: "Ctrl+S", run: () => { setPaletteOpen(false); requestAnimationFrame(() => { const dialog = document.activeElement?.closest<HTMLElement>('[aria-modal="true"], [data-slot="dialog-content"], [data-slot="sheet-content"]'); [...document.querySelectorAll<HTMLButtonElement>("button[data-operator-save]")].find((node) => node.getClientRects().length > 0 && !node.disabled && (!dialog || dialog.contains(node)))?.click(); }); } },
+    { label: "Refresh office data", keywords: "reload records sync", icon: "refresh" as const, shortcut: "F5", run: () => { setPaletteOpen(false); void refresh(); } },
+    { label: "Go back", keywords: "previous page history", icon: "arrowLeft" as const, shortcut: "Alt+←", run: () => { setPaletteOpen(false); goBack(); } },
+    { label: "Go forward", keywords: "next page history", icon: "arrowRight" as const, shortcut: "Alt+→", run: () => { setPaletteOpen(false); goForward(); } },
+    { label: resolvedTheme === "dark" ? "Switch to light theme" : "Switch to dark theme", keywords: "appearance colors", icon: resolvedTheme === "dark" ? "sun" as const : "moon" as const, run: () => { setThemeMode(resolvedTheme === "dark" ? "light" : "dark"); setPaletteOpen(false); } },
+    { label: "Reload application", keywords: "restart", icon: "refresh" as const, shortcut: "Ctrl+R", run: () => { setPaletteOpen(false); runMenuAction("reload"); } },
+  ];
 
   const filteredItems = items.filter((row) =>
     `${row.code} ${row.description}`
@@ -1722,7 +1738,10 @@ export function App() {
               style={{ width: sidebarPinned ? sidebarWidth : 64 }}
               className={`relative hidden shrink-0 min-[641px]:block ${sidebarPinned ? "" : "transition-[width] duration-200"}`}
             >
-              <div className={`app-sidebar flex h-full w-full flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground ${sidebarPinned ? "overflow-hidden p-2.5 pt-3" : "overflow-visible p-1 pt-2"} ${sidebarHovered ? "relative z-30" : ""}`}>
+              <div
+                style={sidebarPinned ? undefined : sidebarHovered ? { width: sidebarWidth } : undefined}
+                className={`app-sidebar flex h-full flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground ${sidebarPinned || sidebarHovered ? "overflow-hidden p-2.5 pt-3" : "w-full overflow-visible p-1 pt-2"} ${sidebarHovered ? "relative z-30 shadow-lg" : ""}`}
+              >
                 <div className="relative min-h-0 flex-1 overflow-visible">
                   <div
                     aria-hidden={sidebarExpanded}
@@ -1790,8 +1809,8 @@ export function App() {
                     data-sidebar-hover-panel
                     aria-hidden={!sidebarExpanded}
                     inert={!sidebarExpanded}
-                    style={sidebarPinned ? undefined : { width: sidebarWidth }}
-                    className={`absolute inset-y-0 left-0 z-10 overflow-x-hidden overflow-y-auto overscroll-y-contain bg-sidebar px-0.5 pb-24 transition-opacity duration-150 ${sidebarPinned ? "w-full" : "border-r border-sidebar-border shadow-lg"} ${sidebarExpanded ? "opacity-100" : "pointer-events-none opacity-0"}`}
+                    style={sidebarPinned ? undefined : { width: sidebarWidth - 20 }}
+                    className={`absolute inset-y-0 left-0 z-10 overflow-x-hidden overflow-y-auto bg-sidebar transition-opacity duration-150 ${sidebarPinned || sidebarHovered ? "w-full" : ""} ${sidebarExpanded ? "opacity-100" : "pointer-events-none opacity-0"}`}
                   >
                     <>
                       <div className="border-b border-border">
@@ -1836,7 +1855,7 @@ export function App() {
                                 {group.title}
                               </AccordionTrigger>
                               <AccordionContent className="pb-3 pt-2">
-                                <div className={isReports ? "flex max-h-[min(48vh,28rem)] flex-col gap-0.5 overflow-y-auto overscroll-contain px-1 py-1" : "flex flex-col gap-1 px-1"}>
+                                <div className={isReports ? "flex flex-col gap-0.5 px-1 py-1" : "flex flex-col gap-1 px-1"}>
                                   {isReports ? reportNavigationItems.map(({ name, label, icon }) => (
                                     <Button key={name} data-nav-page="reports" data-nav-report={name} data-nav-label={label} variant={page === "reports" && selectedReport === name ? "secondary" : "ghost"} aria-current={page === "reports" && selectedReport === name ? "page" : undefined} className="h-10 justify-start gap-3 rounded-[2px] px-3 text-sm" onClick={() => { setSelectedReport(name); setOpenNavGroup(group.title); navigate("reports"); }}><Mdl2Icon name={icon} data-icon="inline-start" />{label}</Button>
                                   )) : entries.map(
@@ -1951,6 +1970,7 @@ export function App() {
                   username={session.username}
                   items={items}
                   challans={challans}
+                  onSelectReport={setSelectedReport}
                 />
               )}
               {page === "search" && (
@@ -2167,6 +2187,7 @@ export function App() {
                   />
                 </MasterPage>
               )}
+              {page === "rateList" && <RateListPage items={items} company={companyProfile} logo={companyLogo} />}
               {page === "locations" && (
                 <LocationsPage
                   locations={locations}
@@ -2384,26 +2405,34 @@ export function App() {
           <CommandDialog
             open={paletteOpen}
             onOpenChange={setPaletteOpen}
-            title="Navigation"
-            description="Search permitted pages and reports."
+            title="Command Palette"
+            description="Search pages, reports, and actions. Use arrow keys and Enter to run a command."
           >
             <Command value={undefined} shouldFilter={false}>
               <CommandInput
-                placeholder="Search pages and reports..."
+                placeholder="Type a page, report, or action..."
                 value={paletteQuery}
                 onValueChange={setPaletteQuery}
               />
               <CommandList>
-                <CommandEmpty>No matching pages or reports.</CommandEmpty>
+                <CommandEmpty>No matching commands. Try a page, report, or action name.</CommandEmpty>
+                {paletteActions.filter(({ label, keywords }) => paletteMatches(label, keywords)).length > 0 && (
+                  <CommandGroup heading="Actions">
+                    {paletteActions.filter(({ label, keywords }) => paletteMatches(label, keywords)).map(({ label, icon, shortcut, run }) => (
+                      <CommandItem key={label} value={`action ${label}`} onSelect={run}>
+                        <Mdl2Icon name={icon} />{label}{shortcut && <CommandShortcut>{shortcut}</CommandShortcut>}
+                      </CommandItem>
+                    ))}
+                  </CommandGroup>
+                )}
                 {permittedNav.filter(
-                  ({ label }) =>
-                    !paletteQuery.trim() || matchesPaletteText(label),
+                  ({ label }) => paletteMatches(label, "page navigation"),
                 ).length > 0 && (
                   <CommandGroup heading="Pages">
                     {permittedNav
                       .filter(
                         ({ label }) =>
-                          !paletteQuery.trim() || matchesPaletteText(label),
+                          paletteMatches(label, "page navigation"),
                       )
                       .map(({ id, label, icon }) => (
                         <CommandItem
@@ -2443,14 +2472,14 @@ export function App() {
                 )}
                 {isAllowed("reports") &&
                   REPORT_NAMES.filter(
-                    (name) => !paletteQuery.trim() || matchesPaletteText(name),
+                    (name) => paletteMatches(name, "report"),
                   ).length > 0 && (
                     <>
                       <CommandSeparator />
                       <CommandGroup heading="Reports">
                         {REPORT_NAMES.filter(
                           (name) =>
-                            !paletteQuery.trim() || matchesPaletteText(name),
+                            paletteMatches(name, "report"),
                         ).map((name) => (
                           <CommandItem
                             key={`report-${name}`}
@@ -2468,32 +2497,9 @@ export function App() {
                       </CommandGroup>
                     </>
                   )}
-                {(!paletteQuery.trim() || matchesPaletteText("Final cost checker challan utility")) && (
-                  <>
-                    <CommandSeparator />
-                    <CommandGroup heading="Utilities">
-                      <CommandItem
-                        value="utility challan final cost checker"
-                        onSelect={() => {
-                          setPaletteOpen(false);
-                          setChallanCostUtilityOpen(true);
-                        }}
-                      >
-                        <Mdl2Icon name="calculator" />
-                        Final cost checker
-                        <CommandShortcut>Ctrl+Shift+L</CommandShortcut>
-                      </CommandItem>
-                    </CommandGroup>
-                  </>
-                )}
               </CommandList>
             </Command>
           </CommandDialog>
-          <ChallanCostUtility
-            open={challanCostUtilityOpen}
-            onOpenChange={setChallanCostUtilityOpen}
-            items={items}
-          />
           <Dialog
             open={adminToolsPromptOpen}
             onOpenChange={(open) => {

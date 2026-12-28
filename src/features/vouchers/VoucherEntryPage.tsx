@@ -95,31 +95,59 @@ export function VoucherEntryPage({
   const [expandedVouchers, setExpandedVouchers] = useState<Set<string>>(() => new Set());
   const [expandedPaymentGroups, setExpandedPaymentGroups] = useState<Set<string>>(() => new Set());
   const [expandedPaymentLines, setExpandedPaymentLines] = useState<Set<string>>(() => new Set());
-  const focusFirstActiveLineField = (method = activeLineTab) => {
-    const first = lines.findIndex((line) => line.paymentMethod === method);
-    const suffix = first < 0 ? "empty" : String(first);
-    const id = method === "CHEQUE"
+  const lineFieldId = (
+    method: "CASH" | "CHEQUE" | undefined,
+    index: number,
+  ) => {
+    const suffix = index < 0 ? "empty" : String(index);
+    return method === "CHEQUE"
       ? cheques.length ? `voucher-cheque-${suffix}` : `voucher-add-cheque-${suffix}`
       : `voucher-account-${suffix}`;
+  };
+  const firstActiveLineFieldId = (method = activeLineTab) => {
+    const first = lines.findIndex((line) => line.paymentMethod === method);
+    return lineFieldId(method, first);
+  };
+  const focusFirstActiveLineField = (method = activeLineTab) => {
+    const id = firstActiveLineFieldId(method);
     window.setTimeout(() => document.getElementById(id)?.focus(), 0);
   };
   const addEntryLine = (focus = false) => {
     const index = lines.length;
+    const method = showJournalLineFields ? activeLineTab : undefined;
     setLines((current) => [
       ...current,
       {
         accountCode: "",
         debit: "",
         credit: "",
-        paymentMethod: showJournalLineFields ? activeLineTab : "",
+        paymentMethod: method ?? "",
         chequeNumber: "", narration: "",
       },
     ]);
-    if (focus)
+    if (focus && method)
       window.setTimeout(
-        () => document.getElementById(`voucher-account-${index}`)?.focus(),
+        () => document.getElementById(lineFieldId(method, index))?.focus(),
         50,
       );
+  };
+  const removeEntryLine = (
+    index: number,
+    method: "CASH" | "CHEQUE" | undefined,
+  ) => {
+    const remaining = lines.filter((_, row) => row !== index);
+    const methodLines = remaining
+      .map((line, row) => ({ line, row }))
+      .filter(({ line }) => line.paymentMethod === method);
+    const targetRow =
+      methodLines.find(({ row }) => row >= index)?.row ??
+      methodLines.at(-1)?.row ??
+      -1;
+    setLines(remaining);
+    window.setTimeout(
+      () => document.getElementById(lineFieldId(method, targetRow))?.focus(),
+      0,
+    );
   };
   const [editing, setEditing] = useState(false);
   const [baseline, setBaseline] = useState<Voucher | null>(null);
@@ -387,8 +415,13 @@ export function VoucherEntryPage({
         update: editing,
         ...(editing && baseline ? { __baseline: baseline } : {}),
       });
-      if (addAnother) await clear();
-      else setEditorOpen(false);
+      if (addAnother) {
+        await clear();
+        window.setTimeout(
+          () => document.getElementById("voucher-date")?.focus(),
+          0,
+        );
+      } else setEditorOpen(false);
     } catch (error) {
       toast.error(
         error instanceof Error
@@ -426,12 +459,7 @@ export function VoucherEntryPage({
     method: "CASH" | "CHEQUE" | undefined,
     updates: Partial<EntryLine>,
   ) => {
-    if (
-      "accountCode" in updates ||
-      "debit" in updates ||
-      "credit" in updates
-    )
-      setLines((current) => index < 0
+    setLines((current) => index < 0
       ? [...current, {
           accountCode: "",
           debit: "",
@@ -580,19 +608,28 @@ export function VoucherEntryPage({
                 {method === "CHEQUE" && (() => {
                   const cheque = cheques.find((entry) => entry.number === line.chequeNumber);
                   return <>
-                    <TableCell className="w-48 min-w-0"><Input className="min-w-0 truncate" aria-label={`Cheque Of ${line.chequeNumber}`} title={accounts.find((account) => account.code === cheque?.party)?.description ?? cheque?.party ?? ""} value={accounts.find((account) => account.code === cheque?.party)?.description ?? cheque?.party ?? ""} readOnly /></TableCell>
-                    <TableCell className="w-36 min-w-0"><Input className="min-w-0 tabular-nums" aria-label={`Cheque No. ${line.chequeNumber}`} value={cheque?.checkNumber ?? ""} readOnly /></TableCell>
-                    <TableCell className="w-36 min-w-0"><Input className="min-w-0" aria-label={`Cheque Date ${line.chequeNumber}`} value={cheque?.date ? formatDate(cheque.date) : ""} readOnly /></TableCell>
+                    <TableCell className="w-48 min-w-0"><Input className="min-w-0 truncate" aria-label={`Cheque Of ${line.chequeNumber}`} title={accounts.find((account) => account.code === cheque?.party)?.description ?? cheque?.party ?? ""} value={accounts.find((account) => account.code === cheque?.party)?.description ?? cheque?.party ?? ""} readOnly tabIndex={-1} onMouseDown={(event) => event.preventDefault()} /></TableCell>
+                    <TableCell className="w-36 min-w-0"><Input className="min-w-0 tabular-nums" aria-label={`Cheque No. ${line.chequeNumber}`} value={cheque?.checkNumber ?? ""} readOnly tabIndex={-1} onMouseDown={(event) => event.preventDefault()} /></TableCell>
+                    <TableCell className="w-36 min-w-0"><Input className="min-w-0" aria-label={`Cheque Date ${line.chequeNumber}`} value={cheque?.date ? formatDate(cheque.date) : ""} readOnly tabIndex={-1} onMouseDown={(event) => event.preventDefault()} /></TableCell>
                     <TableCell className="w-56 min-w-0"><FormSelect id={`voucher-paid-to-${index < 0 ? "empty" : index}`} value={line.accountCode} onChange={(accountCode) => selectPaidToAccount(index, accountCode)} options={accounts.map((account) => ({ value: account.code, label: `${account.description} — ${account.code}` }))} placeholder="Select account" searchable /></TableCell>
-                    <TableCell className="w-32 min-w-0"><Input className="min-w-0 text-right tabular-nums" aria-label={`Cheque amount ${line.chequeNumber}`} value={cheque ? money(cheque.amount) : ""} readOnly /></TableCell>
+                    <TableCell className="w-32 min-w-0"><Input className="min-w-0 text-right tabular-nums" aria-label={`Cheque amount ${line.chequeNumber}`} value={cheque ? money(cheque.amount) : ""} readOnly tabIndex={-1} onMouseDown={(event) => event.preventDefault()} /></TableCell>
                     <TableCell className="w-56 min-w-0"><Input className="min-w-0" id={`voucher-narration-${index < 0 ? "empty" : index}`} aria-label={`Narration line ${index + 1}`} value={line.narration} onChange={(event) => updateEntryLine(index, method, { narration: event.target.value })} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addChequeLineAndFocus(); } }} /></TableCell>
                   </>;
                 })()}
                 {method === "CASH" && <TableCell className="min-w-0 align-top">
-                  <PakistaniNumberInput aria-label={`Debit line ${index < 0 ? "new" : index + 1}`} className="min-w-0" value={line.debit} onChange={(value) => updateEntryLine(index, method, { debit: value, credit: value ? "" : line.credit })} />
+                  <PakistaniNumberInput id={`voucher-debit-${index < 0 ? "empty" : index}`} aria-label={`Debit line ${index < 0 ? "new" : index + 1}`} className="min-w-0" value={line.debit} onChange={(value) => updateEntryLine(index, method, { debit: value, credit: value ? "" : line.credit })} onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      const suffix = index < 0 ? String(lines.length) : String(index);
+                      const targetId = line.debit
+                        ? `voucher-cash-narration-${suffix}`
+                        : `voucher-credit-${index < 0 ? "empty" : index}`;
+                      window.setTimeout(() => document.getElementById(targetId)?.focus(), 0);
+                    }
+                  }} />
                 </TableCell>}
                 {method === "CASH" && <TableCell className="min-w-0 align-top">
-                  <PakistaniNumberInput aria-label={`Credit line ${index < 0 ? "new" : index + 1}`} className="min-w-0" value={line.credit} onChange={(value) => updateEntryLine(index, method, { credit: value, debit: value ? "" : line.debit })} onKeyDown={(event) => {
+                  <PakistaniNumberInput id={`voucher-credit-${index < 0 ? "empty" : index}`} aria-label={`Credit line ${index < 0 ? "new" : index + 1}`} className="min-w-0" value={line.credit} onChange={(value) => updateEntryLine(index, method, { credit: value, debit: value ? "" : line.debit })} onKeyDown={(event) => {
                     if (event.key === "Enter") {
                       event.preventDefault();
                       window.setTimeout(() => document.getElementById(`voucher-cash-narration-${index < 0 ? "empty" : index}`)?.focus(), 0);
@@ -602,7 +639,7 @@ export function VoucherEntryPage({
                 {method === "CASH" && <TableCell><Input id={`voucher-cash-narration-${index < 0 ? "empty" : index}`} aria-label={`Narration line ${index + 1}`} value={line.narration} onChange={(event) => updateEntryLine(index, method, { narration: event.target.value })} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addEntryLine(true); } }} /></TableCell>}
                 <TableCell className="w-16 pr-5 align-top">
                   <div className="flex justify-end pr-1">
-                    <Button type="button" size="icon-sm" variant="destructive" className="disabled:opacity-80" aria-label="Remove line" disabled={index < 0 || (!showJournalLineFields && lines.length <= 2)} onClick={() => setLines((current) => current.filter((_, row) => row !== index))}>
+                    <Button type="button" size="icon-sm" variant="destructive" className="disabled:opacity-80" aria-label="Remove line" disabled={index < 0 || (!showJournalLineFields && lines.length <= 2)} onClick={() => removeEntryLine(index, method)}>
                       <Mdl2Icon name="delete" />
                     </Button>
                   </div>
@@ -642,9 +679,6 @@ export function VoucherEntryPage({
                     const nextTab = activeLineTab === "CASH" ? "CHEQUE" : "CASH";
                     setActiveLineTab(nextTab);
                     focusFirstActiveLineField(nextTab);
-                  } else if (event.key === "Enter" && (event.target as HTMLElement).id === "voucher-date") {
-                    event.preventDefault();
-                    focusFirstActiveLineField();
                   } else if (event.key === "Enter" && (event.target as HTMLElement).id.startsWith("voucher-paid-to-") && (event.target as HTMLElement).getAttribute("aria-expanded") !== "true") {
                     const suffix = (event.target as HTMLElement).id.replace("voucher-paid-to-", "");
                     const index = Number(suffix);
@@ -676,6 +710,7 @@ export function VoucherEntryPage({
                           size="sm"
                           variant={entryType === kind ? "default" : "ghost"}
                           aria-pressed={entryType === kind}
+                          onMouseDown={(event) => event.preventDefault()}
                           onClick={() => setEntryType(kind)}
                           className="min-w-28"
                         >
@@ -705,22 +740,29 @@ export function VoucherEntryPage({
                     </div>
                     <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                       <div className="flex flex-col gap-1 text-sm"><span className="text-muted-foreground">Voucher ID:</span><span className="font-medium tabular-nums">{number}</span></div>
-                      <Field label="Date" id="voucher-date" required><DatePicker id="voucher-date" value={date} onChange={setDate} required /></Field>
+                      <Field label="Date" id="voucher-date" required><DatePicker id="voucher-date" value={date} onChange={setDate} nextFocusId={firstActiveLineFieldId()} required /></Field>
                     </div>
                     {showJournalLineFields ? (
                       <Tabs
                         value={activeLineTab}
                         onValueChange={(value) => {
-                          if (value === "CASH" || value === "CHEQUE")
+                          if (value === "CASH" || value === "CHEQUE") {
+                            const focused = document.activeElement;
                             setActiveLineTab(value);
+                            if (
+                              focused instanceof HTMLElement &&
+                              focused.closest('[data-slot="tabs-content"]')
+                            )
+                              focusFirstActiveLineField(value);
+                          }
                         }}
                         className="gap-3"
                       >
                         <TabsList className="grid w-full max-w-sm grid-cols-2">
-                          <TabsTrigger value="CASH">
+                          <TabsTrigger value="CASH" onMouseDown={(event) => event.preventDefault()}>
                             Cash ({lines.filter((line) => line.paymentMethod === "CASH").length})
                           </TabsTrigger>
-                          <TabsTrigger value="CHEQUE">
+                          <TabsTrigger value="CHEQUE" onMouseDown={(event) => event.preventDefault()}>
                             Cheque ({lines.filter((line) => line.paymentMethod === "CHEQUE").length})
                           </TabsTrigger>
                         </TabsList>
@@ -730,7 +772,6 @@ export function VoucherEntryPage({
                       </Tabs>
                     ) : renderLineTable()}
                   </div>
-                {type !== "JOURNAL VOUCHER" && <FieldGroup className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3"><Field label="Reference" id="voucher-reference"><Input id="voucher-reference" value={reference} onChange={(event) => setReference(event.target.value)} /></Field></FieldGroup>}
                 </div>
                 <DialogFooter className="mx-0 mb-0 mt-auto shrink-0 flex-row justify-end gap-2 rounded-none border-t bg-muted/60 px-6 py-4">
                   <Button

@@ -259,7 +259,7 @@ export function FormSelect({
   id?: string;
   value: string;
   onChange: (value: string) => void;
-  options: Array<{ value: string; label: string }>;
+  options: Array<{ value: string; label: string; depth?: number }>;
   placeholder: string;
   disabled?: boolean;
   emptyHint?: string;
@@ -354,7 +354,18 @@ export function FormSelect({
                     focusNextFormControlAfterSelection(id, undefined, saveOnLast);
                   }}
                 >
-                  <span className="truncate">{option.label}</span>
+                  <span
+                    className="flex min-w-0 items-center gap-1.5"
+                    style={option.depth ? { paddingLeft: `${option.depth * 14}px` } : undefined}
+                  >
+                    {option.depth ? (
+                      <Mdl2Icon
+                        name="cornerDownRight"
+                        className="size-3.5 shrink-0 text-muted-foreground"
+                      />
+                    ) : null}
+                    <span className="truncate">{option.label}</span>
+                  </span>
                 </CommandItem>
               ))}
             </CommandGroup>
@@ -397,7 +408,11 @@ export function FormSelect({
           )}
           {selectableOptions.map((option) => (
             <SelectItem key={option.value} value={option.value}>
-              {option.label}
+              <span
+                style={option.depth ? { paddingLeft: `${option.depth * 14}px` } : undefined}
+              >
+                {option.label}
+              </span>
             </SelectItem>
           ))}
         </SelectGroup>

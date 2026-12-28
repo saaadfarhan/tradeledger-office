@@ -172,6 +172,8 @@ function makeForwarder(methodName: string): BridgeMethod {
       if (methodName === "dashboard") {
         return invoke("dashboard:get");
       }
+      if (methodName === "dashboard.preferences.get") return invoke("dashboard:preferences:get");
+      if (methodName === "dashboard.preferences.save") return invokeMutation("dashboard:preferences:save", { value: args[0] });
       if (methodName === "company.get") {
         return invoke("company:get");
       }
@@ -251,6 +253,15 @@ const namespaces = [
 
 const namespaceSet = new Set<string>(namespaces);
 
+function makeDashboardBridge() {
+  return new Proxy(makeForwarder("dashboard"), {
+    get(target, property, receiver) {
+      if (property === "preferences") return makeNamespace("dashboard.preferences");
+      return Reflect.get(target, property, receiver);
+    },
+  });
+}
+
 function makeNamespace(namespace: string) {
   return new Proxy(
     {} as Record<string, BridgeMethod>,
@@ -279,6 +290,7 @@ function makeNamespace(namespace: string) {
 export const officeBridge = new Proxy({} as OfficeBridge, {
   get(_target, property) {
     if (typeof property !== "string") return undefined;
+    if (property === "dashboard") return makeDashboardBridge();
     if (namespaceSet.has(property)) return makeNamespace(property);
     return makeForwarder(property);
   },

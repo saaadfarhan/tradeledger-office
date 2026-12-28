@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
+import { officeBridge } from "@/api/officeBridge";
 import { Mdl2Icon, type Mdl2GlyphName } from "@/components/ui/mdl2-icon";
 import { Button } from "@/components/ui/button";
 import { DatePicker } from "@/components/forms/DatePicker";
+import { FormSelect } from "@/components/forms/Fields";
 import {
   Card,
   CardContent,
@@ -17,10 +19,34 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import type { Challan, CompanyProfile, Dashboard, Item } from "@/types";
+import type { Challan, CompanyProfile, Dashboard, DashboardPreferences, Item } from "@/types";
 import type { Page } from "@/app/navigation";
 import { formatDate, formatMoney as money } from "@/lib/formatters";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { REPORT_NAMES } from "@/lib/report-names";
+
+const TASK_BUTTONS: Array<{ page: Page; label: string; detail: string; icon: Mdl2GlyphName }> = [
+  { page: "purchase", label: "New purchase", detail: "Record stock received", icon: "download" },
+  { page: "sale", label: "New sale", detail: "Record goods sold", icon: "upload" },
+  { page: "payment", label: "Payment / receipt", detail: "Record money movement", icon: "walletCards" },
+  { page: "paymentView", label: "Payment / receipt", detail: "Review money movement", icon: "walletCards" },
+  { page: "rateList", label: "Rate List", detail: "Check item rates and calculate discounts", icon: "calculator" },
+  { page: "accounts", label: "Chart of Accounts", detail: "Review account balances and structure", icon: "bank" },
+  { page: "items", label: "Items", detail: "Browse item details and stock", icon: "package" },
+  { page: "locations", label: "Locations", detail: "Manage stock locations", icon: "mapPin" },
+  { page: "transfer", label: "Stock transfer", detail: "Move stock between locations", icon: "arrowLeftRight" },
+  { page: "cheques", label: "Cheque Detail", detail: "Review payments and receipts by cheque", icon: "walletCards" },
+  { page: "reports", label: "Reports", detail: "Open business reports", icon: "report" },
+  { page: "company", label: "Company Profile", detail: "View company information", icon: "building" },
+  { page: "users", label: "User Rights", detail: "Manage office access", icon: "permissions" },
+  { page: "audit", label: "Audit Log", detail: "Review recorded activity", icon: "history" },
+  { page: "database", label: "Database Tools", detail: "Manage database backups and checks", icon: "database" },
+  { page: "settings", label: "Settings", detail: "Adjust application preferences", icon: "settings" },
+  { page: "manual", label: "Manual", detail: "Open the office guide", icon: "bookOpen" },
+  { page: "keybindings", label: "Keybindings", detail: "View keyboard shortcuts", icon: "keyboard" },
+];
 
 export function DashboardPage({
   dashboard,
@@ -29,6 +55,7 @@ export function DashboardPage({
   username,
   items,
   challans,
+  onSelectReport,
 }: {
   dashboard: Dashboard | null;
   onNavigate: (page: Page) => void;
@@ -36,9 +63,28 @@ export function DashboardPage({
   username: string;
   items: Item[];
   challans: Challan[];
+  onSelectReport: (name: string) => void;
 }) {
   const [now, setNow] = useState(() => new Date());
   const [brandDate, setBrandDate] = useState(dashboard?.today ?? "");
+  const defaultTaskPins = ["purchase", "sale", "payment", "rateList"];
+  const [pinnedTasks, setPinnedTasks] = useState<string[]>(defaultTaskPins);
+  const [pinnedSnapshot, setPinnedSnapshot] = useState<string[]>([]);
+  const [preferencesLoaded, setPreferencesLoaded] = useState(false);
+  const [preferencesOpen, setPreferencesOpen] = useState(false);
+  const [reportSelectorOpen, setReportSelectorOpen] = useState(false);
+  const [selectedReport, setSelectedReport] = useState("");
+  useEffect(() => {
+    let active = true;
+    setPreferencesLoaded(false);
+    void officeBridge.dashboard.preferences.get().then((saved) => {
+      if (!active) return;
+      setPinnedTasks(saved.pinnedTasks);
+      setPinnedSnapshot(saved.pinnedSnapshot);
+      setPreferencesLoaded(true);
+    }).catch(() => { if (active) setPreferencesLoaded(true); });
+    return () => { active = false; };
+  }, [username]);
   useEffect(() => {
     if (!brandDate && dashboard?.today) setBrandDate(dashboard.today);
   }, [brandDate, dashboard?.today]);
@@ -56,11 +102,22 @@ export function DashboardPage({
     minute: "2-digit",
   }).format(now);
   const stats = [
+    ...(allowedPages.includes("accounts") ? [{
+      label: "Total Accounts",
+      value: dashboard?.counts.accounts ?? "—",
+      icon: "bank" as Mdl2GlyphName,
+      note: "In the chart of accounts",
+    }] : []),
     ...(allowedPages.includes("items") ? [{
       label: "Total Items",
       value: dashboard?.counts.items ?? "—",
       icon: "package" as Mdl2GlyphName,
       note: "In the item list",
+    }, {
+      label: "Stock Quantity",
+      value: items.reduce((sum, item) => sum + item.stockQuantity, 0).toLocaleString(),
+      icon: "package" as Mdl2GlyphName,
+      note: "Across all items",
     }, { label: "Stock Value", value: money(items.reduce((sum, item) => sum + item.stockQuantity * item.purchaseRate, 0)), icon: "building" as Mdl2GlyphName, note: "At purchase rates" }] : []),
     ...(allowedPages.includes("sale") ? [{
       label: "Today's Sales",
@@ -78,7 +135,46 @@ export function DashboardPage({
           : money(dashboard.counts.purchasesToday),
       icon: "download" as Mdl2GlyphName,
     }] : []),
+    ...(allowedPages.includes("sale") ? [{
+      label: "Sales · last 7 days",
+      value: money(challans.filter((row) => row.type === "SALE" && row.date >= (() => { const start = new Date(now); start.setHours(0, 0, 0, 0); start.setDate(start.getDate() - 6); return `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, "0")}-${String(start.getDate()).padStart(2, "0")}`; })()).reduce((sum, row) => sum + row.total, 0)),
+      icon: "upload" as Mdl2GlyphName,
+      note: "Posted sales challans",
+    }] : []),
+    ...(allowedPages.includes("purchase") ? [{
+      label: "Purchases · last 7 days",
+      value: money(challans.filter((row) => row.type === "PURCHASE" && row.date >= (() => { const start = new Date(now); start.setHours(0, 0, 0, 0); start.setDate(start.getDate() - 6); return `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, "0")}-${String(start.getDate()).padStart(2, "0")}`; })()).reduce((sum, row) => sum + row.total, 0)),
+      icon: "download" as Mdl2GlyphName,
+      note: "Posted purchase challans",
+    }] : []),
+    ...((allowedPages.includes("sale") || allowedPages.includes("purchase")) ? [{
+      label: "Unpaid Balance",
+      value: money(challans.filter((row) => (row.type === "SALE" && allowedPages.includes("sale")) || (row.type === "PURCHASE" && allowedPages.includes("purchase"))).reduce((sum, row) => sum + (row.remainingAmount ?? 0), 0)),
+      icon: "walletCards" as Mdl2GlyphName,
+      note: "Across visible challan types",
+    }] : []),
+    ...((allowedPages.includes("sale") || allowedPages.includes("purchase")) && dashboard?.counts.challansToday != null ? [{
+      label: "Today's Challans",
+      value: dashboard.counts.challansToday,
+      icon: "report" as Mdl2GlyphName,
+      note: "Created today",
+    }] : []),
   ];
+  const snapshotInventory = [
+    ...stats.map((stat) => ({ ...stat, id: stat.label })),
+    ...(dashboard?.stockedItems != null ? [{ id: "Items in stock", label: "Items in stock", value: dashboard.stockedItems, icon: "package" as Mdl2GlyphName, note: "With a positive balance" }] : []),
+  ];
+  useEffect(() => {
+    if (preferencesLoaded && !pinnedSnapshot.length) setPinnedSnapshot(snapshotInventory.map(({ id }) => id));
+  }, [snapshotInventory.length, preferencesLoaded]);
+  useEffect(() => {
+    if (!preferencesLoaded) return;
+    void officeBridge.dashboard.preferences.save({ pinnedTasks, pinnedSnapshot } satisfies DashboardPreferences).catch(() => undefined);
+  }, [preferencesLoaded, pinnedTasks, pinnedSnapshot]);
+  const availableTasks = TASK_BUTTONS.filter(({ page }) => allowedPages.includes(page));
+  const visibleTasks = pinnedTasks.flatMap((page) => { const task = availableTasks.find((entry) => entry.page === page); return task ? [task] : []; });
+  const visibleSnapshot = pinnedSnapshot.flatMap((id) => { const value = snapshotInventory.find((entry) => entry.id === id); return value ? [value] : []; });
+  const reorder = (values: string[], dragged: string, target: string) => { const from = values.indexOf(dragged); const to = values.indexOf(target); if (from < 0 || to < 0 || from === to) return values; const next = [...values]; next.splice(from, 1); next.splice(to, 0, dragged); return next; };
   const week = Array.from({ length: 7 }, (_, index) => {
     const day = new Date(now); day.setHours(0, 0, 0, 0); day.setDate(day.getDate() - (6 - index));
     const iso = `${day.getFullYear()}-${String(day.getMonth()+1).padStart(2,'0')}-${String(day.getDate()).padStart(2,'0')}`;
@@ -103,52 +199,117 @@ export function DashboardPage({
   }
   const sortedBrandTotals = [...brandTotals.entries()].sort(([left], [right]) => left.localeCompare(right));
   return (
-    <section className="win10-page flex flex-col gap-6">
+    <section className="win10-page dashboard-page flex flex-col gap-8">
       <header className="flex flex-col justify-between gap-4 border-b border-border pb-4 sm:flex-row sm:items-end">
         <div className="min-w-0">
           <p className="text-sm text-muted-foreground">{localDate} · {localTime}</p>
-          <h1 className="font-heading mt-1 text-3xl font-semibold tracking-tight">Welcome back, {username}</h1>
+          <h1 className="font-heading mt-1 text-2xl font-semibold tracking-tight [overflow-wrap:anywhere] sm:text-3xl">Welcome back, {username}</h1>
           <p className="mt-1 text-base text-muted-foreground">What would you like to work on?</p>
         </div>
       </header>
-      <section aria-labelledby="start-work-heading" className="space-y-3">
+      <div className="dashboard-overview-grid -my-4 grid items-start gap-8">
+      <section aria-labelledby="start-work-heading" className="dashboard-quick-section min-w-0 space-y-3">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <h2 id="start-work-heading" className="text-xl font-semibold">Start with a common task</h2>
+          <Tooltip>
+            <TooltipTrigger render={<Button type="button" variant="ghost" size="icon-sm" aria-label="Customize common tasks" onClick={() => setPreferencesOpen(true)} />}><Mdl2Icon name="edit" /></TooltipTrigger>
+            <TooltipContent>Customize common tasks</TooltipContent>
+          </Tooltip>
         </div>
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          {[
-            { page: "purchase" as const, label: "New purchase", detail: "Record stock received", icon: "download" as Mdl2GlyphName },
-            { page: "sale" as const, label: "New sale", detail: "Record goods sold", icon: "upload" as Mdl2GlyphName },
-            { page: "payment" as const, label: "Payment / receipt", detail: "Record money movement", icon: "walletCards" as Mdl2GlyphName },
-          ].filter(({ page }) => allowedPages.includes(page)).map(({ page, label, detail, icon }) => (
-            <Button key={page} data-nav-page={page} data-nav-label={label} variant="outline" className="group h-auto min-h-20 justify-start gap-4 px-4 py-3 text-left" onClick={() => onNavigate(page)}>
-              <span className="grid size-10 shrink-0 place-items-center bg-muted text-foreground"><Mdl2Icon name={icon} /></span>
-              <span className="grid min-w-0 gap-1"><span className="font-semibold">{label}</span><span className="text-sm font-normal text-muted-foreground">{detail}</span></span>
-              <Mdl2Icon name="chevronRight" className="ml-auto shrink-0 text-muted-foreground" />
+        <div className="dashboard-quick-grid grid gap-2">
+        {visibleTasks.map(({ page, label, detail, icon }) => (
+            <Button key={page} draggable data-nav-page={page} data-nav-label={label} variant="outline" className="group h-auto min-h-12 justify-start gap-3 px-3 py-2 text-left" onDragStart={(event) => event.dataTransfer.setData("text/plain", page)} onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); setPinnedTasks((current) => reorder(current, event.dataTransfer.getData("text/plain"), page)); }} onClick={() => page === "reports" ? setReportSelectorOpen(true) : onNavigate(page)}>
+              <span className="grid size-8 shrink-0 place-items-center bg-muted text-foreground"><Mdl2Icon name={icon} /></span>
+              <span className="grid min-w-0 gap-0.5"><span className="font-semibold leading-tight">{label}</span><span className="text-xs font-normal leading-snug text-muted-foreground">{detail}</span></span>
+              <Mdl2Icon name="chevronRight" className="ml-auto size-4 shrink-0 text-muted-foreground" />
             </Button>
           ))}
         </div>
       </section>
-      {stats.length > 0 && <section aria-label="Office summary" className={`grid border-y border-border sm:grid-cols-2 ${stats.length >= 4 ? "xl:grid-cols-4" : "xl:grid-cols-3"}`}>
-        {stats.map(({ label, value, icon, note }, index) => (
-          <div key={label} className={`flex min-w-0 items-center gap-4 py-4 ${index > 0 ? "border-border sm:border-l sm:pl-5" : ""} ${index > 0 ? "pl-0" : ""}`}>
-            <span className="grid size-9 shrink-0 place-items-center bg-muted text-muted-foreground"><Mdl2Icon name={icon} /></span>
-            <div className="min-w-0"><p className="text-sm text-muted-foreground">{label}{note ? ` · ${note}` : " · Today"}</p><p className="mt-0.5 truncate text-xl font-semibold tabular-nums">{value}</p></div>
+      <Dialog open={reportSelectorOpen} onOpenChange={setReportSelectorOpen}>
+        <DialogContent className="p-6 sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Choose a report</DialogTitle>
+            <DialogDescription>Search for a report to open.</DialogDescription>
+          </DialogHeader>
+          <FormSelect
+            id="dashboard-report-picker"
+            value={selectedReport}
+            onChange={(report) => {
+              if (!report) return;
+              setSelectedReport(report);
+              onSelectReport(report);
+              setReportSelectorOpen(false);
+              onNavigate("reports");
+            }}
+            options={REPORT_NAMES.map((name) => ({
+              value: name,
+              label: name === "Stock Ledger" ? "Stock Movement Ledger" : name === "Stock Ledger Item Wise" ? "Item-wise Stock Balance" : name,
+            }))}
+            placeholder="Search reports"
+            ariaLabel="Choose a report"
+            clearable={false}
+            searchable
+          />
+        </DialogContent>
+      </Dialog>
+      <section aria-labelledby="office-summary-heading" className="dashboard-values min-w-0 space-y-3">
+      <div className="flex flex-wrap items-baseline gap-2">
+        <div className="min-w-0">
+          <h2 id="office-summary-heading" className="text-xl font-semibold">Office snapshot</h2>
+        </div>
+        <Tooltip>
+          <TooltipTrigger render={<Button type="button" variant="ghost" size="icon-sm" className="ml-auto" aria-label="Customize office snapshot" onClick={() => setPreferencesOpen(true)} />}><Mdl2Icon name="edit" /></TooltipTrigger>
+          <TooltipContent>Customize office snapshot</TooltipContent>
+        </Tooltip>
+      </div>
+      {visibleSnapshot.length > 0 && <div aria-label="Office summary" className="dashboard-summary-grid grid">
+        {visibleSnapshot.map(({ id, label, value, icon, note }) => (
+          <div key={id} draggable className="dashboard-summary-item flex min-w-0 items-start gap-3 py-3" onDragStart={(event) => event.dataTransfer.setData("text/plain", `snapshot:${id}`)} onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); setPinnedSnapshot((current) => reorder(current, event.dataTransfer.getData("text/plain").replace(/^snapshot:/, ""), id)); }}>
+            <span className="grid size-9 shrink-0 place-items-center bg-muted text-foreground"><Mdl2Icon name={icon} /></span>
+            <div className="min-w-0"><p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{label}</p><p className="mt-1 truncate text-xl font-semibold tabular-nums">{value}</p>{note && <p className="mt-0.5 text-xs text-muted-foreground">{note}</p>}</div>
           </div>
         ))}
-      </section>}
-      {dashboard?.stockedItems != null && (
-        <Card className="stock-summary-card -my-3 border-t-0">
-          <CardContent className="flex flex-wrap items-center justify-between gap-3 py-1">
-            <div>
-              <p className="font-medium">Items with stock</p>
-              <p className="text-sm text-muted-foreground">Distinct items with a positive recorded balance</p>
-            </div>
-            <p className="text-2xl font-semibold tabular-nums">{dashboard.stockedItems}</p>
-          </CardContent>
-        </Card>
-      )}
-      <section aria-label="Sales, purchases, and brand activity" className="grid items-start gap-4 lg:grid-cols-2">
+      </div>}
+      </section>
+      </div>
+      <Dialog open={preferencesOpen} onOpenChange={setPreferencesOpen}>
+        <DialogContent className="flex max-h-[calc(100dvh-2rem)] w-[min(54rem,calc(100vw-2rem))] flex-col gap-0 overflow-hidden p-0 sm:max-w-none">
+          <DialogHeader>
+            <DialogTitle>Customize your home page</DialogTitle>
+            <DialogDescription>Choose which shortcuts and snapshot values appear. Drag pinned entries to change their order. These choices sync with the office.</DialogDescription>
+          </DialogHeader>
+          <div className="grid min-h-0 flex-1 gap-5 px-5 py-5 sm:grid-cols-2 sm:gap-6 sm:px-6">
+            <fieldset className="grid min-h-0 grid-rows-[auto_minmax(0,1fr)] gap-2">
+              <legend className="mb-1 font-semibold">Pinned buttons</legend>
+              <div className="min-h-0 space-y-2 overflow-y-auto pr-1">
+              {[...availableTasks].sort((a,b) => (pinnedTasks.indexOf(a.page) < 0 ? Number.MAX_SAFE_INTEGER : pinnedTasks.indexOf(a.page)) - (pinnedTasks.indexOf(b.page) < 0 ? Number.MAX_SAFE_INTEGER : pinnedTasks.indexOf(b.page))).map(({ page, label, detail }) => (
+                <label key={page} draggable={pinnedTasks.includes(page)} onDragStart={(event) => event.dataTransfer.setData("text/plain", page)} onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); setPinnedTasks((current) => reorder(current, event.dataTransfer.getData("text/plain"), page)); }} className="flex cursor-grab items-start gap-3 rounded-[2px] border border-border px-3 py-2 hover:bg-muted/50">
+                  <Checkbox className="self-center" checked={pinnedTasks.includes(page)} onCheckedChange={(checked) => setPinnedTasks((current) => checked ? [...current, page] : current.filter((entry) => entry !== page))} />
+                  <span className="grid gap-0.5"><span className="font-medium">{label}</span><span className="text-xs text-muted-foreground">{detail}</span></span>
+                </label>
+              ))}
+              </div>
+            </fieldset>
+            <fieldset className="grid min-h-0 grid-rows-[auto_minmax(0,1fr)] gap-2">
+              <legend className="mb-1 font-semibold">Snapshot values</legend>
+              <div className="min-h-0 space-y-2 overflow-y-auto pr-1">
+              {[...snapshotInventory].sort((a,b) => (pinnedSnapshot.indexOf(a.id) < 0 ? Number.MAX_SAFE_INTEGER : pinnedSnapshot.indexOf(a.id)) - (pinnedSnapshot.indexOf(b.id) < 0 ? Number.MAX_SAFE_INTEGER : pinnedSnapshot.indexOf(b.id))).map(({ id, label, note }) => (
+                <label key={id} draggable={pinnedSnapshot.includes(id)} onDragStart={(event) => event.dataTransfer.setData("text/plain", `snapshot:${id}`)} onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); setPinnedSnapshot((current) => reorder(current, event.dataTransfer.getData("text/plain").replace(/^snapshot:/, ""), id)); }} className="flex cursor-grab items-start gap-3 rounded-[2px] border border-border px-3 py-2 hover:bg-muted/50">
+                  <Checkbox className="self-center" checked={pinnedSnapshot.includes(id)} onCheckedChange={(checked) => setPinnedSnapshot((current) => checked ? [...current, id] : current.filter((entry) => entry !== id))} />
+                  <span className="grid gap-0.5"><span className="font-medium">{label}</span>{note && <span className="text-xs text-muted-foreground">{note}</span>}</span>
+                </label>
+              ))}
+              </div>
+            </fieldset>
+          </div>
+          <DialogFooter className="mx-0 mb-0 rounded-none px-5 py-4 sm:px-6">
+            <Button type="button" variant="outline" onClick={() => { setPinnedTasks(defaultTaskPins); setPinnedSnapshot(snapshotInventory.map(({ id }) => id)); }}>Restore defaults</Button>
+            <Button type="button" onClick={() => setPreferencesOpen(false)}>Done</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <section aria-label="Sales, purchases, and brand activity" className="dashboard-activity-grid grid items-start gap-5">
       {(allowedPages.includes("sale") || allowedPages.includes("purchase")) && <Card size="sm">
         <CardHeader><CardTitle className="text-base">{allowedPages.includes("sale") && allowedPages.includes("purchase") ? "Sales and purchases" : allowedPages.includes("sale") ? "Sales activity" : "Purchase activity"} · last 7 days</CardTitle><CardDescription>Daily totals from posted challans.</CardDescription></CardHeader>
         <CardContent>
@@ -172,14 +333,14 @@ export function DashboardPage({
       {dashboard?.canSeeRecent && (
         <Card>
           <CardHeader>
-            <div className="flex flex-nowrap items-start justify-between gap-2">
+            <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="min-w-0 flex-1">
                 <CardTitle className="text-base">Challans by brand</CardTitle>
                 <CardDescription className="mt-1">
                   Purchase and sale amounts for the selected day.
                 </CardDescription>
               </div>
-              <div className="w-44 shrink-0">
+              <div className="w-full min-w-0 sm:w-44">
                 <label htmlFor="brand-challan-date" className="sr-only">Select challan date</label>
                 <DatePicker id="brand-challan-date" value={brandDate} onChange={setBrandDate} />
               </div>

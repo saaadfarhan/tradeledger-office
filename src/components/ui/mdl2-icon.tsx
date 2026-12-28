@@ -103,6 +103,7 @@ export const MDL2_GLYPHS = {
   calendar: CalendarRegular,
   calendarDay: CalendarDayRegular,
   cancel: DismissRegular,
+  chart: GridRegular,
   check: CheckmarkRegular,
   checkCircle: CheckmarkCircleRegular,
   checkboxChecked: CheckboxCheckedRegular,

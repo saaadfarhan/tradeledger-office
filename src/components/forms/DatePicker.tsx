@@ -99,6 +99,7 @@ export function DatePicker({
                   tabIndex={0}
                   aria-label="Clear date"
                   title="Clear date"
+                  onMouseDown={(event) => event.preventDefault()}
                   onClick={(event) => {
                     event.stopPropagation();
                     onChange("");

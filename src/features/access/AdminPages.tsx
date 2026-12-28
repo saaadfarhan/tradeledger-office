@@ -1016,14 +1016,6 @@ export function AuditLogPage({
       <PageHeader
         title="Audit Log"
         description="Recent sign-ins and data changes recorded in this office database."
-        actions={
-          <Input
-            className="w-56"
-            placeholder="Filter audit entries"
-            value={filter}
-            onChange={(event) => setFilter(event.target.value)}
-          />
-        }
         commandBar={{
           showLabels: true,
           primary: [
@@ -1045,6 +1037,9 @@ export function AuditLogPage({
         <TabsTrigger value="dependencies">Data dependencies</TabsTrigger>
       </TabsList>
       <TabsContent value="changes" className="mt-0">
+      <div className="mb-3 flex justify-end">
+        <Input className="w-56" placeholder="Filter audit entries" value={filter} onChange={(event) => setFilter(event.target.value)} />
+      </div>
       <Card>
         <CardContent className="p-4 sm:p-5">
           <div className="overflow-x-auto">
@@ -1089,6 +1084,9 @@ export function AuditLogPage({
       </Card>
       </TabsContent>
       <TabsContent value="dependencies" className="mt-0">
+        <div className="mb-3 flex justify-end">
+          <Input className="w-56" placeholder="Filter dependencies" value={filter} onChange={(event) => setFilter(event.target.value)} />
+        </div>
         <Card>
           <CardHeader>
             <CardTitle>Data dependency audit</CardTitle>
@@ -1099,7 +1097,7 @@ export function AuditLogPage({
               <Table>
                 <TableHeader><TableRow><TableHead>Dependent data</TableHead><TableHead>References</TableHead><TableHead>Relationship</TableHead><TableHead>Current behavior</TableHead><TableHead className="text-right">Rows</TableHead><TableHead className="text-right">Resolved</TableHead></TableRow></TableHeader>
                 <TableBody>
-                  {dependencies.map((dependency, index) => <TableRow key={`${dependency.sourceTable}.${dependency.sourceField}-${dependency.targetTable}-${index}`}>
+                  {dependencies.filter((dependency) => `${dependency.sourceTable} ${dependency.sourceField} ${dependency.targetTable} ${dependency.targetField} ${dependency.kind} ${dependency.behavior}`.toLowerCase().includes(filter.toLowerCase())).map((dependency, index) => <TableRow key={`${dependency.sourceTable}.${dependency.sourceField}-${dependency.targetTable}-${index}`}>
                     <TableCell className="font-medium">{dependency.sourceTable}.{dependency.sourceField}</TableCell>
                     <TableCell>{dependency.targetTable}.{dependency.targetField}</TableCell>
                     <TableCell><Badge variant="secondary">{dependency.kind}</Badge></TableCell>
@@ -1107,7 +1105,7 @@ export function AuditLogPage({
                     <TableCell className="text-right tabular-nums">{dependency.count}</TableCell>
                     <TableCell className="text-right tabular-nums">{dependency.resolvedCount}</TableCell>
                   </TableRow>)}
-                  {!dependencies.length && <TableRow><TableCell colSpan={6} className="h-24 text-center text-muted-foreground">No data relationships found.</TableCell></TableRow>}
+                  {!dependencies.filter((dependency) => `${dependency.sourceTable} ${dependency.sourceField} ${dependency.targetTable} ${dependency.targetField} ${dependency.kind} ${dependency.behavior}`.toLowerCase().includes(filter.toLowerCase())).length && <TableRow><TableCell colSpan={6} className="h-24 text-center text-muted-foreground">{filter ? "No dependencies match that filter." : "No data relationships found."}</TableCell></TableRow>}
                 </TableBody>
               </Table>
             </div>

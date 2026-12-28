@@ -448,7 +448,7 @@ fn serve_rpc_request(stream: &mut openssl::ssl::SslStream<TcpStream>, db: &Arc<M
   if let Some(required)=permission { if !required.is_empty() && !session.permissions.iter().any(|p| required.contains(&p.as_str())) { return rpc_send(stream,403,serde_json::json!({"error":"Your account does not have permission for this operation"})); } }
   if let Ok(mut map)=sessions.lock(){map.insert(token.clone(),(session.clone(),session_device,now_ms()+28_800_000));}
   let result = rpc_dispatch(&channel, &args, &session, db,admin_unlocks,app);
-  match result { Ok(value)=>{if matches!(channel.as_str(),"company:save"|"users:save"|"users:remove"|"devices:create"|"devices:revoke"|"presets:save"|"presets:remove"|"security:configure-admin-tools-password"|"accounts:save"|"accounts:remove"|"items:save"|"items:remove"|"items:attribute:add"|"items:brand:usage"|"items:brand:rename"|"items:brand:delete"|"items:category:save"|"items:category:rename"|"items:category:delete"|"items:unit:rename"|"items:unit:delete"|"challans:post"|"challans:update"|"challans:remove"|"cheques:save"|"cheques:remove"|"vouchers:save"|"vouchers:remove"|"stock:opening:add"|"stock:opening:update"|"stock:opening:remove"|"stock:transfer"|"stock:transfer:update"|"stock:transfer:remove"|"locations:save"|"locations:remove"){let _=app.emit("sync:data-changed",());}if channel=="auth:logout"{if let Ok(mut map)=sessions.lock(){map.remove(&token);}}rpc_send(stream,200,serde_json::json!({"value":value}));}, Err(error)=>rpc_send(stream,400,serde_json::json!({"error":error})) }
+  match result { Ok(value)=>{if matches!(channel.as_str(),"company:save"|"users:save"|"users:remove"|"devices:create"|"devices:revoke"|"presets:save"|"presets:remove"|"dashboard:preferences:save"|"security:configure-admin-tools-password"|"accounts:save"|"accounts:remove"|"items:save"|"items:remove"|"items:attribute:add"|"items:brand:usage"|"items:brand:rename"|"items:brand:delete"|"items:category:save"|"items:category:rename"|"items:category:delete"|"items:unit:rename"|"items:unit:delete"|"challans:post"|"challans:update"|"challans:remove"|"cheques:save"|"cheques:remove"|"vouchers:save"|"vouchers:remove"|"stock:opening:add"|"stock:opening:update"|"stock:opening:remove"|"stock:transfer"|"stock:transfer:update"|"stock:transfer:remove"|"locations:save"|"locations:remove"){let _=app.emit("sync:data-changed",());}if channel=="auth:logout"{if let Ok(mut map)=sessions.lock(){map.remove(&token);}}rpc_send(stream,200,serde_json::json!({"value":value}));}, Err(error)=>rpc_send(stream,400,serde_json::json!({"error":error})) }
 }
 fn rpc_device_registered(db:&Arc<Mutex<Connection>>,device_id:&str,fingerprint:&str)->bool{let normalized=fingerprint.chars().filter(|c|*c!=':').collect::<String>().to_ascii_lowercase();let Ok(conn)=db.lock() else{return false};conn.query_row("SELECT EXISTS(SELECT 1 FROM authorized_devices WHERE device_id=?1 AND lower(replace(certificate_fingerprint,':',''))=?2 AND COALESCE(revoked_at,'')='')",[device_id,normalized.as_str()],|r|r.get::<_,i64>(0)).map(|value|value!=0).unwrap_or(false)}
 fn rpc_refresh_session(db:&Arc<Mutex<Connection>>,mut session:OfficeSession)->Option<OfficeSession>{let refreshed=db.lock().ok()?.query_row("SELECT permissions,is_admin FROM users WHERE username=?1",[&session.username],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?))).optional().ok().flatten()?;session.permissions=normalize_permissions(refreshed.0);session.is_administrator=refreshed.1!=0;Some(session)}
@@ -495,6 +495,7 @@ fn rpc_permission(channel: &str, args: &[serde_json::Value], db: &Arc<Mutex<Conn
   "audit:dependencies"=>vec!["Audit Log"],
   "auth:logout"=>vec![],
   "dashboard:get"=>vec!["Overview"],
+  "dashboard:preferences:get"|"dashboard:preferences:save"=>vec!["Overview"],
   "company:get"|"company:logo"=>vec!["Company Profile","Purchase Challans","Sale Challans","Journal Voucher","Payment / Receipt","Payment / Receipt (view only)","Reports"],
   "ids:next"=>match args.first().and_then(|v|v.as_str()).unwrap_or("") { "account"=>vec!["Chart of Accounts"],"item"=>vec!["Items"],"purchaseChallan"=>vec!["Purchase Challans"],"saleChallan"=>vec!["Sale Challans"],"cheque"=>vec!["Cheque Detail","Journal Voucher"],"transfer"=>vec!["Transfer"],"voucher"=>vec!["Journal Voucher","Payment / Receipt"],_=>return None },
   "items:list"=>vec!["Items","Purchase Challans","Sale Challans","Reports"],
@@ -549,6 +550,8 @@ fn rpc_dispatch(channel:&str,args:&[serde_json::Value],session:&OfficeSession,db
   if channel=="auth:logout"{let conn=db.lock().map_err(|e|e.to_string())?;conn.execute("INSERT INTO audit_events(event_time,username,action,details) VALUES(strftime('%Y-%m-%dT%H:%M:%fZ','now'),?1,'LOGOUT',?1)",[&session.username]).map_err(|e|e.to_string())?;return Ok(serde_json::Value::Null)}
   if channel == "audit:dependencies" { return serde_json::to_value(audit_dependencies_impl(&OfficeDb(db.clone()))?).map_err(|e|e.to_string()); }
   if channel == "dashboard:get" { return serde_json::to_value(dashboard_get_impl(&OfficeDb(db.clone()), &session.permissions)?).map_err(|e|e.to_string()); }
+  if channel == "dashboard:preferences:get" { let conn=db.lock().map_err(|e|e.to_string())?; let row:Option<(String,String)>=conn.query_row("SELECT pinned_tasks,pinned_snapshot FROM dashboard_preferences WHERE username=?1",[&session.username],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|e|e.to_string())?; let (tasks,snapshot)=row.unwrap_or_else(||("[\"purchase\",\"sale\",\"payment\",\"rateList\"]".into(),"[]".into())); return Ok(serde_json::json!({"pinnedTasks":serde_json::from_str::<Vec<String>>(&tasks).unwrap_or_default(),"pinnedSnapshot":serde_json::from_str::<Vec<String>>(&snapshot).unwrap_or_default()})); }
+  if channel == "dashboard:preferences:save" { let value:serde_json::Value=rpc_decode_arg(args,0,"Dashboard preferences are required")?; let tasks=value.get("pinnedTasks").and_then(|v|v.as_array()).ok_or("Pinned pages must be a list")?; let snapshot=value.get("pinnedSnapshot").and_then(|v|v.as_array()).ok_or("Pinned values must be a list")?; if tasks.iter().chain(snapshot).any(|entry|!entry.is_string()){return Err("Pinned entries must be text values".into());} let tasks=serde_json::to_string(tasks).map_err(|e|e.to_string())?;let snapshot=serde_json::to_string(snapshot).map_err(|e|e.to_string())?;let conn=db.lock().map_err(|e|e.to_string())?;conn.execute("INSERT INTO dashboard_preferences(username,pinned_tasks,pinned_snapshot) VALUES(?1,?2,?3) ON CONFLICT(username) DO UPDATE SET pinned_tasks=excluded.pinned_tasks,pinned_snapshot=excluded.pinned_snapshot",rusqlite::params![session.username,tasks,snapshot]).map_err(|e|e.to_string())?;return Ok(serde_json::json!({"pinnedTasks":serde_json::from_str::<Vec<String>>(&tasks).unwrap_or_default(),"pinnedSnapshot":serde_json::from_str::<Vec<String>>(&snapshot).unwrap_or_default()})); }
   if channel == "company:get" { return serde_json::to_value(company_get_impl(&OfficeDb(db.clone()))?).map_err(|e|e.to_string()); }
   if channel == "company:logo" { return serde_json::to_value(company_logo_impl(&OfficeDb(db.clone()))?).map_err(|e|e.to_string()); }
   if channel == "ids:next" { return ids_next_impl(args.first().and_then(|v|v.as_str()).ok_or("ID type is required")?.to_owned(), &OfficeDb(db.clone())).map(serde_json::Value::String); }
@@ -887,6 +890,7 @@ fn initialize_db(connection: &Connection) -> Result<(), String> {
        purchase_rate NUMERIC NOT NULL DEFAULT 0, brand TEXT NOT NULL DEFAULT '', category TEXT NOT NULL DEFAULT ''
      );
      CREATE TABLE IF NOT EXISTS users (username TEXT PRIMARY KEY, password_hash TEXT NOT NULL DEFAULT '', permissions TEXT NOT NULL DEFAULT '', is_admin INTEGER NOT NULL DEFAULT 0, mac_address TEXT NOT NULL DEFAULT '');
+     CREATE TABLE IF NOT EXISTS dashboard_preferences (username TEXT PRIMARY KEY, pinned_tasks TEXT NOT NULL DEFAULT '[]', pinned_snapshot TEXT NOT NULL DEFAULT '[]');
      CREATE TABLE IF NOT EXISTS app_security (id INTEGER PRIMARY KEY CHECK(id=1), admin_tools_password_hash TEXT NOT NULL DEFAULT '');
      INSERT OR IGNORE INTO app_security(id, admin_tools_password_hash) VALUES (1, '');
      CREATE TABLE IF NOT EXISTS authorized_devices (device_id TEXT PRIMARY KEY, username TEXT NOT NULL, name TEXT NOT NULL, certificate_fingerprint TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, revoked_at TEXT NOT NULL DEFAULT '');
@@ -929,7 +933,7 @@ fn initialize_db(connection: &Connection) -> Result<(), String> {
     ("accounts", "parent_code", "TEXT"), ("accounts", "opening_balance", "NUMERIC NOT NULL DEFAULT 0"),
     ("accounts", "opening_balance_side", "TEXT NOT NULL DEFAULT 'DEBIT'"), ("accounts", "phone_no", "TEXT NOT NULL DEFAULT ''"),
     ("accounts", "ntn_number", "TEXT NOT NULL DEFAULT ''"), ("accounts", "mobile_no", "TEXT NOT NULL DEFAULT ''"),
-    ("accounts", "gst_no", "TEXT NOT NULL DEFAULT ''"), ("accounts", "address", "TEXT NOT NULL DEFAULT ''"), ("accounts", "bank_name", "TEXT NOT NULL DEFAULT ''"), ("accounts", "bank_branch", "TEXT NOT NULL DEFAULT ''"), ("accounts", "system_managed", "INTEGER NOT NULL DEFAULT 0"),
+    ("accounts", "gst_no", "TEXT NOT NULL DEFAULT ''"), ("accounts", "account_type", "TEXT NOT NULL DEFAULT 'UNCLASSIFIED'"), ("accounts", "party_type", "TEXT NOT NULL DEFAULT ''"), ("accounts", "cash_bank", "TEXT NOT NULL DEFAULT ''"), ("accounts", "address", "TEXT NOT NULL DEFAULT ''"), ("accounts", "bank_name", "TEXT NOT NULL DEFAULT ''"), ("accounts", "bank_branch", "TEXT NOT NULL DEFAULT ''"), ("accounts", "system_managed", "INTEGER NOT NULL DEFAULT 0"),
     ("banks", "account_number", "TEXT"), ("banks", "opening_balance", "NUMERIC NOT NULL DEFAULT 0"),
     ("banks", "address", "TEXT"), ("banks", "phone", "TEXT"), ("banks", "ledger_account_code", "TEXT NOT NULL DEFAULT ''"),
     ("cheques", "bank_code", "TEXT NOT NULL DEFAULT ''"), ("cheques", "bank_account_number", "TEXT NOT NULL DEFAULT ''"), ("cheques", "cheque_date", "TEXT NOT NULL DEFAULT ''"),
@@ -1137,22 +1141,149 @@ async fn company_path_for_file(app: tauri::AppHandle) -> Result<Option<String>, 
 
 #[derive(Deserialize)]
 #[serde(rename_all="camelCase")]
-struct ReportCriteria { from:String, to:String, filter:String, party:String, item:String, location:String, brand:String, category:String }
+struct ReportCriteria { from:String, to:String, filter:String, party:String, #[serde(default)] account:String, item:String, location:String, brand:String, category:String }
 fn report_contains(haystack:&str, needle:&str)->bool { needle.trim().is_empty() || haystack.to_lowercase().contains(&needle.trim().to_lowercase()) }
+
+struct YearlyAccount { code:String, description:String, parent_code:Option<String>, opening_balance:f64, opening_balance_side:String, account_type:String, party_type:String }
+fn yearly_month_end(year:i32, month:u32)->String {
+  let leap=(year%4==0&&year%100!=0)||year%400==0;
+  let days=match month {1|3|5|7|8|10|12=>31,4|6|9|11=>30,2=>if leap{29}else{28},_=>30};
+  format!("{year:04}-{month:02}-{days:02}")
+}
+fn yearly_month_has_data(conn:&Connection, year:i32, month:u32)->Result<bool,String> {
+  let prefix=format!("{year:04}-{month:02}");
+  let has=conn.query_row("SELECT EXISTS(SELECT 1 FROM vouchers WHERE substr(date,1,7)=?1) OR EXISTS(SELECT 1 FROM challans WHERE substr(date,1,7)=?1) OR EXISTS(SELECT 1 FROM stock_movements WHERE substr(date,1,7)=?1) OR EXISTS(SELECT 1 FROM cheques WHERE substr(COALESCE(cleared_date,''),1,7)=?1 OR substr(COALESCE(cheque_date,''),1,7)=?1)",[&prefix],|r|r.get::<_,bool>(0)).map_err(|e|e.to_string())?;
+  Ok(has)
+}
+fn yearly_account_balance_as_of(conn:&Connection, account:&YearlyAccount, as_of:&str, purchase_code:Option<&str>, sales_code:Option<&str>)->Result<f64,String> {
+  let opening=if account.opening_balance_side=="CREDIT"{-account.opening_balance}else{account.opening_balance};
+  let vouchers:f64=conn.query_row("SELECT COALESCE(SUM(vl.debit-vl.credit),0) FROM voucher_lines vl JOIN vouchers v ON v.number=vl.voucher_number WHERE vl.account_code=?1 AND v.date<=?2",rusqlite::params![&account.code,as_of],|r|r.get(0)).map_err(|e|e.to_string())?;
+  let purchase_moves:f64=if purchase_code==Some(account.code.as_str()){conn.query_row("SELECT COALESCE(SUM(total),0) FROM challans WHERE type='PURCHASE' AND COALESCE(voucher_number,'')='' AND date<=?1",[as_of],|r|r.get(0)).map_err(|e|e.to_string())?}else{0.0};
+  let sales_moves:f64=if sales_code==Some(account.code.as_str()){-conn.query_row::<f64,_,_>("SELECT COALESCE(SUM(total),0) FROM challans WHERE type='SALE' AND COALESCE(voucher_number,'')='' AND date<=?1",[as_of],|r|r.get(0)).map_err(|e|e.to_string())?}else{0.0};
+  let party_moves:f64=conn.query_row("SELECT COALESCE(SUM(CASE WHEN type='PURCHASE' THEN -total ELSE total END),0) FROM challans WHERE party=?1 AND COALESCE(voucher_number,'')='' AND date<=?2",rusqlite::params![&account.code,as_of],|r|r.get(0)).map_err(|e|e.to_string())?;
+  let cheque_moves:f64=conn.query_row("SELECT COALESCE(SUM(CASE WHEN direction='PAYMENT' AND party=?1 THEN amount WHEN direction='RECEIPT' AND party=?1 THEN -amount WHEN direction='PAYMENT' AND bank_account_code=?1 THEN -amount WHEN direction='RECEIPT' AND bank_account_code=?1 THEN amount ELSE 0 END),0) FROM cheques WHERE status='CLEARED' AND direction IN ('PAYMENT','RECEIPT') AND cleared_date<>'' AND cleared_date<=?2 AND (party=?1 OR bank_account_code=?1)",rusqlite::params![&account.code,as_of],|r|r.get(0)).map_err(|e|e.to_string())?;
+  Ok(opening+vouchers+purchase_moves+sales_moves+party_moves+cheque_moves)
+}
+fn yearly_account_kind(accounts:&[YearlyAccount], by_code:&HashMap<String,usize>, index:usize, sales_parties:&HashSet<String>, purchase_parties:&HashSet<String>)->(i8,bool) {
+  let account=&accounts[index];
+  let own=account.description.trim().to_lowercase();
+  let mut path=Vec::<String>::new();let mut party_group=false;let mut current=Some(index);let mut guard=0;
+  while let Some(i)=current {if guard>32{break;}guard+=1;let a=&accounts[i];let label=a.description.trim().to_lowercase();if label=="party"||label=="parties"{party_group=true;}path.push(label);current=a.parent_code.as_ref().and_then(|p|by_code.get(p)).copied();}
+  let path_text=path.join(" ");
+  let meta=format!("{} {} {}",path_text,account.account_type.to_lowercase(),account.party_type.to_lowercase());
+  let receivable=["receiv","reciev","debtor","customer"].iter().any(|term|meta.contains(term))||own=="ar"||own=="a/r"||meta.contains("a/r");
+  let payable=["payable","creditor","supplier","vender","vendor"].iter().any(|term|meta.contains(term))||own=="ap"||own=="a/p"||meta.contains("a/p");
+  let code=account.code.trim().to_uppercase();
+  if receivable{return (1,party_group)}
+  if payable{return (-1,party_group)}
+  if code.starts_with("CUS")||code.starts_with("CUST"){return (1,party_group)}
+  if code.starts_with("SUP")||code.starts_with("VEND")||code.starts_with("VEN"){return (-1,party_group)}
+  if party_group {
+    let party_type=account.party_type.trim().to_lowercase();let account_type=account.account_type.trim().to_uppercase();
+    if party_type.contains("customer")||account_type=="ASSET"{return (1,party_group)}
+    if party_type.contains("supplier")||party_type.contains("vendor")||account_type=="LIABILITY"{return (-1,party_group)}
+    let is_sale=sales_parties.contains(&account.code);let is_purchase=purchase_parties.contains(&account.code);
+    if is_sale&&!is_purchase{return (1,party_group)}
+    if is_purchase&&!is_sale{return (-1,party_group)}
+  }
+  (0,party_group)
+}
+fn yearly_stock_by_brand_as_of(conn:&Connection, as_of:&str)->Result<Vec<(String,f64,f64)>,String> {
+  struct Lot { qty:f64, cost:f64, brand:String }
+  let mut q=conn.prepare("SELECT m.date,m.id,m.document,m.type,m.item_code,m.location,m.quantity,m.rate,m.brand,m.category,COALESCE((SELECT cl.purchase_rate FROM challan_lines cl WHERE cl.challan_number=m.document AND cl.item_code=m.item_code ORDER BY cl.line_number LIMIT 1),0),COALESCE((SELECT cl.rate FROM challan_lines cl WHERE cl.challan_number=m.document AND cl.item_code=m.item_code ORDER BY cl.line_number LIMIT 1),0),COALESCE((SELECT cl.brand FROM challan_lines cl WHERE cl.challan_number=m.document AND cl.item_code=m.item_code ORDER BY cl.line_number LIMIT 1),''),COALESCE((SELECT cl.category FROM challan_lines cl WHERE cl.challan_number=m.document AND cl.item_code=m.item_code ORDER BY cl.line_number LIMIT 1),''),COALESCE(i.purchase_rate,0),(SELECT brand FROM item_brand_assignments WHERE item_code=m.item_code ORDER BY brand COLLATE NOCASE LIMIT 1) FROM stock_movements m LEFT JOIN items i ON i.code=m.item_code WHERE m.date<=?1 ORDER BY m.date,m.id").map_err(|e|e.to_string())?;
+  let moves=q.query_map([as_of],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?,r.get::<_,f64>(6)?,r.get::<_,f64>(7)?,r.get::<_,String>(8)?,r.get::<_,String>(9)?,r.get::<_,f64>(10)?,r.get::<_,f64>(11)?,r.get::<_,String>(12)?,r.get::<_,String>(13)?,r.get::<_,f64>(14)?,r.get::<_,Option<String>>(15)?.unwrap_or_default()))).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
+  let mut queues=HashMap::<String,Vec<Lot>>::new();let mut transfers=HashMap::<String,f64>::new();
+  for m in &moves {let key=format!("{}\0{}",m.4,m.5);if m.6>0.0 {let tk=format!("{}\0{}",m.2,m.4);let raw=if m.7>0.0{m.7}else if m.3=="TRANSFER IN"{transfers.get(&tk).copied().unwrap_or(m.14)}else if m.10>0.0{m.10}else if m.11>0.0{m.11}else{m.14};let brand=if !m.12.trim().is_empty(){m.12.trim().to_owned()}else if !m.8.trim().is_empty(){m.8.trim().to_owned()}else{m.15.trim().to_owned()};queues.entry(key).or_default().push(Lot{qty:m.6,cost:raw,brand});}else if m.6<0.0&&(m.3=="SALE"||m.3=="TRANSFER OUT"){let mut left=m.6.abs();let mut used=0.0;let mut amount=0.0;if let Some(queue)=queues.get_mut(&key){for lot in queue.iter_mut(){let n=left.min(lot.qty);if n<=1e-8{break;}lot.qty-=n;left-=n;used+=n;amount+=n*lot.cost;if left<=1e-8{break;}}}if m.3=="TRANSFER OUT"&&used>1e-8{transfers.insert(format!("{}\0{}",m.2,m.4),amount/used);}}}
+  let mut brand_totals=HashMap::<String,(f64,f64)>::new();for lots in queues.values(){for lot in lots{if lot.qty>1e-8{let total=brand_totals.entry(lot.brand.trim().to_owned()).or_default();total.0+=lot.qty;total.1+=lot.qty*lot.cost;}}}
+  let mut result=brand_totals.into_iter().map(|(brand,(quantity,amount))|(brand,quantity,amount)).collect::<Vec<_>>();result.sort_by(|a,b|a.0.to_lowercase().cmp(&b.0.to_lowercase()));Ok(result)
+}
 fn reports_run_impl(name:&str, criteria:ReportCriteria, db:&OfficeDb)->Result<serde_json::Value,String>{
   let conn=db.0.lock().map_err(|e|e.to_string())?;
   let mut rows=Vec::<serde_json::Value>::new();
   let columns:Vec<&str>=match name {
     "Party Wise Item Detail"=>vec!["Party","Brand","Category","Item","Type","Ref #","Date","Quantity","Rate list","Discount %","Amount"],
     "Aging Report"=>vec!["Party","Total","Paid","Remaining"],
+    "Account Activity Summary"=>vec!["A/C Code","Description","Balance","Last Payment Date","Last Payment Amount","Last Sale/Purchase Ref #","Last Sale/Purchase Date","Last Sale/Purchase Amount"],
     "Party Ledger"=>vec!["Date","Party","Document No.","Description","Cheque number","Cheque date","Debit","Credit","Balance"],
+    "Parchi Statement"=>vec!["Date","Description","Amount","Cheque #","Cheque date"],
     "Stock Ledger"=>{let mut c=vec!["Date","Document No."];if criteria.brand.is_empty(){c.push("Brand")}if criteria.category.is_empty(){c.push("Category")}c.extend(["Item","Location","Quantity In","Quantity Out","Final Quantity"]);if criteria.party.is_empty(){c.push("Party")}c.push("Rate");c},
     "Stock Ledger Item Wise"=>{let mut c=vec![];if criteria.brand.is_empty(){c.push("Brand")}if criteria.category.is_empty(){c.push("Category")}c.extend(["Item Code","Description","Type","Document No.","Location","Balance Qty","Cost Price","Rate List","Discount %","Amount"]);c},
     "Stock Valuation Summary"=>vec!["Brand","Category","Item","Rate list","Location","Quantity","Cost","Amount","Discount %"],
     "Sales Profitability Report"=>vec!["Date","Ref #","Purchase amount","Sale amount","Profit","Profit %"],
+    "Yearly Report"=>vec!["Month","Total","Monthly"],
     _=>return Err("This report is using the compatibility report builder".into()),
   };
-  if name=="Party Ledger" {
+  if name=="Yearly Report" {
+    let month_source=if !criteria.from.trim().is_empty(){criteria.from.trim().to_owned()}else if !criteria.to.trim().is_empty(){criteria.to.trim().to_owned()}else{conn.query_row("SELECT strftime('%Y-%m','now','localtime')",[],|r|r.get::<_,String>(0)).map_err(|e|e.to_string())?};
+    let mut parts=month_source.split('-');
+    let year:i32=parts.next().and_then(|v|v.parse().ok()).ok_or("Report month is invalid")?;
+    let selected_month:u32=parts.next().and_then(|v|v.parse().ok()).ok_or("Report month is invalid")?;
+    if !(1..=12).contains(&selected_month){return Err("Report month is invalid".into())}
+    let accounts={let mut q=conn.prepare("SELECT code,description,parent_code,opening_balance,opening_balance_side,account_type,party_type FROM accounts ORDER BY rowid").map_err(|e|e.to_string())?;q.query_map([],|r|Ok(YearlyAccount{code:r.get(0)?,description:r.get(1)?,parent_code:r.get(2)?,opening_balance:r.get(3)?,opening_balance_side:r.get(4)?,account_type:r.get(5)?,party_type:r.get(6)?})).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?};
+    let by_code:HashMap<String,usize>=accounts.iter().enumerate().map(|(i,a)|(a.code.clone(),i)).collect();
+    let sales_parties={let mut s=HashSet::new();let mut q=conn.prepare("SELECT DISTINCT party FROM challans WHERE type='SALE'").map_err(|e|e.to_string())?;let values=q.query_map([],|r|r.get::<_,String>(0)).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;for value in values{s.insert(value);}s};
+    let purchase_parties={let mut s=HashSet::new();let mut q=conn.prepare("SELECT DISTINCT party FROM challans WHERE type='PURCHASE'").map_err(|e|e.to_string())?;let values=q.query_map([],|r|r.get::<_,String>(0)).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;for value in values{s.insert(value);}s};
+    let kinds:Vec<(i8,bool)>=accounts.iter().enumerate().map(|(i,_)|yearly_account_kind(&accounts,&by_code,i,&sales_parties,&purchase_parties)).collect();
+    let purchase_code:Option<String>=conn.query_row("SELECT code FROM accounts WHERE description LIKE '%purchase%' ORDER BY rowid LIMIT 1",[],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
+    let sales_code:Option<String>=conn.query_row("SELECT code FROM accounts WHERE description LIKE '%sales%' ORDER BY rowid LIMIT 1",[],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
+    let months=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+    let mut previous_net=0.0;let mut previous_has_data=false;let mut monthly_total=0.0;
+    for month in 1..=12u32 {
+      let as_of=yearly_month_end(year,month);
+      let has_data=yearly_month_has_data(&conn,year,month)?;
+      let mut receivable=0.0;let mut payable=0.0;
+      for (index,account) in accounts.iter().enumerate(){let (kind,party_group)=kinds[index];if kind==0&&!party_group{continue;}let balance=yearly_account_balance_as_of(&conn,account,&as_of,purchase_code.as_deref(),sales_code.as_deref())?;if kind==1{receivable+=balance;}else if kind==-1{payable-=balance;}else if party_group{if balance>0.0{receivable+=balance;}else{payable-=balance;}}}
+      let brand_stock=yearly_stock_by_brand_as_of(&conn,&as_of)?;
+      let stock=brand_stock.iter().map(|entry|entry.2).sum::<f64>();
+      let total=receivable+stock;let net_pf=total-payable;
+      let previous=if month==1||!previous_has_data{0.0}else{previous_net};
+      let monthly=if has_data{net_pf-previous}else{0.0};
+      if has_data{monthly_total+=monthly;}
+      rows.push(serde_json::json!({"__month":format!("{year:04}-{month:02}"),"Month":format!("{}-{:02}",months[(month-1) as usize],year.rem_euclid(100)),"Total":if has_data{serde_json::json!(net_pf)}else{serde_json::Value::Null},"Monthly":if has_data{serde_json::json!(monthly)}else{serde_json::Value::Null},"__receivable":receivable,"__stock":stock,"__brandStock":brand_stock.iter().map(|(brand,quantity,amount)|serde_json::json!({"brand":brand,"quantity":quantity,"amount":amount})).collect::<Vec<_>>(),"__total":total,"__payable":payable,"__netPf":net_pf,"__hasData":if has_data{1}else{0}}));
+      if has_data{previous_net=net_pf;previous_has_data=true;}else{previous_net=0.0;previous_has_data=false;}
+    }
+    for row in &mut rows{if let Some(object)=row.as_object_mut(){object.insert("__monthlyTotal".into(),serde_json::json!(monthly_total));}}
+    return Ok(serde_json::json!({"columns":columns,"rows":rows}));
+  } else if name=="Account Activity Summary" {
+    let accounts={let mut q=conn.prepare("SELECT code,description,parent_code,opening_balance,opening_balance_side,account_type,party_type FROM accounts ORDER BY rowid").map_err(|e|e.to_string())?;q.query_map([],|r|Ok(YearlyAccount{code:r.get(0)?,description:r.get(1)?,parent_code:r.get(2)?,opening_balance:r.get(3)?,opening_balance_side:r.get(4)?,account_type:r.get(5)?,party_type:r.get(6)?})).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?};
+    let mut selected=HashSet::<String>::new();
+    if !criteria.account.is_empty(){selected.insert(criteria.account.clone());let mut changed=true;while changed{changed=false;for account in &accounts{if let Some(parent)=&account.parent_code{if selected.contains(parent)&&!selected.contains(&account.code){selected.insert(account.code.clone());changed=true;}}}}}
+    let purchase_code:Option<String>=conn.query_row("SELECT code FROM accounts WHERE description LIKE '%purchase%' ORDER BY rowid LIMIT 1",[],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
+    let sales_code:Option<String>=conn.query_row("SELECT code FROM accounts WHERE description LIKE '%sales%' ORDER BY rowid LIMIT 1",[],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
+    fn consider_payment(best:&mut Option<(String,String,String,f64)>,date:String,doc:String,reference:String,amount:f64){
+      let replace=best.as_ref().map(|(best_date,best_doc,_,_)|date>*best_date||(date==*best_date&&doc>*best_doc)).unwrap_or(true);
+      if replace{*best=Some((date,doc,reference,amount));}
+    }
+    let mut ordered:Vec<&YearlyAccount>=accounts.iter().collect();
+    ordered.sort_by(|a,b|a.code.to_lowercase().cmp(&b.code.to_lowercase()).then(a.code.cmp(&b.code)));
+    for account in ordered {
+      if !criteria.account.is_empty()&&!selected.contains(&account.code){continue;}
+      if !report_contains(&format!("{} {}",account.code,account.description),&criteria.filter){continue;}
+      let opening=if account.opening_balance_side=="CREDIT"{-account.opening_balance}else{account.opening_balance};
+      let voucher_balance:f64=conn.query_row("SELECT COALESCE(SUM(vl.debit-vl.credit),0) FROM voucher_lines vl JOIN vouchers v ON v.number=vl.voucher_number WHERE vl.account_code=?1 AND (?2='' OR v.date<=?2)",rusqlite::params![&account.code,&criteria.to],|r|r.get(0)).map_err(|e|e.to_string())?;
+      let purchase_moves:f64=if purchase_code.as_deref()==Some(account.code.as_str()){conn.query_row("SELECT COALESCE(SUM(total),0) FROM challans WHERE type='PURCHASE' AND COALESCE(voucher_number,'')='' AND (?1='' OR date<=?1)",rusqlite::params![&criteria.to],|r|r.get(0)).map_err(|e|e.to_string())?}else{0.0};
+      let sales_moves:f64=if sales_code.as_deref()==Some(account.code.as_str()){-conn.query_row::<f64,_,_>("SELECT COALESCE(SUM(total),0) FROM challans WHERE type='SALE' AND COALESCE(voucher_number,'')='' AND (?1='' OR date<=?1)",rusqlite::params![&criteria.to],|r|r.get(0)).map_err(|e|e.to_string())?}else{0.0};
+      let party_moves:f64=conn.query_row("SELECT COALESCE(SUM(CASE WHEN type='PURCHASE' THEN -total ELSE total END),0) FROM challans WHERE party=?1 AND COALESCE(voucher_number,'')='' AND (?2='' OR date<=?2)",rusqlite::params![&account.code,&criteria.to],|r|r.get(0)).map_err(|e|e.to_string())?;
+      let cheque_balance:f64=conn.query_row("SELECT COALESCE(SUM(CASE WHEN direction='PAYMENT' AND party=?1 THEN amount WHEN direction='RECEIPT' AND party=?1 THEN -amount WHEN direction='PAYMENT' AND bank_account_code=?1 THEN -amount WHEN direction='RECEIPT' AND bank_account_code=?1 THEN amount ELSE 0 END),0) FROM cheques WHERE status='CLEARED' AND direction IN ('PAYMENT','RECEIPT') AND cleared_date<>'' AND (?2='' OR cleared_date<=?2) AND (party=?1 OR bank_account_code=?1)",rusqlite::params![&account.code,&criteria.to],|r|r.get(0)).map_err(|e|e.to_string())?;
+      let balance=opening+voucher_balance+purchase_moves+sales_moves+party_moves+cheque_balance;
+      let mut best_payment:Option<(String,String,String,f64)>=None;
+      {
+        let mut q=conn.prepare("SELECT v.date,v.number,COALESCE(TRIM(v.reference),''),MAX(COALESCE(NULLIF(TRIM(c.manual_id),''),NULLIF(TRIM(vl.cheque_number),''),NULLIF(TRIM(v.cheque_number),''),'')),SUM(ABS(vl.debit-vl.credit)) FROM vouchers v JOIN voucher_lines vl ON vl.voucher_number=v.number LEFT JOIN cheques c ON c.number=COALESCE(NULLIF(TRIM(vl.cheque_number),''),NULLIF(TRIM(v.cheque_number),'')) WHERE v.voucher_type IN ('PAYMENT','RECEIPT') AND COALESCE(v.is_auto,0)=0 AND vl.account_code=?1 AND (?2='' OR v.date>=?2) AND (?3='' OR v.date<=?3) GROUP BY v.number,v.date,v.reference ORDER BY v.date DESC,v.number DESC").map_err(|e|e.to_string())?;
+        let entries=q.query_map(rusqlite::params![&account.code,&criteria.from,&criteria.to],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,f64>(4)?))).map_err(|e|e.to_string())?;
+        for entry in entries{let(date,number,reference,cheque_ref,amount)=entry.map_err(|e|e.to_string())?;let reference=if reference.trim().is_empty(){if cheque_ref.trim().is_empty(){number.clone()}else{cheque_ref}}else{reference};consider_payment(&mut best_payment,date,number,reference,amount);}
+      }
+      {
+        let mut q=conn.prepare("SELECT cleared_date,number,COALESCE(NULLIF(TRIM(manual_id),''),number),amount FROM cheques WHERE status='CLEARED' AND direction IN ('PAYMENT','RECEIPT') AND cleared_date<>'' AND (party=?1 OR bank_account_code=?1) AND (?2='' OR cleared_date>=?2) AND (?3='' OR cleared_date<=?3) ORDER BY cleared_date DESC,number DESC").map_err(|e|e.to_string())?;
+        let entries=q.query_map(rusqlite::params![&account.code,&criteria.from,&criteria.to],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,f64>(3)?))).map_err(|e|e.to_string())?;
+        for entry in entries{let(date,number,reference,amount)=entry.map_err(|e|e.to_string())?;consider_payment(&mut best_payment,date,number,reference,amount);}
+      }
+      let latest_sale_purchase:Option<(String,String,f64)>=conn.query_row("SELECT date,number,total FROM challans WHERE party=?1 AND type IN ('SALE','PURCHASE') AND (?2='' OR date>=?2) AND (?3='' OR date<=?3) ORDER BY date DESC,number DESC LIMIT 1",rusqlite::params![&account.code,&criteria.from,&criteria.to],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|e|e.to_string())?;
+      if balance.abs()<1e-8&&best_payment.is_none()&&latest_sale_purchase.is_none()&&criteria.account!=account.code{continue;}
+      let(payment_date,payment_amount)=match best_payment{Some((date,_doc,_reference,amount))=>(serde_json::json!(date),serde_json::json!(amount)),None=>(serde_json::json!(""),serde_json::Value::Null)};
+      let(sale_purchase_date,sale_purchase_reference,sale_purchase_amount)=match latest_sale_purchase{Some((date,number,amount))=>(serde_json::json!(date),serde_json::json!(number),serde_json::json!(amount)),None=>(serde_json::json!(""),serde_json::json!(""),serde_json::Value::Null)};
+      rows.push(serde_json::json!({"A/C Code":account.code,"Description":account.description,"Balance":balance,"Last Payment Date":payment_date,"Last Payment Amount":payment_amount,"Last Sale/Purchase Ref #":sale_purchase_reference,"Last Sale/Purchase Date":sale_purchase_date,"Last Sale/Purchase Amount":sale_purchase_amount}));
+    }
+  } else if name=="Party Ledger"||name=="Parchi Statement" {
     #[derive(Clone)]struct Line{date:String,doc:String,reference:String,narration:String,code:String,debit:f64,credit:f64,cheque_date:String,cheque_number:String}
     let accounts={let mut q=conn.prepare("SELECT code,description,parent_code,opening_balance,opening_balance_side FROM accounts ORDER BY rowid").map_err(|e|e.to_string())?;q.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<String>>(2)?,r.get::<_,f64>(3)?,r.get::<_,String>(4)?))).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?};
     let desc=|code:&str|accounts.iter().find(|a|a.0==code).map(|a|a.1.clone()).unwrap_or_else(||code.trim_start_matches("Party: ").to_owned());
@@ -1237,6 +1368,19 @@ fn reports_run_impl(name:&str, criteria:ReportCriteria, db:&OfficeDb)->Result<se
     let sales=q.query_map(rusqlite::params![criteria.from,criteria.to],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,f64>(4)?,r.get::<_,f64>(5)?,r.get::<_,f64>(6)?,r.get::<_,f64>(7)?,r.get::<_,f64>(8)?,r.get::<_,Option<String>>(9)?.unwrap_or_default(),r.get::<_,f64>(10)?,r.get::<_,f64>(11)?))).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
     let mut totals=HashMap::<String,(String,f64,f64)>::new();for (ref_no,date,item,label,qty,line_rate,stored,_sale_rate,amount,_description,item_rate,list_rate) in sales {let historical: f64=conn.query_row("SELECT cl.purchase_rate FROM challans c JOIN challan_lines cl ON cl.challan_number=c.number WHERE c.type='PURCHASE' AND cl.item_code=?1 AND c.date<=?2 AND cl.purchase_rate>0 ORDER BY c.date DESC,c.number DESC,cl.line_number DESC LIMIT 1",rusqlite::params![item,date],|r|r.get(0)).optional().map_err(|e|e.to_string())?.unwrap_or(0.0);let cost=if stored>0.0&&stored!=list_rate&&stored!=line_rate{stored}else if item_rate>0.0{item_rate}else if historical>0.0{historical}else if stored>0.0&&stored!=line_rate{stored}else{list_rate.max(0.0)};let purchase=cost*qty;let entry=totals.entry(ref_no.clone()).or_insert((date,0.0,0.0));entry.1+=purchase;entry.2+=amount;let _=(label,item);}let mut grouped:Vec<_>=totals.into_iter().collect();grouped.sort_by(|a,b|a.1.0.cmp(&b.1.0).then(a.0.cmp(&b.0)));for (ref_no,(date,purchase,sale)) in grouped{if !report_contains(&format!("{ref_no}"),&criteria.filter){continue;}let profit=sale-purchase;rows.push(serde_json::json!({"Date":date,"Ref #":ref_no,"Purchase amount":purchase,"Sale amount":sale,"Profit":profit,"Profit %":if purchase!=0.0{profit*100.0/purchase}else{0.0}}));}
   }
+  if name=="Parchi Statement" {
+    let mut statement=Vec::<serde_json::Value>::new();
+    for row in rows {
+      if row.get("__isTotalRow").and_then(|v|v.as_i64()).unwrap_or(0)!=0 { continue; }
+      let opening=row.get("__isOpeningBalanceRow").and_then(|v|v.as_i64()).unwrap_or(0)!=0;
+      let date=if opening { "Opening".to_owned() } else { row.get("Date").and_then(|v|v.as_str()).unwrap_or("").to_owned() };
+      let amount=if opening { row.get("Balance").and_then(|v|v.as_f64()).unwrap_or(0.0) } else { row.get("Debit").and_then(|v|v.as_f64()).unwrap_or(0.0)+row.get("Credit").and_then(|v|v.as_f64()).unwrap_or(0.0) };
+      let description=if opening {if criteria.party.is_empty(){row.get("Party").and_then(|v|v.as_str()).unwrap_or("").to_owned()}else{String::new()}} else {let party=if criteria.party.is_empty(){row.get("Party").and_then(|v|v.as_str()).unwrap_or("")}else{""};let detail=row.get("Description").and_then(|v|v.as_str()).unwrap_or("");let document=row.get("Document No.").and_then(|v|v.as_str()).unwrap_or("");if party.is_empty(){format!("{detail} {document}").trim().to_owned()}else{format!("{party} {detail} {document}").trim().to_owned()}};
+      statement.push(serde_json::json!({"Date":date,"Description":description,"Amount":amount,"Cheque #":if opening {""} else {row.get("Cheque number").and_then(|v|v.as_str()).unwrap_or("")},"Cheque date":if opening {""} else {row.get("Cheque date").and_then(|v|v.as_str()).unwrap_or("")}}));
+      if !opening { statement.push(serde_json::json!({"Date":"","Description":"","Amount":row.get("Balance").and_then(|v|v.as_f64()).unwrap_or(0.0),"Cheque #":"","Cheque date":"","__isRunningBalanceRow":1})); }
+    }
+    return Ok(serde_json::json!({"columns":columns,"rows":statement}));
+  }
   Ok(serde_json::json!({"columns":columns,"rows":rows}))
 }
 #[tauri::command(rename="reports:run")]
@@ -1287,16 +1431,16 @@ async fn report_export_authorized(app:&tauri::AppHandle,state:&tauri::State<'_, 
   tauri::async_runtime::spawn_blocking({let app=app.clone();move||remote_rpc_request(&app,RemoteRpcInput{channel:"reports:authorize-export".into(),args:vec![]},Some(token)).map(|_|())}).await.map_err(|e|e.to_string())??; Ok(())
 }
 fn report_safe_name(file_name: &str, extension: &str) -> String {
-  let safe=file_name.chars().map(|c| if c.is_ascii_alphanumeric()||c=='-'||c=='_' {c} else {'-'}).take(100).collect::<String>();
+  let safe=file_name.trim().chars().map(|c| if c.is_ascii_alphanumeric()||c=='-'||c=='_' {c} else {'-'}).take(100).collect::<String>();
   format!("{}.{}",if safe.is_empty(){"report"}else{&safe},extension)
 }
-fn report_csv(columns: &[String], rows: &[serde_json::Value]) -> String {
+fn report_csv(title: &str, subtitle: &str, columns: &[String], rows: &[serde_json::Value]) -> String {
   let cell = |value: &serde_json::Value| {
     let text=match value { serde_json::Value::Null=>String::new(), serde_json::Value::String(v)=>v.clone(), _=>value.to_string() };
     let safe=if value.is_string() && text.trim_start().chars().next().is_some_and(|c| matches!(c,'='|'+'|'@'|'-')) { format!("'{text}") } else { text };
     format!("\"{}\"",safe.replace('"',"\"\""))
   };
-  let mut lines=vec![columns.iter().map(|v|cell(&serde_json::Value::String(v.clone()))).collect::<Vec<_>>().join(",")];
+  let mut lines=vec![cell(&serde_json::Value::String(title.to_owned())),cell(&serde_json::Value::String(subtitle.to_owned())),String::new(),columns.iter().map(|v|cell(&serde_json::Value::String(v.clone()))).collect::<Vec<_>>().join(",")];
   for row in rows { lines.push(columns.iter().map(|column|cell(row.get(column).unwrap_or(&serde_json::Value::Null))).collect::<Vec<_>>().join(",")); }
   format!("\u{feff}{}",lines.join("\r\n"))
 }
@@ -1322,11 +1466,11 @@ fn report_xlsx(title:&str,subtitle:&str,columns:&[String],rows:&[serde_json::Val
   report_zip(vec![("[Content_Types].xml","<?xml version=\"1.0\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/><Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/></Types>".into()),("_rels/.rels","<?xml version=\"1.0\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>".into()),("xl/workbook.xml",workbook),("xl/_rels/workbook.xml.rels","<?xml version=\"1.0\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/></Relationships>".into()),("xl/worksheets/sheet1.xml",sheet)])
 }
 #[tauri::command(rename="reports:export-csv")]
-async fn reports_export_csv(file_name:String,title:String,subtitle:String,columns:Vec<String>,rows:Vec<serde_json::Value>,app:tauri::AppHandle,state:tauri::State<'_,AuthState>,remote:tauri::State<'_,RemoteAuthState>)->Result<serde_json::Value,String>{ report_export_authorized(&app,&state,&remote).await?; let name=report_safe_name(&file_name,"csv");let bytes=report_csv(&columns,&rows).into_bytes();tauri::async_runtime::spawn_blocking(move||{let Some(path)=app.dialog().file().set_title("Export report as CSV").set_file_name(name).add_filter("CSV file", &["csv"]).blocking_save_file() else{return Ok(serde_json::json!({"canceled":true}));};let path=path.into_path().map_err(|e|e.to_string())?;let _=(title,subtitle);std::fs::write(&path,bytes).map_err(|e|e.to_string())?;Ok(serde_json::json!({"canceled":false,"path":path.to_string_lossy()}))}).await.map_err(|e|e.to_string())? }
+async fn reports_export_csv(file_name:String,title:String,subtitle:String,columns:Vec<String>,rows:Vec<serde_json::Value>,app:tauri::AppHandle,state:tauri::State<'_,AuthState>,remote:tauri::State<'_,RemoteAuthState>)->Result<serde_json::Value,String>{ report_export_authorized(&app,&state,&remote).await?; let name=report_safe_name(&file_name,"csv");let bytes=report_csv(&title,&subtitle,&columns,&rows).into_bytes();tauri::async_runtime::spawn_blocking(move||{let Some(path)=app.dialog().file().set_title("Export report as CSV").set_file_name(name).add_filter("CSV file", &["csv"]).blocking_save_file() else{return Ok(serde_json::json!({"canceled":true}));};let path=path.into_path().map_err(|e|e.to_string())?;std::fs::write(&path,bytes).map_err(|e|e.to_string())?;Ok(serde_json::json!({"canceled":false,"path":path.to_string_lossy()}))}).await.map_err(|e|e.to_string())? }
 #[tauri::command(rename="reports:export-excel")]
 async fn reports_export_excel(file_name:String,title:String,subtitle:String,columns:Vec<String>,rows:Vec<serde_json::Value>,app:tauri::AppHandle,state:tauri::State<'_,AuthState>,remote:tauri::State<'_,RemoteAuthState>)->Result<serde_json::Value,String>{
   report_export_authorized(&app,&state,&remote).await?;
-  let safe=file_name.chars().map(|c| if c.is_ascii_alphanumeric()||c=='-'||c=='_' {c} else {'-'}).take(100).collect::<String>();
+  let safe=report_safe_name(&file_name,"xlsx").trim_end_matches(".xlsx").to_owned();
   let bytes=report_xlsx(&title,&subtitle,&columns,&rows);
   if bytes.len()>64*1024*1024 { return Err("Excel export is too large".into()); }
   tauri::async_runtime::spawn_blocking(move || {
@@ -1529,9 +1673,14 @@ mod accounting_tests {
   fn rust_csv_export_quotes_and_protects_formula_cells() {
     let columns=vec!["Name".to_owned(),"Amount".to_owned()];
     let rows=vec![serde_json::json!({"Name":" =1+1","Amount":12})];
-    let csv=report_csv(&columns,&rows);
+    let csv=report_csv("Report","Records: 1",&columns,&rows);
     assert!(csv.starts_with('\u{feff}'));
-    assert!(csv.contains("\r\n\"' =1+1\",\"12\""));
+    assert!(csv.contains("\"Report\"\r\n\"Records: 1\"\r\n\r\n\"Name\",\"Amount\"\r\n\"' =1+1\",\"12\""));
+  }
+  #[test]
+  fn report_safe_name_uses_fallback_for_empty_names() {
+    assert_eq!(report_safe_name("", "xlsx"), "report.xlsx");
+    assert_eq!(report_safe_name("  ", "xlsx"), "report.xlsx");
   }
   #[test]
   fn rust_xlsx_export_has_store_only_zip_headers() {
@@ -1542,17 +1691,64 @@ mod accounting_tests {
   #[test]
   fn report_commands_return_explicit_ordered_column_metadata() {
     let db=test_db();
-    let criteria=ReportCriteria{from:String::new(),to:String::new(),filter:String::new(),party:String::new(),item:String::new(),location:String::new(),brand:String::new(),category:String::new()};
+    let criteria=ReportCriteria{from:String::new(),to:String::new(),filter:String::new(),party:String::new(),account:String::new(),item:String::new(),location:String::new(),brand:String::new(),category:String::new()};
     let result=reports_run_impl("Party Wise Item Detail",criteria,&db).expect("party item report");
     assert_eq!(result["columns"][0],"Party");
     assert_eq!(result["columns"][10],"Amount");
   }
   #[test]
+  fn yearly_report_returns_backend_calculated_months_and_footer() {
+    let db=test_db();
+    {
+      let conn=db.0.lock().expect("test database");
+      conn.execute("UPDATE accounts SET opening_balance=1000,opening_balance_side='DEBIT' WHERE code='201'",[]).expect("customer opening");
+      conn.execute("UPDATE accounts SET opening_balance=400,opening_balance_side='CREDIT' WHERE code='202'",[]).expect("supplier opening");
+      conn.execute("INSERT INTO items(code,description,unit,purchase_rate) VALUES('ITM-X','Test item','Unit',50)",[]).expect("item");
+      conn.execute("INSERT INTO stock_movements(date,document,type,item_code,location,quantity,rate,amount,brand) VALUES('2026-01-02','OPENING','OPENING','ITM-X','Main',10,50,500,'Brand A')",[]).expect("opening stock");
+      conn.execute("INSERT INTO challans(number,type,date,party,location,total) VALUES('PUR-1','PURCHASE','2026-01-05','202','Main',500)",[]).expect("purchase challan");
+      conn.execute("INSERT INTO challans(number,type,date,party,location,total) VALUES('SAL-1','SALE','2026-02-10','201','Main',600)",[]).expect("sale challan");
+      conn.execute("INSERT INTO stock_movements(date,document,type,item_code,location,quantity,rate,amount,brand) VALUES('2026-02-10','SAL-1','SALE','ITM-X','Main',-4,150,-600,'Brand A')",[]).expect("sale stock");
+      conn.execute("INSERT INTO vouchers(number,date,voucher_type) VALUES('V-1','2026-11-05','PAYMENT')",[]).expect("november voucher");
+      conn.execute("INSERT INTO voucher_lines(voucher_number,line_number,account_code,debit,credit) VALUES('V-1',1,'202',200,0),('V-1',2,'101',0,200)",[]).expect("november voucher lines");
+      conn.execute("INSERT INTO vouchers(number,date,voucher_type) VALUES('V-2','2026-12-05','RECEIPT')",[]).expect("december voucher");
+      conn.execute("INSERT INTO voucher_lines(voucher_number,line_number,account_code,debit,credit) VALUES('V-2',1,'101',100,0),('V-2',2,'201',0,100)",[]).expect("december voucher lines");
+    }
+    let criteria=|| ReportCriteria{from:"2026-12-01".into(),to:"2026-12-31".into(),filter:String::new(),party:String::new(),account:String::new(),item:String::new(),location:String::new(),brand:String::new(),category:String::new()};
+    let result=reports_run_impl("Yearly Report",criteria(),&db).expect("yearly report");
+    let rows=result["rows"].as_array().expect("rows array");
+    assert_eq!(rows.len(),12);
+    assert_eq!(result["columns"],serde_json::json!(["Month","Total","Monthly"]));
+    let number=|value:&serde_json::Value| value.as_f64().expect("numeric value");
+    let month=|index:usize| &rows[index];
+    assert_eq!(month(0)["Month"],"Jan-26");
+    assert!((number(&month(0)["Total"])-600.0).abs()<1e-6);
+    assert!((number(&month(0)["Monthly"])-600.0).abs()<1e-6);
+    assert!((number(&month(1)["Total"])-1000.0).abs()<1e-6);
+    assert!((number(&month(1)["Monthly"])-400.0).abs()<1e-6);
+    for index in 2..10 {
+      assert!(month(index)["Total"].is_null(),"month {} total should be blank",index+1);
+      assert!(month(index)["Monthly"].is_null(),"month {} monthly should be blank",index+1);
+      assert_eq!(month(index)["__hasData"],0);
+    }
+    assert!((number(&month(10)["Total"])-1200.0).abs()<1e-6);
+    assert!((number(&month(10)["Monthly"])-1200.0).abs()<1e-6);
+    assert!((number(&month(11)["Total"])-1100.0).abs()<1e-6);
+    assert!((number(&month(11)["Monthly"])+100.0).abs()<1e-6);
+    assert!((number(&month(11)["__receivable"])-1500.0).abs()<1e-6);
+    assert!((number(&month(11)["__stock"])-300.0).abs()<1e-6);
+    assert!((number(&month(11)["__total"])-1800.0).abs()<1e-6);
+    assert!((number(&month(11)["__payable"])-700.0).abs()<1e-6);
+    assert!((number(&month(11)["__netPf"])-1100.0).abs()<1e-6);
+    assert!((number(&month(11)["__monthlyTotal"])-2100.0).abs()<1e-6);
+    let invalid=reports_run_impl("Yearly Report",ReportCriteria{from:"2026-13-01".into(),..criteria()},&db);
+    assert!(invalid.is_err());
+  }
+  #[test]
   fn all_sidebar_report_names_have_a_rust_sql_route() {
     let db=test_db();
-    let criteria=ReportCriteria{from:String::new(),to:String::new(),filter:String::new(),party:String::new(),item:String::new(),location:String::new(),brand:String::new(),category:String::new()};
-    for name in ["Party Ledger","Stock Ledger","Stock Ledger Item Wise","Party Wise Item Detail","Sales Profitability Report","Stock Valuation Summary","Aging Report"] {
-      let result=reports_run_impl(name,ReportCriteria{from:criteria.from.clone(),to:criteria.to.clone(),filter:criteria.filter.clone(),party:criteria.party.clone(),item:criteria.item.clone(),location:criteria.location.clone(),brand:criteria.brand.clone(),category:criteria.category.clone()},&db).unwrap_or_else(|error|panic!("{name}: {error}"));
+    let criteria=ReportCriteria{from:String::new(),to:String::new(),filter:String::new(),party:String::new(),account:String::new(),item:String::new(),location:String::new(),brand:String::new(),category:String::new()};
+    for name in ["Party Ledger","Stock Ledger","Stock Ledger Item Wise","Yearly Report","Party Wise Item Detail","Sales Profitability Report","Stock Valuation Summary","Aging Report","Account Activity Summary"] {
+      let result=reports_run_impl(name,ReportCriteria{from:criteria.from.clone(),to:criteria.to.clone(),filter:criteria.filter.clone(),party:criteria.party.clone(),account:criteria.account.clone(),item:criteria.item.clone(),location:criteria.location.clone(),brand:criteria.brand.clone(),category:criteria.category.clone()},&db).unwrap_or_else(|error|panic!("{name}: {error}"));
       assert!(result["columns"].is_array(),"{name} should provide ordered columns");
     }
   }
@@ -1870,6 +2066,16 @@ fn dashboard_get(db:tauri::State<'_,OfficeDb>,state:tauri::State<'_,AuthState>)-
   if !session.permissions.iter().any(|p|p=="Overview"){return Err("Your account does not have permission for this operation".into())}
   dashboard_get_impl(&db,&session.permissions)
 }
+#[tauri::command(rename = "dashboard:preferences:get")]
+fn dashboard_preferences_get(db:tauri::State<'_,OfficeDb>,state:tauri::State<'_,AuthState>)->Result<serde_json::Value,String>{
+  let session=state.0.lock().map_err(|e|e.to_string())?.session.clone().ok_or("Please sign in to continue")?;
+  if !session.permissions.iter().any(|p|p=="Overview"){return Err("Your account does not have permission for this operation".into())}
+  let conn=db.0.lock().map_err(|e|e.to_string())?;let row:Option<(String,String)>=conn.query_row("SELECT pinned_tasks,pinned_snapshot FROM dashboard_preferences WHERE username=?1",[&session.username],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|e|e.to_string())?;let(tasks,snapshot)=row.unwrap_or_else(||("[\"purchase\",\"sale\",\"payment\",\"rateList\"]".into(),"[]".into()));Ok(serde_json::json!({"pinnedTasks":serde_json::from_str::<Vec<String>>(&tasks).unwrap_or_default(),"pinnedSnapshot":serde_json::from_str::<Vec<String>>(&snapshot).unwrap_or_default()}))
+}
+#[tauri::command(rename = "dashboard:preferences:save")]
+fn dashboard_preferences_save(value:serde_json::Value,db:tauri::State<'_,OfficeDb>,state:tauri::State<'_,AuthState>,app:tauri::AppHandle)->Result<serde_json::Value,String>{
+  let session=state.0.lock().map_err(|e|e.to_string())?.session.clone().ok_or("Please sign in to continue")?;if !session.permissions.iter().any(|p|p=="Overview"){return Err("Your account does not have permission for this operation".into())}let tasks:Vec<String>=serde_json::from_value(value.get("pinnedTasks").cloned().ok_or("Pinned pages are required")?).map_err(|e|e.to_string())?;let snapshot:Vec<String>=serde_json::from_value(value.get("pinnedSnapshot").cloned().ok_or("Pinned values are required")?).map_err(|e|e.to_string())?;let task_json=serde_json::to_string(&tasks).map_err(|e|e.to_string())?;let snapshot_json=serde_json::to_string(&snapshot).map_err(|e|e.to_string())?;let conn=db.0.lock().map_err(|e|e.to_string())?;conn.execute("INSERT INTO dashboard_preferences(username,pinned_tasks,pinned_snapshot) VALUES(?1,?2,?3) ON CONFLICT(username) DO UPDATE SET pinned_tasks=excluded.pinned_tasks,pinned_snapshot=excluded.pinned_snapshot",rusqlite::params![session.username,task_json,snapshot_json]).map_err(|e|e.to_string())?;drop(conn);let _=app.emit("sync:data-changed",());Ok(serde_json::json!({"pinnedTasks":tasks,"pinnedSnapshot":snapshot}))
+}
 fn dashboard_get_impl(db:&OfficeDb,permissions:&[String])->Result<Dashboard,String>{
   let has=|options:&[&str]|options.iter().any(|option|permissions.iter().any(|p|p==option));
   let can_accounts=has(&["Chart of Accounts","Purchase Challans","Sale Challans","Journal Voucher","Payment / Receipt","Reports"]);
@@ -2044,6 +2250,27 @@ fn audit_dependencies_impl(db:&OfficeDb)->Result<Vec<DataDependency>,String>{
         count, resolved_count: count,
       });
     }
+  }
+  // These are durable app-level links. They are intentionally not SQLite FKs
+  // because legacy records can contain unresolved names and saved snapshots.
+  let app_links = [
+    ("accounts", "parent_code", "accounts", "code", "Account hierarchy", "Parent accounts cannot be deleted while child accounts exist.", "SELECT COUNT(*) FROM accounts WHERE parent_code IS NOT NULL AND trim(parent_code)<>''", "SELECT COUNT(*) FROM accounts s JOIN accounts t ON s.parent_code=t.code"),
+    ("challan_lines", "challan_number", "challans", "number", "Challan lines", "Lines are removed with their challan.", "SELECT COUNT(*) FROM challan_lines", "SELECT COUNT(*) FROM challan_lines s JOIN challans t ON s.challan_number=t.number"),
+    ("challan_lines", "item_code", "items", "code", "Item reference", "Saved item code and label are snapshots; unresolved references may remain.", "SELECT COUNT(*) FROM challan_lines WHERE item_code IS NOT NULL AND trim(item_code)<>''", "SELECT COUNT(*) FROM challan_lines s JOIN items t ON s.item_code=t.code"),
+    ("challans", "party", "accounts", "code", "Party reference", "Party codes are stored on the challan and may be unresolved.", "SELECT COUNT(*) FROM challans WHERE trim(party)<>''", "SELECT COUNT(*) FROM challans s JOIN accounts t ON s.party=t.code"),
+    ("challans", "location", "locations", "name", "Location reference", "Location names are stored on the challan; deletion is blocked while referenced.", "SELECT COUNT(*) FROM challans WHERE trim(location)<>''", "SELECT COUNT(*) FROM challans s JOIN locations t ON s.location=t.name"),
+    ("payment_allocations", "voucher_number", "vouchers", "number", "Bill allocation", "Allocations are removed or reversed with their voucher.", "SELECT COUNT(*) FROM payment_allocations", "SELECT COUNT(*) FROM payment_allocations s JOIN vouchers t ON s.voucher_number=t.number"),
+    ("payment_allocations", "challan_number", "challans", "number", "Bill allocation", "Allocations are removed or reversed with their voucher; challan removal is blocked while active allocations exist.", "SELECT COUNT(*) FROM payment_allocations WHERE reversed=0", "SELECT COUNT(*) FROM payment_allocations s JOIN challans t ON s.challan_number=t.number WHERE s.reversed=0"),
+    ("voucher_lines", "voucher_number", "vouchers", "number", "Voucher lines", "Lines are replaced or removed with their voucher.", "SELECT COUNT(*) FROM voucher_lines", "SELECT COUNT(*) FROM voucher_lines s JOIN vouchers t ON s.voucher_number=t.number"),
+    ("voucher_lines", "account_code", "accounts", "code", "Account posting", "Posted account codes are retained as saved references.", "SELECT COUNT(*) FROM voucher_lines WHERE trim(account_code)<>''", "SELECT COUNT(*) FROM voucher_lines s JOIN accounts t ON s.account_code=t.code"),
+    ("vouchers", "source_challan", "challans", "number", "Generated voucher", "Automatic voucher is maintained with its source challan.", "SELECT COUNT(*) FROM vouchers WHERE is_auto<>0 AND trim(source_challan)<>''", "SELECT COUNT(*) FROM vouchers s JOIN challans t ON s.source_challan=t.number WHERE s.is_auto<>0"),
+    ("stock_transfers", "item_code", "items", "code", "Transferred item", "Item deletion is blocked while transfer history exists.", "SELECT COUNT(*) FROM stock_transfers", "SELECT COUNT(*) FROM stock_transfers s JOIN items t ON s.item_code=t.code"),
+    ("stock_movements", "item_code", "items", "code", "Stock movement", "Item deletion is blocked while stock movement history exists.", "SELECT COUNT(*) FROM stock_movements WHERE trim(item_code)<>''", "SELECT COUNT(*) FROM stock_movements s JOIN items t ON s.item_code=t.code"),
+  ];
+  for (source_table, source_field, target_table, target_field, kind, behavior, count_sql, resolved_sql) in app_links {
+    let count: i64 = connection.query_row(count_sql, [], |row| row.get(0)).map_err(|error| error.to_string())?;
+    let resolved_count: i64 = connection.query_row(resolved_sql, [], |row| row.get(0)).map_err(|error| error.to_string())?;
+    dependencies.push(DataDependency { source_table: source_table.into(), source_field: source_field.into(), target_table: target_table.into(), target_field: target_field.into(), kind: kind.into(), behavior: behavior.into(), count, resolved_count });
   }
   dependencies.sort_by(|a, b| a.source_table.cmp(&b.source_table).then(a.source_field.cmp(&b.source_field)));
   Ok(dependencies)
@@ -2233,7 +2460,7 @@ pub fn run() {
       }
       Ok(())
     })
-    .invoke_handler(tauri::generate_handler![connection_get, connection_configure_remote, connection_use_local, connection_invoke_remote, server_start, server_stop, server_status, server_get_autostart, server_set_autostart, auth_status, auth_download_bootstrap_request, auth_authorize_bootstrap, auth_setup, auth_login, auth_logout, security_unlock_admin_tools, security_lock_admin_tools, security_configure_admin_tools_password, app_quit, app_can_open_dev_tools, app_menu_action, presets_list, presets_save, presets_remove, audit_list, audit_dependencies, stock_locations, stock_quantity, stock_movements, stock_openings, items_attributes, items_categories, items_brand_usage, users_list, users_save, users_remove, devices_list, devices_create, devices_revoke, device_import_credential, dashboard_get, company_get, company_logo, accounts_list, items_list, challans_list, challans_post, challans_update, challans_remove, cheques_list, cheques_save, cheques_remove, vouchers_list, vouchers_save, vouchers_remove, database_backup_directory, database_backup, database_choose_backup_directory, database_export, database_open_backups, database_restore, database_verify, ids_next, company_save, company_path_for_file, reports_run, reports_export_pdf, reports_export_csv, reports_export_excel, locations_save, locations_remove, stock_add_opening, stock_update_opening, stock_remove_opening, stock_transfer, stock_transfer_update, stock_transfer_remove, accounts_save, accounts_remove, items_save_category, items_add_attribute, items_rename_brand, items_delete_brand, items_rename_category, items_delete_category, items_rename_unit, items_delete_unit, items_save, items_remove])
+    .invoke_handler(tauri::generate_handler![connection_get, connection_configure_remote, connection_use_local, connection_invoke_remote, server_start, server_stop, server_status, server_get_autostart, server_set_autostart, auth_status, auth_download_bootstrap_request, auth_authorize_bootstrap, auth_setup, auth_login, auth_logout, security_unlock_admin_tools, security_lock_admin_tools, security_configure_admin_tools_password, app_quit, app_can_open_dev_tools, app_menu_action, presets_list, presets_save, presets_remove, audit_list, audit_dependencies, stock_locations, stock_quantity, stock_movements, stock_openings, items_attributes, items_categories, items_brand_usage, users_list, users_save, users_remove, devices_list, devices_create, devices_revoke, device_import_credential, dashboard_get, dashboard_preferences_get, dashboard_preferences_save, company_get, company_logo, accounts_list, items_list, challans_list, challans_post, challans_update, challans_remove, cheques_list, cheques_save, cheques_remove, vouchers_list, vouchers_save, vouchers_remove, database_backup_directory, database_backup, database_choose_backup_directory, database_export, database_open_backups, database_restore, database_verify, ids_next, company_save, company_path_for_file, reports_run, reports_export_pdf, reports_export_csv, reports_export_excel, locations_save, locations_remove, stock_add_opening, stock_update_opening, stock_remove_opening, stock_transfer, stock_transfer_update, stock_transfer_remove, accounts_save, accounts_remove, items_save_category, items_add_attribute, items_rename_brand, items_delete_brand, items_rename_category, items_delete_category, items_rename_unit, items_delete_unit, items_save, items_remove])
     .run({
       let mut context = tauri::generate_context!();
       if let Some(main_window) = context.config_mut().app.windows.iter_mut().find(|window| window.label == "main") {

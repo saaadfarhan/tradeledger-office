@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { Mdl2Icon } from "@/components/ui/mdl2-icon";
 import { Button } from "@/components/ui/button";
@@ -15,6 +16,8 @@ import {
 import type { CompanyProfile } from "@/types";
 
 function printDisplayTitle(title: string) {
+  if (title === "Parchi Statement") return "Parchi Statement";
+  if (title === "Purchase Order Profit/Loss") return "Purchase Challan Profitability";
   if (title === "Stock Valuation Summary") return "Stock Valuation Summary";
   if (title === "Stock Ledger Item Wise") return "Item-wise Stock Balance";
   if (title === "Stock Ledger") return "Stock Movement Ledger";
@@ -66,6 +69,23 @@ function printColumnLabel(column: string) {
   return shortLabels[key] ?? column;
 }
 
+const ACCOUNT_ACTIVITY_PRINT_GROUPS = [
+  {
+    label: "Last Payment",
+    columns: ["Last Payment Date", "Last Payment Amount"],
+    labels: ["Date", "Amount"],
+  },
+  {
+    label: "Last Sale/Purchase",
+    columns: [
+      "Last Sale/Purchase Ref #",
+      "Last Sale/Purchase Date",
+      "Last Sale/Purchase Amount",
+    ],
+    labels: ["Ref #", "Date", "Amount"],
+  },
+];
+
 const MIN_ZOOM = 0.5;
 const MAX_ZOOM = 4;
 const ZOOM_STEP = 0.25;
@@ -89,6 +109,7 @@ export function PrintDocument({
   subtitle,
   columns,
   rows,
+  yearlyTables,
   total,
   totalDetails,
   challan,
@@ -97,6 +118,7 @@ export function PrintDocument({
   reportLayout = false,
   reportFilters = [],
   summaryFigures = [],
+  pageSize,
 }: {
   company: CompanyProfile | null;
   logo: string | null;
@@ -104,6 +126,7 @@ export function PrintDocument({
   subtitle?: string;
   columns: string[];
   rows: string[][];
+  yearlyTables?: Array<{ title: string; columns: string[]; rows: string[][]; headingRight?: string }>;
   total?: string;
   totalDetails?: Array<{ label: string; value: string }>;
   challan?: {
@@ -118,6 +141,7 @@ export function PrintDocument({
   reportLayout?: boolean;
   reportFilters?: string[];
   summaryFigures?: Array<{ label: string; value: string }>;
+  pageSize?: "narrow";
 }) {
   return createPortal(
     <div id="print-root" className="print-root" aria-hidden="true">
@@ -128,6 +152,7 @@ export function PrintDocument({
         subtitle={subtitle}
         columns={columns}
         rows={rows}
+        yearlyTables={yearlyTables}
         total={total}
         totalDetails={totalDetails}
         challan={challan}
@@ -136,6 +161,7 @@ export function PrintDocument({
         reportLayout={reportLayout}
         reportFilters={reportFilters}
         summaryFigures={summaryFigures}
+        pageSize={pageSize}
       />
     </div>,
     document.body,
@@ -154,6 +180,7 @@ export function PrintPreviewDialog({
   subtitle,
   columns,
   rows,
+  yearlyTables,
   total,
   totalDetails,
   challan,
@@ -163,6 +190,7 @@ export function PrintPreviewDialog({
   reportFilters = [],
   compactTable = false,
   summaryFigures = [],
+  pageSize,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -175,6 +203,7 @@ export function PrintPreviewDialog({
   subtitle?: string;
   columns: string[];
   rows: string[][];
+  yearlyTables?: Array<{ title: string; columns: string[]; rows: string[][]; headingRight?: string }>;
   total?: string;
   totalDetails?: Array<{ label: string; value: string }>;
   challan?: {
@@ -190,11 +219,22 @@ export function PrintPreviewDialog({
   reportFilters?: string[];
   compactTable?: boolean;
   summaryFigures?: Array<{ label: string; value: string }>;
+  pageSize?: "narrow";
 }) {
   const [zoom, setZoom] = useState(DEFAULT_ZOOM);
   const [appZoomFactor, setAppZoomFactor] = useState(getAppZoomFactor);
+  const [canPan, setCanPan] = useState(false);
+  const [isPanning, setIsPanning] = useState(false);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const previousZoomRef = useRef(DEFAULT_ZOOM / Math.max(0.01, getAppZoomFactor()));
+  const pendingZoomAnchorRef = useRef<{ x: number; y: number } | null>(null);
+  const panSessionRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    scrollLeft: number;
+    scrollTop: number;
+  } | null>(null);
 
   useEffect(
     () => subscribeAppZoom(() => setAppZoomFactor(getAppZoomFactor())),
@@ -206,31 +246,119 @@ export function PrintPreviewDialog({
   const renderedZoom = zoom / Math.max(0.01, appZoomFactor);
   const zoomPercent = Math.round(zoom * 100);
   const narrowPage =
-    title === "Trial Balance" || title === "Sales Profitability Report";
+    pageSize === "narrow" || title === "Trial Balance" || title === "Sales Profitability Report";
   const pageSizeLabel = narrowPage ? "A5" : "A4";
 
   // Keep whatever the user was reading in the middle of the viewport when the
   // scale changes, otherwise zooming in throws away their place in the table.
+  // Ctrl+wheel zooms around the pointer instead of the viewport centre.
   useLayoutEffect(() => {
     const viewport = viewportRef.current;
     const previous = previousZoomRef.current;
     if (!viewport || previous === renderedZoom) return;
     const ratio = renderedZoom / previous;
+    const anchor = pendingZoomAnchorRef.current;
+    pendingZoomAnchorRef.current = null;
+    const anchorX = anchor?.x ?? viewport.clientWidth / 2;
+    const anchorY = anchor?.y ?? viewport.clientHeight / 2;
     viewport.scrollLeft = Math.max(
       0,
-      (viewport.scrollLeft + viewport.clientWidth / 2) * ratio -
-        viewport.clientWidth / 2,
+      (viewport.scrollLeft + anchorX) * ratio - anchorX,
     );
     viewport.scrollTop = Math.max(
       0,
-      (viewport.scrollTop + viewport.clientHeight / 2) * ratio -
-        viewport.clientHeight / 2,
+      (viewport.scrollTop + anchorY) * ratio - anchorY,
     );
     previousZoomRef.current = renderedZoom;
   }, [renderedZoom]);
 
+  useEffect(() => {
+    const viewport = viewportRef.current;
+    if (!viewport || !open) return;
+    const onWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey && !event.metaKey) return;
+      event.preventDefault();
+      const deltaY = event.deltaMode === 1 ? event.deltaY * 16 : event.deltaY;
+      const nextZoom = clampZoom(zoom * Math.exp(-deltaY * 0.001));
+      if (nextZoom === zoom) return;
+      const rect = viewport.getBoundingClientRect();
+      pendingZoomAnchorRef.current = {
+        x: Math.min(Math.max(event.clientX - rect.left, 0), viewport.clientWidth),
+        y: Math.min(Math.max(event.clientY - rect.top, 0), viewport.clientHeight),
+      };
+      setZoom(nextZoom);
+    };
+    viewport.addEventListener("wheel", onWheel, { passive: false });
+    return () => viewport.removeEventListener("wheel", onWheel);
+  }, [open, zoom]);
+
+  useLayoutEffect(() => {
+    const viewport = viewportRef.current;
+    if (!viewport || !open) {
+      setCanPan(false);
+      return;
+    }
+    const update = () => {
+      setCanPan(
+        viewport.scrollWidth > viewport.clientWidth + 1 ||
+          viewport.scrollHeight > viewport.clientHeight + 1,
+      );
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(viewport);
+    if (viewport.firstElementChild) observer.observe(viewport.firstElementChild);
+    return () => observer.disconnect();
+  }, [open, renderedZoom]);
+
+  useEffect(() => {
+    if (open) return;
+    panSessionRef.current = null;
+    setIsPanning(false);
+  }, [open]);
+
   const setZoomLevel = (value: number) => {
+    pendingZoomAnchorRef.current = null;
     setZoom(clampZoom(value));
+  };
+
+  const handlePanPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.pointerType !== "mouse" || event.button !== 0 || !canPan) return;
+    const viewport = event.currentTarget;
+    const rect = viewport.getBoundingClientRect();
+    const scrollbarX = rect.left + viewport.clientLeft + viewport.clientWidth;
+    const scrollbarY = rect.top + viewport.clientTop + viewport.clientHeight;
+    if (event.clientX >= scrollbarX || event.clientY >= scrollbarY) return;
+    event.preventDefault();
+    panSessionRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      scrollLeft: viewport.scrollLeft,
+      scrollTop: viewport.scrollTop,
+    };
+    viewport.setPointerCapture(event.pointerId);
+    setIsPanning(true);
+  };
+
+  const handlePanPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const session = panSessionRef.current;
+    if (!session || session.pointerId !== event.pointerId) return;
+    event.preventDefault();
+    event.currentTarget.scrollLeft =
+      session.scrollLeft - (event.clientX - session.startX);
+    event.currentTarget.scrollTop =
+      session.scrollTop - (event.clientY - session.startY);
+  };
+
+  const endPan = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const session = panSessionRef.current;
+    if (!session || session.pointerId !== event.pointerId) return;
+    panSessionRef.current = null;
+    setIsPanning(false);
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
   };
 
   const print = () => {
@@ -293,12 +421,17 @@ export function PrintPreviewDialog({
             ))}
           </div>
           <p className="ml-auto hidden text-xs text-muted-foreground lg:block">
-            Preview only — the printed page stays {pageSizeLabel}.
+            Drag to pan · Ctrl+scroll to zoom · Printed page stays {pageSizeLabel}.
           </p>
         </div>
         <div
           ref={viewportRef}
-          className={`min-h-0 flex-1 overflow-auto bg-muted p-2 sm:p-4${reportLayout ? " print-preview-report-viewport" : ""}`}
+          className={`min-h-0 flex-1 overflow-auto bg-muted p-2 sm:p-4${canPan ? " print-preview-can-pan" : ""}${isPanning ? " print-preview-panning" : ""}${reportLayout ? " print-preview-report-viewport" : ""}`}
+          onPointerDown={handlePanPointerDown}
+          onPointerMove={handlePanPointerMove}
+          onPointerUp={endPan}
+          onPointerCancel={endPan}
+          onLostPointerCapture={endPan}
         >
           <div className="print-preview-stage">
             <div className="print-preview-zoom" style={{ zoom: renderedZoom }}>
@@ -310,6 +443,7 @@ export function PrintPreviewDialog({
                 subtitle={subtitle}
                 columns={columns}
                 rows={rows}
+                yearlyTables={yearlyTables}
                 total={total}
                 totalDetails={totalDetails}
                 challan={challan}
@@ -319,6 +453,7 @@ export function PrintPreviewDialog({
                 reportFilters={reportFilters}
                 compactTable={compactTable}
                 summaryFigures={summaryFigures}
+                pageSize={pageSize}
               />
             </div>
           </div>
@@ -362,6 +497,7 @@ function PrintSheet({
   subtitle,
   columns,
   rows,
+  yearlyTables,
   total,
   totalDetails,
   challan,
@@ -372,6 +508,7 @@ function PrintSheet({
   reportFilters = [],
   compactTable = false,
   summaryFigures = [],
+  pageSize,
 }: {
   company: CompanyProfile | null;
   logo: string | null;
@@ -379,6 +516,7 @@ function PrintSheet({
   subtitle?: string;
   columns: string[];
   rows: string[][];
+  yearlyTables?: Array<{ title: string; columns: string[]; rows: string[][]; headingRight?: string }>;
   total?: string;
   totalDetails?: Array<{ label: string; value: string }>;
   challan?: {
@@ -395,6 +533,7 @@ function PrintSheet({
   reportFilters?: string[];
   compactTable?: boolean;
   summaryFigures?: Array<{ label: string; value: string }>;
+  pageSize?: "narrow";
 }) {
   const displayedRows = title === "Stock Ledger Item Wise"
     ? (() => {
@@ -439,6 +578,25 @@ function PrintSheet({
         });
       })()
     : rows;
+  const partyStatementSplit = title === "Parchi Statement"
+    ? Math.ceil(displayedRows.length / 2)
+    : 0;
+  const partyStatementColumns = title === "Parchi Statement"
+    ? [displayedRows.slice(0, partyStatementSplit), displayedRows.slice(partyStatementSplit)]
+    : null;
+  const accountActivityGroups =
+    title === "Account Activity Summary" &&
+    ACCOUNT_ACTIVITY_PRINT_GROUPS.every((group) =>
+      group.columns.every((column) => columns.includes(column)),
+    )
+      ? ACCOUNT_ACTIVITY_PRINT_GROUPS
+      : null;
+  const accountActivityGroupedColumns = new Set(
+    accountActivityGroups?.flatMap((group) => group.columns) ?? [],
+  );
+  const accountActivityLeadingColumns = accountActivityGroups
+    ? columns.filter((column) => !accountActivityGroupedColumns.has(column))
+    : [];
 
   const companyName = company?.name.trim() || "TradeLedger Office";
   const companyDetails = [
@@ -462,7 +620,7 @@ function PrintSheet({
 
   return (
     <article
-      className={`print-sheet${preview ? " print-preview-sheet" : ""}${title === "Stock Ledger" ? " print-stock-ledger" : ""}${title === "Trial Balance" || title === "Sales Profitability Report" ? " print-narrow-page" : ""}${challan ? " print-challan" : ""}${title === "Party Wise Item Detail" ? " print-challan-register" : ""}${landscape ? " print-landscape" : ""}${reportLayout ? " print-report" : ""}${preview && compactTable ? " print-report-compact" : ""}`}
+      className={`print-sheet${preview ? " print-preview-sheet" : ""}${title === "Party Ledger" ? " print-party-ledger" : ""}${title === "Stock Ledger" ? " print-stock-ledger" : ""}${pageSize === "narrow" || title === "Trial Balance" || title === "Sales Profitability Report" ? " print-narrow-page" : ""}${title === "Yearly Report" ? " print-yearly-page" : ""}${challan ? " print-challan" : ""}${title === "Party Wise Item Detail" ? " print-challan-register" : ""}${landscape ? " print-landscape" : ""}${reportLayout ? " print-report" : ""}${preview && compactTable ? " print-report-compact" : ""}`}
     >
       <header className="print-company">
         <div className={reportLayout ? "print-report-brand" : "print-brand"}>
@@ -517,9 +675,6 @@ function PrintSheet({
             className="print-report-filter-section"
             aria-label="Applied filters"
           >
-            {!["Stock Ledger", "Stock Ledger Item Wise", "Party Wise Item Detail", "Sales Profitability Report", "Stock Valuation Summary", "Aging Report", "Party Ledger", "PAYMENT", "RECEIPT", "VOUCHER", "JOURNAL VOUCHER", "Purchase Challan", "Sale Challan"].includes(
-              title,
-            ) && <h3>Filters</h3>}
             <dl className={`print-report-filters ${title === "Stock Ledger" ? "stock-ledger-report-filters" : ""}`}>
               {reportFilters.map((filter) => {
                 const separator = filter.indexOf(":");
@@ -528,7 +683,7 @@ function PrintSheet({
                 const value =
                   separator > -1 ? filter.slice(separator + 1).trim() : filter;
                 return (
-                  <div key={filter}>
+                  <div className={title === "Party Ledger" && label.trim().toLocaleLowerCase() === "party" ? "print-party-ledger-filter" : undefined} key={filter}>
                     <dt>{label}</dt>
                     <dd>{value}</dd>
                   </div>
@@ -572,21 +727,100 @@ function PrintSheet({
           {subtitle && <p>{subtitle}</p>}
         </div>
       ) : null}
-      <table className={`print-table${challan && columns.length > 11 ? " print-challan-expanded-table" : ""}`}>
+      {yearlyTables ? <>
+        <div className="yearly-report-print-tables">{yearlyTables.slice(0, 2).map((table) => <section className="yearly-report-print-column" key={table.title}><h3 className="yearly-report-print-heading"><span>{table.title}</span>{table.headingRight && <span>{table.headingRight}</span>}</h3><table className="print-table yearly-report-print-table"><thead><tr>{table.columns.map((column) => <th key={column}>{column}</th>)}</tr></thead><tbody>{table.rows.map((row, rowIndex) => <tr className={rowIndex === table.rows.length - 1 ? "yearly-report-print-total" : ""} key={rowIndex}>{row.map((value, cellIndex) => <td key={cellIndex}>{value}</td>)}</tr>)}</tbody></table></section>)}</div>
+        {yearlyTables[2] && <div className="yearly-report-profitability-row">
+          <section className="yearly-report-print-column"><h3 className="yearly-report-print-heading"><span>{yearlyTables[2].title}</span>{yearlyTables[2].headingRight && <span>{yearlyTables[2].headingRight}</span>}</h3><table className="print-table yearly-report-print-table"><thead><tr>{yearlyTables[2].columns.map((column) => <th key={column}>{column}</th>)}</tr></thead><tbody>{yearlyTables[2].rows.map((row, rowIndex) => <tr className={rowIndex === yearlyTables[2].rows.length - 1 ? "yearly-report-print-total" : ""} key={rowIndex}>{row.map((value, cellIndex) => <td key={cellIndex}>{value}</td>)}</tr>)}</tbody></table></section>
+          <section className="print-report-summary print-report-summary-yearly" aria-label="Yearly position"><dl>{summaryFigures.map((figure) => <div key={figure.label}><dt>{figure.label}</dt><dd>{figure.value}</dd></div>)}</dl></section>
+        </div>}
+      </>
+      : title === "Purchase Challan Profitability" || title === "Purchase Order Profit/Loss" ? <div className="purchase-profit-print">
+        {(() => {
+          const purchaseColumns = ["Item Code", "Description", "Qty", "Cost Price", "Amount", "Bal. Qty", "Balance Amount"];
+          const saleColumns = ["Sale Bill #", "Party", "Item Code", "Description", "Qty", "Sale Price", "Amount"];
+          const purchaseTotalIndex = rows.findIndex((row) => row[0] === "Total:");
+          const saleMarkerIndex = rows.findIndex((row, index) => index > purchaseTotalIndex && row[0] === "Sale Bill #");
+          const purchaseRows = (purchaseTotalIndex >= 0 ? rows.slice(0, purchaseTotalIndex) : []).filter((row) => row.some((value) => value !== ""));
+          const salesRows = saleMarkerIndex >= 0 ? rows.slice(saleMarkerIndex + 1).filter((row) => row[0] !== "Total:") : [];
+          const purchaseTotal = purchaseTotalIndex >= 0 ? rows[purchaseTotalIndex] : undefined;
+          const saleTotal = [...rows].reverse().find((row) => row[0] === "Total:");
+          const widths = ["8.5%", "24.5%", "7%", "11.5%", "17%", "12.5%", "19%"];
+          const cellClass = (column: string, index: number) =>
+            column === "Description" || column === "Party"
+              ? "purchase-profit-description"
+              : column === "Item Code" || column === "Qty" || column === "Bal. Qty" || index === 0
+                ? "purchase-profit-center"
+                : "purchase-profit-right";
+          const renderTable = (tableColumns: string[], tableRows: string[][], tableWidths: string[], totalRow: string[] | undefined, isSales = false) => <table className={`print-table purchase-profit-print-table${isSales ? " purchase-profit-sales-table" : ""}`}><colgroup>{tableColumns.map((column, index) => <col key={column} style={{ width: tableWidths[index] }} />)}</colgroup><thead><tr>{tableColumns.map((column) => <th key={column}>{column}</th>)}</tr></thead><tbody>{tableRows.map((row, rowIndex) => <tr key={rowIndex}>{tableColumns.map((column, index) => <td className={cellClass(column, index)} key={column}>{row[index] ?? ""}</td>)}</tr>)}<tr className="purchase-profit-print-total"><td>Total:</td>{tableColumns.slice(1).map((column, index) => {
+            const value = totalRow?.[index + 1] ?? "";
+            const shouldBox = isSales ? column === "Qty" || column === "Amount" : column === "Qty" || column === "Amount" || column === "Balance Amount";
+            return <td className={`${cellClass(column, index + 1)}${shouldBox ? " purchase-profit-box" : ""}`} key={column}>{value}</td>;
+          })}</tr></tbody></table>;
+          const salesWidths = ["8.5%", "17%", "8.5%", "29%", "7%", "12%", "18%"];
+          return <>{renderTable(purchaseColumns, purchaseRows, widths, purchaseTotal)}{renderTable(saleColumns, salesRows, salesWidths, saleTotal, true)}</>;
+        })()}
+      </div> : title === "Parchi Statement" && partyStatementColumns ? <div className="party-statement-print-columns">
+        {partyStatementColumns.map((statementRows, columnIndex) => <table className="print-table party-statement-print-table" key={columnIndex}>
+          <thead><tr>{columns.map((column) => <th className={numericColumns.includes(column) ? "print-number" : ""} key={column}>{printColumnLabel(column)}</th>)}</tr></thead>
+          <tbody>{statementRows.map((row, rowIndex) => {
+            const isRunningBalanceRow = !row[columns.indexOf("Date")] && columns.indexOf("Amount") >= 0;
+            return <tr key={rowIndex}>{row.map((value, cell) => <td className={`${numericColumns.includes(columns[cell]) ? "print-number" : ""} ${isRunningBalanceRow && columns[cell] === "Amount" ? "font-bold" : ""}`} key={cell}>
+              {/date/i.test(columns[cell] || "") && typeof value === "string" && /^\d{4}-\d{2}-\d{2}/.test(value) ? formatDate(value) : value || "—"}
+            </td>)}</tr>;
+          })}</tbody>
+        </table>)}
+      </div> : <table className={`print-table${title === "Yearly Report" ? " yearly-report-print-table" : ""}${challan && columns.length > 11 ? " print-challan-expanded-table" : ""}`}>
         <thead>
-          <tr>
-            {columns.map((column) => (
-              <th
-                className={`${title === "Party Wise Item Detail" || numericColumns.includes(column) || column === "Location" ? "print-number" : ""}`}
-                key={column}
-              >
-                {printColumnLabel(column)}
-              </th>
-            ))}
-          </tr>
+          {accountActivityGroups ? (
+            <>
+              <tr>
+                {accountActivityLeadingColumns.map((column) => (
+                  <th
+                    rowSpan={2}
+                    className={`${numericColumns.includes(column) || column === "Location" ? "print-number" : ""}`}
+                    key={column}
+                  >
+                    {printColumnLabel(column)}
+                  </th>
+                ))}
+                {accountActivityGroups.map((group) => (
+                  <th colSpan={group.columns.length} className="print-number" key={group.label}>
+                    {group.label}
+                  </th>
+                ))}
+              </tr>
+              <tr>
+                {accountActivityGroups.flatMap((group) =>
+                  group.columns.map((column, index) => (
+                    <th
+                      className={`${numericColumns.includes(column) ? "print-number" : ""}`}
+                      key={column}
+                    >
+                      {group.labels[index]}
+                    </th>
+                  )),
+                )}
+              </tr>
+            </>
+          ) : (
+            <tr>
+              {columns.map((column) => (
+                <th
+                  className={`${title === "Party Wise Item Detail" || numericColumns.includes(column) || column === "Location" ? "print-number" : ""}`}
+                  key={column}
+                >
+                  {printColumnLabel(column)}
+                </th>
+              ))}
+            </tr>
+          )}
         </thead>
         <tbody>
           {displayedRows.map((row, index) => {
+            const isRunningBalanceRow =
+              title === "Parchi Statement" &&
+              !row[columns.indexOf("Date")] &&
+              columns.indexOf("Amount") >= 0;
             const isOpeningBalanceRow =
               title === "Stock Ledger" &&
               row[columns.indexOf("Document No.")] === "Opening balance";
@@ -595,7 +829,7 @@ function PrintSheet({
             const isPartyItemTypeTotalRow =
               title === "Party Wise Item Detail" && ["Total Sales", "Total Purchases"].includes(row[0]);
             return (
-            <tr className={`${["Stock Ledger", "Stock Ledger Item Wise", "Stock Valuation Summary"].includes(title) && row[0] === "Item Total:" ? "print-item-total" : ""} ${isPartyTotalRow ? "print-party-total" : ""} ${isPartyItemTypeTotalRow ? "print-party-item-type-total" : ""} ${isOpeningBalanceRow ? "print-opening-balance" : ""}`} key={index}>
+            <tr className={`${["Stock Ledger", "Stock Ledger Item Wise", "Stock Valuation Summary"].includes(title) && row[0] === "Item Total:" ? "print-item-total" : ""} ${isPartyTotalRow ? "print-party-total" : ""} ${title === "Account Activity Summary" && row[0] === "Total" ? "print-account-activity-total" : ""} ${isPartyItemTypeTotalRow ? "print-party-item-type-total" : ""} ${isOpeningBalanceRow ? "print-opening-balance" : ""} ${title === "Yearly Report" && row[0] === "Total" ? "yearly-report-print-total" : ""} ${title === "Yearly Report" && row[0] === "Stock by Brand" ? "yearly-report-brand-section" : ""} ${title === "Yearly Report" && row[0] === "Brand" && row[1] === "Quantity" ? "yearly-report-brand-header" : ""} ${title === "Yearly Report" && row[0] === "Total" && row[1] !== "" ? "yearly-report-brand-total" : ""}`} key={index}>
               {isPartyTotalRow ? (() => {
                 const debitColumn = columns.indexOf("Debit");
                 return row.map((value, cell) => {
@@ -620,7 +854,7 @@ function PrintSheet({
                 });
               })() : row.map((value, cell) => (
                   <td
-                    className={`${title === "Party Wise Item Detail" || numericColumns.includes(columns[cell]) || columns[cell] === "Location" ? "print-number" : ""} ${columns[cell] === "P/L %" ? "print-profit-percent" : ""} ${title !== "Stock Valuation Summary" && ["Brand", "Category", "Item", "Description"].includes(columns[cell]) && !value ? "print-attribute-empty" : ""}`}
+                    className={`${title === "Party Wise Item Detail" || numericColumns.includes(columns[cell]) || columns[cell] === "Location" || title === "Party Ledger" && ["Date", "Cheque number"].includes(columns[cell] ?? "") ? "print-number" : ""} ${isRunningBalanceRow && columns[cell] === "Amount" ? "font-bold" : ""} ${columns[cell] === "P/L %" ? "print-profit-percent" : ""} ${title !== "Stock Valuation Summary" && ["Brand", "Category", "Item", "Description"].includes(columns[cell]) && !value ? "print-attribute-empty" : ""}`}
                     key={cell}
                   >
                     {title === "Party Wise Item Detail" && value === ""
@@ -633,22 +867,24 @@ function PrintSheet({
                         ? ""
                         : /date/i.test(columns[cell] || "") && typeof value === "string" && /^\d{4}-\d{2}-\d{2}/.test(value)
                           ? formatDate(value)
-                          : title === "Stock Valuation Summary" && !value ? "" : value || "—"}
+                          : title === "Yearly Report"
+                            ? value ?? ""
+                            : title === "Stock Valuation Summary" && !value ? "" : value || "—"}
                   </td>
                 ))}
             </tr>
             );
           })}
         </tbody>
-      </table>
-      {(reportLayout || challan) && summaryFigures.length > 0 && (
+      </table>}
+      {(reportLayout || challan) && summaryFigures.length > 0 && !yearlyTables && (
         <section
-          className={`print-report-summary${summaryFigures.some((figure) => figure.label === "Total purchase amount") ? " print-report-summary-profit" : ""}${title === "Stock Ledger Item Wise" || title === "Party Wise Item Detail" ? " print-report-summary-item-wise" : title === "Stock Valuation Summary" ? " print-report-summary-stock-valuation" : title === "Sales Profitability Report" ? " print-report-summary-sales-profitability" : ""}`}
+          className={`print-report-summary${summaryFigures.some((figure) => figure.label === "Total purchase amount") ? " print-report-summary-profit" : ""}${title === "Stock Ledger Item Wise" || title === "Party Wise Item Detail" ? " print-report-summary-item-wise" : title === "Stock Valuation Summary" ? " print-report-summary-stock-valuation" : title === "Sales Profitability Report" ? " print-report-summary-sales-profitability" : title === "Purchase Challan Profitability" || title === "Purchase Order Profit/Loss" ? " print-report-summary-purchase-profit" : title === "Yearly Report" ? " print-report-summary-yearly" : ""}`}
           aria-label={title === "Stock Ledger Item Wise" ? "Item-wise stock summary" : "Final report figures"}
         >
           <dl>
             {summaryFigures.map((figure) => (
-              <div key={figure.label}>
+              <div key={figure.label} >
                 <dt>{figure.label}</dt>
                 <dd>{figure.value}</dd>
               </div>

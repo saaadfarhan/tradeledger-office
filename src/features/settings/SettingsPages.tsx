@@ -28,6 +28,7 @@ import { PageHeader } from "@/components/layout/PageHeader";
 import { Kbd } from "@/components/ui/kbd";
 import {
   ACCENT_PRESETS,
+  TEXT_SCALE_DEFAULT,
   TEXT_SCALE_MAX,
   TEXT_SCALE_MIN,
   textScalePixels,
@@ -208,6 +209,16 @@ export function SettingsPage({
                 </span>
                 <span>{TEXT_SCALE_MAX}%</span>
               </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="mt-1 self-start"
+                aria-pressed={textScale === TEXT_SCALE_DEFAULT}
+                onClick={() => onTextScaleChange(TEXT_SCALE_DEFAULT)}
+              >
+                Default text size
+              </Button>
             </div>
             <p className="text-xs text-muted-foreground">
               Scales text and icons together from one root percentage, so the
@@ -350,8 +361,23 @@ export function ManualPage() {
       </Card>
       <Card>
         <CardHeader>
+          <CardTitle className="text-base">3. Maintain office lists</CardTitle>
+          <CardDescription>Keep names, rates, and locations ready for daily entry.</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-3 text-sm">
+          <ol className={steps}>
+            <li>In <strong>Chart of Accounts</strong>, use parent accounts to organize the tree. Add parties under Party and bank accounts under Cash &amp; Banks. Enter opening balance and choose its debit or credit side carefully.</li>
+            <li>In <strong>Items</strong>, maintain item code, name, unit, purchase and sale rates, and brand/category assignments. Use the Categories page to maintain categories; manage brands and units from item controls.</li>
+            <li>Use <strong>Rate List</strong> to review item purchase and sale rates. An item rate change may affect a challan when that challan is edited.</li>
+            <li>In <strong>Locations</strong>, add warehouses or stock places before opening stock and transactions. Rename locations when needed; removal is blocked while records depend on them.</li>
+          </ol>
+          <p className={note}>Use table search and filters to find records. Deletion can be blocked when another record depends on an account, item, category, or location.</p>
+        </CardContent>
+      </Card>
+      <Card>
+        <CardHeader>
           <CardTitle className="text-base">
-            3. Record purchases, sales, and transfers
+            4. Record purchases, sales, and transfers
           </CardTitle>
           <CardDescription>
             These workflows change inventory quantities by location.
@@ -394,7 +420,7 @@ export function ManualPage() {
       <Card>
         <CardHeader>
           <CardTitle className="text-base">
-            4. Record money and cheques
+            5. Record money and cheques
           </CardTitle>
           <CardDescription>
             Use Payment / Receipt for a simple party voucher. Bills are not
@@ -437,7 +463,7 @@ export function ManualPage() {
       <Card>
         <CardHeader>
           <CardTitle className="text-base">
-            5. Review, print, and correct records
+            6. Review, print, and correct records
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-3 text-sm">
@@ -458,9 +484,13 @@ export function ManualPage() {
               document layout before printing.
             </li>
             <li>
-              Open <strong>Audit Log</strong> to review recent sign-ins and
-              saves, updates, deletions, and postings. It records activity but
-              does not restore old values.
+              Open <strong>Audit Log</strong> to review recent sign-ins,
+              saves, updates, deletions, postings, access changes, and database
+              tool actions. Change log and Data dependencies each have a filter;
+              Data dependencies shows stored and currently resolved references.
+              The log keeps up to 1,000 recent events. It records actions and
+              record identifiers; it does not keep before/after snapshots or
+              restore old values.
             </li>
             <li>
               If an edit says another user changed the record, close or cancel
@@ -479,11 +509,12 @@ export function ManualPage() {
       <Card>
         <CardHeader>
           <CardTitle className="text-base">
-            6. Work with another computer and protect data
+            7. Manage users and protect data
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-3 text-sm">
           <ol className={steps}>
+            <li>In <strong>User Rights</strong>, add an operator, assign only required pages, and keep at least one administrator. Use permission presets to reuse a role. Review or revoke device credentials when a device is no longer trusted.</li>
             <li>
               For shared use, choose one trusted office PC as host. Sign in as
               administrator, open <strong>Database Tools</strong>, and start the
@@ -502,8 +533,8 @@ export function ManualPage() {
               keep separate editable database copies; there is no offline merge.
             </li>
             <li>
-              In Database Tools, create a backup regularly and copy it to
-              separate protected storage. Export office data creates readable
+              In <strong>Database Tools</strong>, create a backup regularly and copy it to
+              separate protected storage. Restore replaces the current local database; confirm the backup and retain a recent backup first. Export office data creates readable
               JSON, not a restorable backup. Verify checks database integrity
               but does not repair problems.
             </li>
@@ -515,6 +546,20 @@ export function ManualPage() {
             encryption. Offline changes do not merge, and there is no
             forgot-password flow. This is not a full accounting suite.
           </p>
+        </CardContent>
+      </Card>
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">8. Personalize the workspace and find records</CardTitle>
+          <CardDescription>Preferences apply to this computer and do not change office records.</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-3 text-sm">
+          <ol className={steps}>
+            <li>Use <strong>Settings</strong> to choose light, dark, or system theme, accent color, contrast, text size, and the number of rows shown per table page.</li>
+            <li>Use <Kbd>Ctrl+Shift+F</Kbd> for global record search and <Kbd>Ctrl+F</Kbd> for the current page search. <strong>Win+K</strong> on Windows or <strong>Ctrl+K</strong> on Linux opens navigation commands; macOS uses Command+K.</li>
+            <li>Home returns to the overview. Back and Forward follow pages visited this session; <Kbd>Alt+←</Kbd> and <Kbd>Alt+→</Kbd> use the same history.</li>
+            <li>Open <strong>Keybindings</strong> for the full shortcut list. Ctrl+N starts a marked create action, Ctrl+S saves a marked form, and Esc closes a dialog when allowed.</li>
+          </ol>
         </CardContent>
       </Card>
       <p className="text-xs text-muted-foreground">
