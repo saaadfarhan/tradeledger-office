@@ -71,10 +71,37 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-
 
+      - name: Cache Windows OpenSSL
+        uses: actions/cache@v6
+        with:
+          path: .windows-openssl
+          key: ${{ runner.os }}-windows-openssl-3.5.10-v1
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --ignore-scripts
 
+      - name: Provision Windows OpenSSL
+        shell: bash
+        run: |
+          if [ -f .windows-openssl/lib/libssl.lib ] && [ -f .windows-openssl/lib/libcrypto.lib ] && [ -f .windows-openssl/include/openssl/ssl.h ]; then
+            echo "Using cached Windows OpenSSL"
+            exit 0
+          fi
+          OPENSSL_VERSION=3.5.10
+          rm -rf .windows-openssl
+          curl -fsSL "https://github.com/clamwin/openssl/archive/refs/tags/${OPENSSL_VERSION}.tar.gz" -o /tmp/openssl-win.tar.gz
+          mkdir -p .windows-openssl
+          tar -xzf /tmp/openssl-win.tar.gz --strip-components=1 -C .windows-openssl \
+            "openssl-${OPENSSL_VERSION}/include" \
+            "openssl-${OPENSSL_VERSION}/lib/msvc/x64"
+          mkdir -p .windows-openssl/lib
+          cp .windows-openssl/lib/msvc/x64/libssl.lib .windows-openssl/lib/
+          cp .windows-openssl/lib/msvc/x64/libcrypto.lib .windows-openssl/lib/
+
       - name: Build Windows installers
+        env:
+          X86_64_PC_WINDOWS_MSVC_OPENSSL_DIR: ${{ github.workspace }}/.windows-openssl
+          X86_64_PC_WINDOWS_MSVC_OPENSSL_STATIC: "1"
         run: pnpm run build:tauri --bundles nsis,msi
 
       - name: Stage Windows packages
