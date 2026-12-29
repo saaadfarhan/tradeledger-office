@@ -199,7 +199,7 @@ export function DashboardPage({
   }
   const sortedBrandTotals = [...brandTotals.entries()].sort(([left], [right]) => left.localeCompare(right));
   return (
-    <section className="win10-page dashboard-page flex flex-col gap-8">
+    <section className="win10-page dashboard-page flex flex-col gap-6">
       <header className="flex flex-col justify-between gap-4 border-b border-border pb-4 sm:flex-row sm:items-end">
         <div className="min-w-0">
           <p className="text-sm text-muted-foreground">{localDate} · {localTime}</p>
@@ -207,7 +207,7 @@ export function DashboardPage({
           <p className="mt-1 text-base text-muted-foreground">What would you like to work on?</p>
         </div>
       </header>
-      <div className="dashboard-overview-grid -my-4 grid items-start gap-8">
+      <div className="dashboard-overview-grid -my-4 grid items-start gap-6">
       <section aria-labelledby="start-work-heading" className="dashboard-quick-section min-w-0 space-y-3">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <h2 id="start-work-heading" className="text-xl font-semibold">Start with a common task</h2>
@@ -218,9 +218,9 @@ export function DashboardPage({
         </div>
         <div className="dashboard-quick-grid grid gap-2">
         {visibleTasks.map(({ page, label, detail, icon }) => (
-            <Button key={page} draggable data-nav-page={page} data-nav-label={label} variant="outline" className="group h-auto min-h-12 justify-start gap-3 px-3 py-2 text-left" onDragStart={(event) => event.dataTransfer.setData("text/plain", page)} onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); setPinnedTasks((current) => reorder(current, event.dataTransfer.getData("text/plain"), page)); }} onClick={() => page === "reports" ? setReportSelectorOpen(true) : onNavigate(page)}>
+            <Button key={page} draggable data-nav-page={page} data-nav-label={label} variant="outline" className="group h-16 min-h-16 justify-start gap-3 px-3 py-2 text-left whitespace-normal" onDragStart={(event) => event.dataTransfer.setData("text/plain", page)} onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); setPinnedTasks((current) => reorder(current, event.dataTransfer.getData("text/plain"), page)); }} onClick={() => page === "reports" ? setReportSelectorOpen(true) : onNavigate(page)}>
               <span className="grid size-8 shrink-0 place-items-center bg-muted text-foreground"><Mdl2Icon name={icon} /></span>
-              <span className="grid min-w-0 gap-0.5"><span className="font-semibold leading-tight">{label}</span><span className="text-xs font-normal leading-snug text-muted-foreground">{detail}</span></span>
+              <span className="grid min-w-0 flex-1 gap-0.5 whitespace-normal"><span className="line-clamp-2 font-semibold leading-tight">{label}</span><span className="line-clamp-2 text-xs font-normal leading-snug text-muted-foreground">{detail}</span></span>
               <Mdl2Icon name="chevronRight" className="ml-auto size-4 shrink-0 text-muted-foreground" />
             </Button>
           ))}
@@ -263,11 +263,11 @@ export function DashboardPage({
           <TooltipContent>Customize office snapshot</TooltipContent>
         </Tooltip>
       </div>
-      {visibleSnapshot.length > 0 && <div aria-label="Office summary" className="dashboard-summary-grid grid">
+      {visibleSnapshot.length > 0 && <div aria-label="Office summary" className="dashboard-summary-grid grid gap-3">
         {visibleSnapshot.map(({ id, label, value, icon, note }) => (
-          <div key={id} draggable className="dashboard-summary-item flex min-w-0 items-start gap-3 py-3" onDragStart={(event) => event.dataTransfer.setData("text/plain", `snapshot:${id}`)} onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); setPinnedSnapshot((current) => reorder(current, event.dataTransfer.getData("text/plain").replace(/^snapshot:/, ""), id)); }}>
-            <span className="grid size-9 shrink-0 place-items-center bg-muted text-foreground"><Mdl2Icon name={icon} /></span>
-            <div className="min-w-0"><p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{label}</p><p className="mt-1 truncate text-xl font-semibold tabular-nums">{value}</p>{note && <p className="mt-0.5 text-xs text-muted-foreground">{note}</p>}</div>
+          <div key={id} draggable className="dashboard-summary-item flex min-h-32 min-w-0 cursor-grab flex-col justify-between gap-3 border border-border bg-card p-4 active:cursor-grabbing" onDragStart={(event) => event.dataTransfer.setData("text/plain", `snapshot:${id}`)} onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); setPinnedSnapshot((current) => reorder(current, event.dataTransfer.getData("text/plain").replace(/^snapshot:/, ""), id)); }}>
+            <div className="flex min-w-0 items-start justify-between gap-2"><p className="min-w-0 text-xs font-medium uppercase tracking-wide text-muted-foreground">{label}</p><span className="grid size-8 shrink-0 place-items-center bg-muted text-foreground"><Mdl2Icon name={icon} /></span></div>
+            <div className="min-w-0"><p className="truncate text-2xl font-semibold tabular-nums">{value}</p>{note && <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{note}</p>}</div>
           </div>
         ))}
       </div>}

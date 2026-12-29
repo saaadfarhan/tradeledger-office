@@ -1810,7 +1810,7 @@ export function App() {
                     aria-hidden={!sidebarExpanded}
                     inert={!sidebarExpanded}
                     style={sidebarPinned ? undefined : { width: sidebarWidth - 20 }}
-                    className={`absolute inset-y-0 left-0 z-10 overflow-x-hidden overflow-y-auto bg-sidebar transition-opacity duration-150 ${sidebarPinned || sidebarHovered ? "w-full" : ""} ${sidebarExpanded ? "opacity-100" : "pointer-events-none opacity-0"}`}
+                    className={`absolute inset-y-0 left-0 z-10 overflow-x-hidden overflow-y-auto bg-sidebar transition-opacity duration-150 ${sidebarHovered && !sidebarPinned ? "bottom-16" : ""} ${sidebarPinned || sidebarHovered ? "w-full" : ""} ${sidebarExpanded ? "opacity-100" : "pointer-events-none opacity-0"}`}
                   >
                     <>
                       <div className="border-b border-border">
