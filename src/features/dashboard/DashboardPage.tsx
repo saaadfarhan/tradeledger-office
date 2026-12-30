@@ -37,7 +37,7 @@ const TASK_BUTTONS: Array<{ page: Page; label: string; detail: string; icon: Mdl
   { page: "items", label: "Items", detail: "Browse item details and stock", icon: "package" },
   { page: "locations", label: "Locations", detail: "Manage stock locations", icon: "mapPin" },
   { page: "transfer", label: "Stock transfer", detail: "Move stock between locations", icon: "arrowLeftRight" },
-  { page: "cheques", label: "Cheque Detail", detail: "Review payments and receipts by cheque", icon: "walletCards" },
+  { page: "cheques", label: "Cheque Register", detail: "Review payments and receipts by cheque", icon: "walletCards" },
   { page: "reports", label: "Reports", detail: "Open business reports", icon: "report" },
   { page: "company", label: "Company Profile", detail: "View company information", icon: "building" },
   { page: "users", label: "User Rights", detail: "Manage office access", icon: "permissions" },

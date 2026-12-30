@@ -41,6 +41,8 @@ import {
 import type { Item } from "@/types";
 import { focusNextFormControlAfterSelection } from "@/lib/form-navigation";
 import { formatPakistaniNumberInput } from "@/lib/formatters";
+import { ConfirmActionDialog } from "@/components/feedback/ConfirmActionDialog";
+import { HighlightedText } from "@/components/ui/highlighted-text";
 
 type PakistaniNumberInputProps = Omit<
   React.ComponentProps<typeof Input>,
@@ -255,6 +257,8 @@ export function FormSelect({
   searchable = false,
   saveOnLast = false,
   includeEmptyOption = false,
+  side,
+  nextFocusId,
 }: {
   id?: string;
   value: string;
@@ -272,8 +276,11 @@ export function FormSelect({
   searchable?: boolean;
   saveOnLast?: boolean;
   includeEmptyOption?: boolean;
+  side?: "top" | "bottom" | "left" | "right";
+  nextFocusId?: string;
 }) {
   const [open, setOpen] = React.useState(false);
+  const [searchQuery, setSearchQuery] = React.useState("");
   const selectableOptions = options.filter(
     (option) => includeEmptyOption || option.value !== "",
   );
@@ -292,7 +299,7 @@ export function FormSelect({
   );
   const searchLabel = placeholder.replace(/^select /i, "").toLowerCase();
   const selectControl = shouldSearch ? (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={(nextOpen) => { setOpen(nextOpen); if (!nextOpen) setSearchQuery(""); }}>
       <PopoverTrigger
         render={
           <Button
@@ -321,10 +328,11 @@ export function FormSelect({
       </PopoverTrigger>
       <PopoverContent
         align="start"
+        side={side}
         className="w-[min(28rem,calc(100vw-2rem))] p-0"
       >
         <Command>
-          <CommandInput placeholder={`Search ${searchLabel}…`} />
+          <CommandInput placeholder={`Search ${searchLabel}…`} value={searchQuery} onValueChange={setSearchQuery} />
           <CommandList>
             <CommandEmpty>
               {emptyHint ?? `No matching ${searchLabel}.`}
@@ -336,7 +344,7 @@ export function FormSelect({
                   onSelect={() => {
                     onChange("");
                     setOpen(false);
-                    focusNextFormControlAfterSelection(id);
+                    focusNextFormControlAfterSelection(id, nextFocusId);
                   }}
                 >
                   Clear selection
@@ -351,7 +359,7 @@ export function FormSelect({
                   onSelect={() => {
                     onChange(option.value);
                     setOpen(false);
-                    focusNextFormControlAfterSelection(id, undefined, saveOnLast);
+                    focusNextFormControlAfterSelection(id, nextFocusId, saveOnLast);
                   }}
                 >
                   <span
@@ -364,7 +372,7 @@ export function FormSelect({
                         className="size-3.5 shrink-0 text-muted-foreground"
                       />
                     ) : null}
-                    <span className="truncate">{option.label}</span>
+                    <span className="truncate"><HighlightedText text={option.label} query={searchQuery} /></span>
                   </span>
                 </CommandItem>
               ))}
@@ -381,7 +389,7 @@ export function FormSelect({
         onChange(next === clearValue ? "" : (next ?? ""));
         focusNextFormControlAfterSelection(
           id,
-          undefined,
+          nextFocusId,
           saveOnLast && next !== clearValue,
         );
       }}
@@ -399,7 +407,7 @@ export function FormSelect({
           }
         />
       </SelectTrigger>
-      <SelectContent>
+      <SelectContent side={side}>
         <SelectGroup>
           {hasClearOption && (
             <SelectItem key="clear-selection" value={clearValue}>
@@ -523,12 +531,14 @@ export function PersistentSelectField({
   searchable = false,
   showNoValueOption = false,
   openOnFocus = false,
+  popoverContentClassName,
   multiple = false,
   values,
   onChangeValues,
   nextFocusId,
   saveOnLast = false,
   optionLabel,
+  optionSearchText,
 }: {
   label?: string;
   id: string;
@@ -549,12 +559,14 @@ export function PersistentSelectField({
   searchable?: boolean;
   showNoValueOption?: boolean;
   openOnFocus?: boolean;
+  popoverContentClassName?: string;
   multiple?: boolean;
   values?: string[];
   onChangeValues?: (values: string[]) => void;
   nextFocusId?: string;
   saveOnLast?: boolean;
   optionLabel?: (option: string) => string;
+  optionSearchText?: (option: string) => string;
 }) {
   const [saving, setSaving] = React.useState(false);
   const [open, setOpen] = React.useState(false);
@@ -563,9 +575,17 @@ export function PersistentSelectField({
   const [editingOption, setEditingOption] = React.useState("");
   const [editDraft, setEditDraft] = React.useState("");
   const [editOpen, setEditOpen] = React.useState(false);
+  const [pendingDeleteOption, setPendingDeleteOption] = React.useState<string | null>(null);
   const [searchQuery, setSearchQuery] = React.useState("");
   const skipFocusOpen = React.useRef(false);
-  const closePicker = () => {
+  const pendingPickerFocus = React.useRef(false);
+  const pendingPickerSaveWhenNoNext = React.useRef(saveOnLast);
+  const pendingDialogFocus = React.useRef(false);
+  const closePicker = (focusNext = false, saveWhenNoNext = saveOnLast) => {
+    if (focusNext) {
+      pendingPickerFocus.current = true;
+      pendingPickerSaveWhenNoNext.current = saveWhenNoNext;
+    }
     skipFocusOpen.current = true;
     window.setTimeout(() => {
       skipFocusOpen.current = false;
@@ -603,10 +623,10 @@ export function PersistentSelectField({
     if (existing) {
       commitOption(existing);
       if (fromSearch) {
-        closePicker();
+        closePicker(true);
         setSearchQuery("");
-        focusNextFormControlAfterSelection(id, nextFocusId, saveOnLast);
       } else {
+        pendingDialogFocus.current = true;
         setOpen(false);
       }
       return;
@@ -617,10 +637,10 @@ export function PersistentSelectField({
       commitOption(next);
       setDraft("");
       if (fromSearch) {
-        closePicker();
+        closePicker(true);
         setSearchQuery("");
-        focusNextFormControlAfterSelection(id, nextFocusId, saveOnLast);
       } else {
+        pendingDialogFocus.current = true;
         setOpen(false);
       }
     } catch (error) {
@@ -674,6 +694,26 @@ export function PersistentSelectField({
       setSaving(false);
     }
   }
+  async function confirmDeleteOption() {
+    const option = pendingDeleteOption;
+    if (!option || !onDeleteOption) return;
+    setPendingDeleteOption(null);
+    try {
+      const deleted = await onDeleteOption(option);
+      if (deleted === false) return;
+      if (multiple) {
+        onChangeValues?.(selectedValues.filter((value) => value !== option));
+      } else if (value.toLocaleLowerCase() === option.toLocaleLowerCase()) {
+        onChange("");
+      }
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : `Could not delete ${label?.toLowerCase() || "option"}`,
+      );
+    }
+  }
   const shouldSearch = searchable || options.length >= 8;
   const normalizedSearch = searchQuery.trim().toLocaleLowerCase();
   const hasSearchMatch = Boolean(
@@ -700,6 +740,16 @@ export function PersistentSelectField({
         }
         setPickerOpen(nextOpen);
         if (!nextOpen) setSearchQuery("");
+      }}
+      onOpenChangeComplete={(nextOpen) => {
+        if (!nextOpen && pendingPickerFocus.current) {
+          pendingPickerFocus.current = false;
+          focusNextFormControlAfterSelection(
+            id,
+            nextFocusId,
+            pendingPickerSaveWhenNoNext.current,
+          );
+        }
       }}
     >
       <PopoverTrigger
@@ -729,7 +779,7 @@ export function PersistentSelectField({
               role="combobox"
               aria-expanded={pickerOpen}
               onFocus={handlePickerTriggerFocus}
-              className={`h-10 w-full min-w-0 justify-between px-3 font-normal ${triggerClassName ?? ""}`}
+              className={`h-10 w-full min-w-0 justify-between px-3 text-base font-normal ${triggerClassName ?? ""}`}
             />
           )
         }
@@ -771,7 +821,7 @@ export function PersistentSelectField({
       </PopoverTrigger>
       <PopoverContent
         align="start"
-        className="w-[min(24rem,calc(100vw-2rem))] p-0"
+        className={`w-[min(24rem,calc(100vw-2rem))] p-0 ${popoverContentClassName ?? ""}`}
       >
         <Command>
           <CommandInput
@@ -804,8 +854,7 @@ export function PersistentSelectField({
               if (activeOption?.dataset.valueSelected !== "true") return;
               event.preventDefault();
               event.stopPropagation();
-              closePicker();
-              focusNextFormControlAfterSelection(id, nextFocusId);
+              closePicker(true, false);
             }}
           />
           <CommandList>
@@ -818,8 +867,7 @@ export function PersistentSelectField({
                   value="__no_value_entry__"
                   onSelect={() => {
                     onChange("");
-                    closePicker();
-                    focusNextFormControlAfterSelection(id, nextFocusId, saveOnLast);
+                    closePicker(true, saveOnLast);
                   }}
                 >
                   No value
@@ -830,8 +878,7 @@ export function PersistentSelectField({
                   value="clear selection"
                   onSelect={() => {
                     onChange("");
-                    closePicker();
-                    focusNextFormControlAfterSelection(id, nextFocusId);
+                    closePicker(true, false);
                   }}
                 >
                   Clear selection
@@ -846,19 +893,18 @@ export function PersistentSelectField({
                   : "";
                 return <CommandItem
                   key={option}
-                  value={option}
+                  value={optionSearchText?.(option) ?? option}
                   data-checked={!multiple && isSelected}
                   data-value-selected={multiple && isSelected ? "true" : undefined}
                   className={`${selectedRounding} ${onDeleteOption || onRenameOption ? "[&>svg:last-child]:hidden" : ""} data-[value-selected=true]:bg-accent data-[value-selected=true]:text-accent-foreground data-selected:bg-accent data-selected:text-accent-foreground`}
                   onSelect={() => {
                     commitOption(option, true);
                     if (!multiple) {
-                      closePicker();
-                      focusNextFormControlAfterSelection(id, nextFocusId, saveOnLast);
+                      closePicker(true, saveOnLast);
                     }
                   }}
                 >
-                  <span className="min-w-0 flex-1 truncate">{optionLabel?.(option) ?? option}</span>
+                  <span className="min-w-0 flex-1 truncate"><HighlightedText text={optionLabel?.(option) ?? option} query={searchQuery} /></span>
                   {(onDeleteOption || onRenameOption) && (
                     <span className="ml-auto inline-flex shrink-0 items-center gap-1">
                   {onRenameOption && (
@@ -890,27 +936,7 @@ export function PersistentSelectField({
                       onClick={(event) => {
                         event.preventDefault();
                         event.stopPropagation();
-                        void onDeleteOption(option)
-                          .then((deleted) => {
-                            if (deleted === false) return;
-                            if (multiple) {
-                              onChangeValues?.(
-                                selectedValues.filter((value) => value !== option),
-                              );
-                            } else if (
-                              value.toLocaleLowerCase() ===
-                              option.toLocaleLowerCase()
-                            ) {
-                              onChange("");
-                            }
-                          })
-                          .catch((error) =>
-                            toast.error(
-                              error instanceof Error
-                                ? error.message
-                                : `Could not delete ${label?.toLowerCase() || "option"}`,
-                            ),
-                          );
+                        setPendingDeleteOption(option);
                       }}
                     >
                       <Mdl2Icon name="delete" className="size-3.5" />
@@ -983,7 +1009,16 @@ export function PersistentSelectField({
         </p>
       )}
       {onAdd && (
-        <Dialog open={open} onOpenChange={setOpen}>
+        <Dialog
+          open={open}
+          onOpenChange={setOpen}
+          onOpenChangeComplete={(nextOpen) => {
+            if (!nextOpen && pendingDialogFocus.current) {
+              pendingDialogFocus.current = false;
+              focusNextFormControlAfterSelection(id, nextFocusId, saveOnLast);
+            }
+          }}
+        >
           <DialogContent className="w-[min(26rem,calc(100vw-2rem))] p-0 sm:max-w-[26rem]">
             <form
               onSubmit={(event) => void addOption(event)}
@@ -1067,6 +1102,17 @@ export function PersistentSelectField({
             </form>
           </DialogContent>
         </Dialog>
+      )}
+      {onDeleteOption && (
+        <ConfirmActionDialog
+          open={pendingDeleteOption !== null}
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen) setPendingDeleteOption(null);
+          }}
+          title={`Delete “${pendingDeleteOption ?? ""}”?`}
+          description={`This removes the saved ${label?.toLowerCase() || "option"} from the list.`}
+          onConfirm={() => void confirmDeleteOption()}
+        />
       )}
     </>
   );

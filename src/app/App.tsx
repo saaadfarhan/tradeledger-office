@@ -8,6 +8,7 @@ import {
   useState,
 } from "react";
 import { CommandBar } from "@/components/ui/command-bar";
+import { HighlightedText } from "@/components/ui/highlighted-text";
 import { Mdl2Icon, type Mdl2GlyphName } from "@/components/ui/mdl2-icon";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
@@ -121,7 +122,7 @@ import { ChallanPage } from "@/features/challans/ChallanPage";
 import { ChequePage } from "@/features/cheques/ChequePage";
 import type { Page } from "@/app/navigation";
 import { formatDate, todayIsoDate as today } from "@/lib/formatters";
-import { pageNames, permissionPageNames } from "@/app/navigation";
+import { hasPagePermission, pageNames } from "@/app/navigation";
 import {
   CursorContextMenu,
   type ContextMenuAction,
@@ -631,7 +632,7 @@ export function App() {
         const can = (name: Page) =>
           Boolean(
             currentSession &&
-            currentSession.permissions.includes(permissionPageNames[name]),
+            hasPagePermission(currentSession.permissions, name),
           );
         const canPrint = [
           "company",
@@ -718,7 +719,7 @@ export function App() {
     [session],
   );
   const canManageLocations = Boolean(
-    session?.permissions.includes(permissionPageNames.locations),
+    session ? hasPagePermission(session.permissions, "locations") : false,
   );
   const createLocationFromEntry = useCallback(
     async (name: string) => {
@@ -967,7 +968,7 @@ export function App() {
       nextPage === "database" ||
       nextPage === "company"
         ? isAdministrator
-        : session?.permissions.includes(permissionPageNames[nextPage]))
+        : session && hasPagePermission(session.permissions, nextPage))
     ) {
       toast.error("Your account does not have access to that page");
       return;
@@ -1106,7 +1107,7 @@ export function App() {
     { id: "rateList" as const, label: "Rate List", icon: "calculator" as Mdl2GlyphName },
     { id: "locations" as const, label: "Locations", icon: "mapPin" as Mdl2GlyphName },
     { id: "transfer" as const, label: "Transfer", icon: "arrowLeftRight" as Mdl2GlyphName },
-    { id: "cheques" as const, label: "Cheque Detail", icon: "walletCards" as Mdl2GlyphName },
+    { id: "cheques" as const, label: "Cheque Register", icon: "walletCards" as Mdl2GlyphName },
     { id: "payment" as const, label: "Payment / Receipt", icon: "paymentCards" as Mdl2GlyphName },
     {
       id: "purchase" as const,
@@ -1161,7 +1162,7 @@ export function App() {
       ? isAdministrator
       : id === "settings" ||
         id === "keybindings" ||
-        session.permissions.includes(permissionPageNames[id]),
+        hasPagePermission(session.permissions, id),
   );
   const searchableRecords: SearchRecord[] = [
     ...accounts.map((row) => ({
@@ -1257,7 +1258,7 @@ export function App() {
         },
       })),
   ].filter((row) =>
-    session.permissions.includes(permissionPageNames[row.page]),
+    hasPagePermission(session.permissions, row.page),
   );
   const searchPageRecords = searchResultsQuery.trim()
     ? searchableRecords
@@ -1314,10 +1315,10 @@ export function App() {
       <Mdl2Icon name="search" className="size-4 shrink-0 text-muted-foreground" />
       <span className="min-w-0 flex-1">
         <span className="block truncate text-sm font-medium text-foreground">
-          {record.title}
+          <HighlightedText text={record.title} query={searchResultsQuery} />
         </span>
         <span className="mt-0.5 block truncate text-sm text-muted-foreground">
-          {record.detail}
+          <HighlightedText text={record.detail} query={searchResultsQuery} />
         </span>
       </span>
       <Badge variant="outline" className="hidden shrink-0 sm:inline-flex">
@@ -2281,6 +2282,8 @@ export function App() {
                 <ChequePage
                   rows={cheques}
                   accounts={accounts}
+                  company={companyProfile}
+                  logo={companyLogo}
                   onSave={async (value) => {
                     await officeBridge.cheques.save(value);
                     await refresh();

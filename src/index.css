@@ -411,6 +411,37 @@
   border-bottom: 1px solid var(--table-border) !important;
 }
 
+.parchi-statement-table {
+  width: 100%;
+  table-layout: fixed;
+}
+.parchi-statement-table th,
+.parchi-statement-table td {
+  padding: 0.45rem 0.5rem;
+}
+.parchi-statement-table th:nth-child(1),
+.parchi-statement-table td:nth-child(1) { width: 12%; white-space: nowrap; }
+.parchi-statement-table th:nth-child(2),
+.parchi-statement-table td:nth-child(2) { width: 29%; }
+.parchi-statement-table th:nth-child(3),
+.parchi-statement-table td:nth-child(3) { width: 12%; white-space: nowrap; }
+.parchi-statement-table th:nth-child(4),
+.parchi-statement-table td:nth-child(4) { width: 14%; }
+.parchi-statement-table th:nth-child(5),
+.parchi-statement-table td:nth-child(5) { width: 14%; white-space: nowrap; }
+.parchi-statement-table th:nth-child(6),
+.parchi-statement-table td:nth-child(6) { width: 19%; white-space: nowrap; }
+.parchi-statement-table tbody tr.parchi-opening-row > td {
+  border-top: 2px solid color-mix(in srgb, var(--foreground) 30%, transparent) !important;
+  padding-top: 0.65rem;
+}
+.parchi-statement-table tbody td.parchi-running-amount {
+  border: 1px solid color-mix(in srgb, var(--foreground) 45%, transparent) !important;
+  background: color-mix(in srgb, var(--muted) 55%, transparent);
+  padding-top: 0.25rem;
+  padding-bottom: 0.25rem;
+}
+
 /* Settings text-size slider. Sized in rem so the control itself grows with the
    scale it sets; accent-color keeps the track and thumb on the current accent
    and hands drawing back to the system in forced-colors mode. */
@@ -719,6 +750,9 @@
   min-width: 210mm;
   max-width: none;
 }
+.print-preview-zoom > .print-preview-sheet + .print-preview-sheet {
+  margin-top: 6mm;
+}
 .print-preview-zoom > .print-preview-sheet.print-landscape {
   width: 297mm;
   min-width: 297mm;
@@ -736,6 +770,13 @@
   gap: 2mm 4mm;
   border-bottom: 1px solid #000;
   padding-bottom: 2mm;
+}
+.print-parchi-statement {
+  position: relative;
+}
+.print-parchi-statement .print-company {
+  border-bottom: 0;
+  padding-bottom: 0;
 }
 .print-brand {
   display: flex;
@@ -805,24 +846,84 @@
 .party-statement-print-columns {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 3mm;
+  gap: 0;
+  margin-top: 2mm;
+  height: 238mm;
   align-items: start;
+}
+.party-statement-measure {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: calc(178mm / 2);
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
 }
 .party-statement-print-table {
   table-layout: fixed;
-  font-size: 7pt;
+  font-size: 6pt;
 }
-.party-statement-print-table th,
-.party-statement-print-table td {
+.print-sheet:not(.print-challan) .print-table.party-statement-print-table th,
+.print-sheet:not(.print-challan) .print-table.party-statement-print-table td {
   overflow-wrap: anywhere;
-  padding: 0.55mm 0.65mm;
+  padding: 0.35mm 0.45mm;
+  font-size: 6pt;
 }
-.party-statement-print-table th { white-space: nowrap; font-size: 6.5pt; }
-.party-statement-print-table th:nth-child(1) { width: 20%; }
-.party-statement-print-table th:nth-child(2) { width: 32%; }
-.party-statement-print-table th:nth-child(3) { width: 18%; }
-.party-statement-print-table th:nth-child(4) { width: 16%; }
-.party-statement-print-table th:nth-child(5) { width: 14%; }
+.party-statement-print-table th { white-space: nowrap; font-size: 6pt; }
+.party-statement-print-table th:nth-child(1),
+.party-statement-print-table td:nth-child(1) { white-space: nowrap; }
+.party-statement-print-table th:nth-child(1) { width: 15%; }
+.party-statement-print-table th:nth-child(2),
+.party-statement-print-table td:nth-child(2) { width: 23%; }
+.party-statement-print-table th:nth-child(2) { width: 23%; }
+.party-statement-print-table th:nth-child(3),
+.party-statement-print-table td:nth-child(3) { white-space: nowrap; }
+.party-statement-print-table th:nth-child(3) { width: 15%; }
+.party-statement-print-table th:nth-child(4),
+.party-statement-print-table td:nth-child(4) { width: 20%; }
+.party-statement-print-table th:nth-child(4) { width: 20%; }
+.party-statement-print-table th:nth-child(5),
+.party-statement-print-table td:nth-child(5) { white-space: nowrap; }
+.party-statement-print-table th:nth-child(5) { width: 12%; }
+.party-statement-print-table th:nth-child(6) { width: 15%; }
+.party-statement-print-table tr.print-parchi-running-total td {
+  border: 0 !important;
+}
+.party-statement-print-table tr.print-parchi-running-total td:nth-child(4) {
+  border: 1px solid #000 !important;
+  padding-top: 0.35mm;
+  padding-bottom: 0.35mm;
+}
+.party-statement-print-table tr.print-parchi-opening td {
+  border-top: 1px solid #000 !important;
+}
+.party-statement-print-table tr.print-parchi-opening-separator td {
+  border-top: 2.5px solid #000 !important;
+  padding-top: 2mm;
+}
+.voucher-cheque-lines-table {
+  width: 100%;
+  min-width: 0;
+  table-layout: fixed;
+}
+.voucher-cheque-lines-table th:nth-child(1),
+.voucher-cheque-lines-table td:nth-child(1) { width: 16%; }
+.voucher-cheque-lines-table th:nth-child(2),
+.voucher-cheque-lines-table td:nth-child(2) { width: 13%; }
+.voucher-cheque-lines-table th:nth-child(3),
+.voucher-cheque-lines-table td:nth-child(3) { width: 10%; }
+.voucher-cheque-lines-table th:nth-child(4),
+.voucher-cheque-lines-table td:nth-child(4) { width: 11%; }
+.voucher-cheque-lines-table th:nth-child(5),
+.voucher-cheque-lines-table td:nth-child(5) { width: 15%; }
+.voucher-cheque-lines-table th:nth-child(6),
+.voucher-cheque-lines-table td:nth-child(6) { width: 11%; }
+.voucher-cheque-lines-table th:nth-child(7),
+.voucher-cheque-lines-table td:nth-child(7) { width: 16%; }
+.voucher-cheque-lines-table th:last-child,
+.voucher-cheque-lines-table td:last-child { width: 8%; }
 .print-table th,
 .print-table td {
   border: 1px solid #000;
@@ -921,6 +1022,14 @@ section.print-report-summary.print-report-summary-purchase-profit dl div {
   font-weight: 700;
 }
 .print-report .print-table thead th {
+  text-align: center;
+}
+.print-uncleared-cheques .print-table th:nth-child(3),
+.print-uncleared-cheques .print-table td:nth-child(3),
+.print-uncleared-cheques .print-table th:nth-child(4),
+.print-uncleared-cheques .print-table td:nth-child(4),
+.print-uncleared-cheques .print-table th:nth-child(6),
+.print-uncleared-cheques .print-table td:nth-child(6) {
   text-align: center;
 }
 .print-challan-register .print-table tbody td {
@@ -1061,6 +1170,35 @@ section.print-report-summary.print-report-summary-purchase-profit dl div {
   grid-template-columns: minmax(0, 1fr) minmax(35mm, auto) minmax(0, 1fr);
   align-items: start;
   gap: 3mm;
+}
+.print-rate-list .print-report-filter-section {
+  grid-column: 3;
+  grid-row: 1;
+  align-self: center;
+}
+.print-rate-list .print-report-filters dt {
+  text-transform: uppercase;
+}
+.print-rate-list .print-table {
+  table-layout: fixed;
+}
+.print-rate-list .print-table th:nth-child(1),
+.print-rate-list .print-table td:nth-child(1) {
+  width: 20%;
+  text-align: center;
+}
+.print-rate-list .print-table th:nth-child(2),
+.print-rate-list .print-table td:nth-child(2) {
+  width: 24%;
+}
+.print-rate-list .print-table th:nth-child(3),
+.print-rate-list .print-table td:nth-child(3) {
+  width: 36%;
+  text-align: center;
+}
+.print-rate-list .print-table th:nth-child(4),
+.print-rate-list .print-table td:nth-child(4) {
+  width: 20%;
 }
 .print-report-brand {
   display: flex;
@@ -1529,6 +1667,9 @@ section.print-report-summary.print-report-summary-purchase-profit dl div {
   }
   body.printing-document .print-sheet {
     display: block;
+  }
+  body.printing-document .print-sheet:not(:last-child) {
+    break-after: page;
   }
   body.printing-document .print-sheet.print-landscape {
     page: report-landscape;

@@ -156,12 +156,14 @@ function yearlyReportCriteria(monthKey: string): ReportCriteria {
   };
 }
 function partyCodesForFilter(accounts: Account[], account: Account) {
-  if (/^(party|parties)$/i.test(account.description.trim())) return true;
+  const isPartyGroup = (description: string) =>
+    /^(party|parties|receivables?|recievables?|payables?|customers?|vendors?|suppliers?)$/i.test(description.trim());
+  if (isPartyGroup(account.description)) return true;
   let parentCode = account.parentCode;
   while (parentCode) {
     const parent = accounts.find((candidate) => candidate.code === parentCode);
     if (!parent) return false;
-    if (/^(party|parties)$/i.test(parent.description.trim())) return true;
+    if (isPartyGroup(parent.description)) return true;
     parentCode = parent.parentCode;
   }
   return false;
@@ -317,7 +319,7 @@ const REPORT_COLUMNS: Record<string, string[]> = {
     "Credit",
     "Balance",
   ],
-  "Parchi Statement": ["Date", "Description", "Amount", "Cheque #", "Cheque date"],
+  "Parchi Statement": ["Date", "Description", "S/P #", "Amount", "Cheque #", "Cheque date"],
   "Purchase Register": [
     "Date",
     "Document No.",
@@ -630,6 +632,7 @@ export function ReportsPage({
       .map((line) => line.itemCode),
   );
   const [printPreviewOpen, setPrintPreviewOpen] = useState(false);
+  const [printVariant, setPrintVariant] = useState<"standard" | "quantity-only">("standard");
   const [pdfExporting, setPdfExporting] = useState(false);
   const isAsOfReport = AS_OF_REPORTS.includes(reportName);
   const isChallanRegister = reportName === "Party Wise Item Detail";
@@ -928,7 +931,13 @@ export function ReportsPage({
             return !exactlyFiltered && !repeatedDescription;
           })
         : columns;
-  const printableColumns = printColumns.length ? printColumns : columns;
+  const quantityOnlyPrint =
+    reportName === "Stock Ledger Item Wise" && printVariant === "quantity-only";
+  const printableColumns = (printColumns.length ? printColumns : columns).filter(
+    (column) =>
+      !quantityOnlyPrint ||
+      !["Cost Price", "Rate List", "Discount %", "Amount"].includes(column),
+  );
   const purchaseReportTotals = isPurchaseChallanProfitability ? rows.reduce<{
     purchase: number;
     sold: number;
@@ -1003,6 +1012,13 @@ export function ReportsPage({
         { label: "Quantity In", value: sum("Quantity In") },
         { label: "Quantity Out", value: sum("Quantity Out") },
         { label: "Final Quantity", value: [...endingQuantities.values()].reduce((total, value) => total + value, 0) },
+      ];
+    }
+    if (reportName === "Party Ledger") {
+      return [
+        { label: "Debit", value: sum("Debit", ledgerRows) },
+        { label: "Credit", value: sum("Credit", ledgerRows) },
+        { label: "Final Balance", value: [...endingBalances.values()].reduce((total, value) => total + value, 0) },
       ];
     }
     return [
@@ -1383,6 +1399,13 @@ export function ReportsPage({
   })) ?? [];
   if (reportName === "Stock Valuation Summary") printSummaryFigures.length = 0;
   if (reportName === "Stock Ledger") printSummaryFigures.length = 0;
+  if (quantityOnlyPrint) {
+    printSummaryFigures.splice(
+      0,
+      printSummaryFigures.length,
+      ...printSummaryFigures.filter((figure) => figure.label === "Balance Qty"),
+    );
+  }
   if (reportName === "Stock Valuation Summary") {
     const discountFigure = printSummaryFigures.find((figure) => figure.label === "Discount %");
     if (discountFigure) {
@@ -1630,6 +1653,7 @@ export function ReportsPage({
   const exportPdf = async () => {
     if (typeof officeBridge?.reports?.exportPdf !== "function") {
       toast.info("PDF export is unavailable in this app session. Use Print preview, then choose Save as PDF.");
+      setPrintVariant("standard");
       setPrintPreviewOpen(true);
       return;
     }
@@ -1686,8 +1710,23 @@ export function ReportsPage({
               label: "Print",
               icon: "print",
               disabled: !appliedCriteria,
-              onSelect: () => setPrintPreviewOpen(true),
+              onSelect: () => {
+                setPrintVariant("standard");
+                setPrintPreviewOpen(true);
+              },
             },
+            ...(reportName === "Stock Ledger Item Wise"
+              ? [{
+                  id: "print-quantity-only",
+                  label: "Print qty only",
+                  icon: "print" as const,
+                  disabled: !appliedCriteria,
+                  onSelect: () => {
+                    setPrintVariant("quantity-only");
+                    setPrintPreviewOpen(true);
+                  },
+                }]
+              : []),
           ],
           secondary: [
             {
@@ -1797,12 +1836,11 @@ export function ReportsPage({
                   onChange={setPartyFilter}
                   options={[
                     { value: "", label: "All parties" },
-                    ...accounts
-                      .filter((account) =>
-                        partyCodesForFilter(accounts, account) ||
-                        challans.some((challan) => challan.party === account.code) ||
-                        cheques.some((cheque) => cheque.party === account.code),
-                      )
+                    ...(reportName === "Party Ledger" ? accounts : accounts.filter((account) =>
+                      partyCodesForFilter(accounts, account) ||
+                      challans.some((challan) => challan.party === account.code) ||
+                      cheques.some((cheque) => cheque.party === account.code),
+                    ))
                       .map((account) => ({
                         value: account.code,
                         label: `${account.description} — ${account.code}`,
@@ -2158,10 +2196,10 @@ export function ReportsPage({
               </div>;
             })() : <div className="overflow-x-auto">
               <Table
-                className={`min-w-3xl ${reportName === "Party Wise Item Detail" ? "party-item-detail-table" : ""} ${isStockLedgerReport ? "[&_th]:font-bold [&_th]:uppercase [&_th]:tracking-wide" : ""}`}
+                className={`min-w-3xl ${reportName === "Party Wise Item Detail" ? "party-item-detail-table" : reportName === "Parchi Statement" ? "parchi-statement-table" : ""} ${isStockLedgerReport ? "[&_th]:font-bold [&_th]:uppercase [&_th]:tracking-wide" : ""}`}
                 filterable={false}
                 sorting={reportName !== "Trial Balance" && !isAccountActivityReport}
-                groupStartIndices={reportName === "Stock Ledger" || reportName === "Party Ledger"
+                groupStartIndices={reportName === "Stock Ledger" || reportName === "Party Ledger" || reportName === "Parchi Statement"
                   ? rows.flatMap((row, index) => row.__isOpeningBalanceRow ? [index] : [])
                   : []}
                 sortWithinSingleGroup={reportName === "Stock Ledger Item Wise"}
@@ -2250,7 +2288,7 @@ export function ReportsPage({
                         ? reportName === "Party Ledger"
                           ? "report-party-total bg-transparent font-bold"
                           : "bg-transparent"
-                        : row.__isOpeningBalanceRow ? "bg-muted/40 font-bold [&>td]:border-t-2 [&>td]:border-t-foreground/30 [&>td]:pt-4" : undefined}
+                        : row.__isOpeningBalanceRow ? reportName === "Parchi Statement" ? "parchi-opening-row bg-muted/40 font-bold" : "bg-muted/40 font-bold [&>td]:border-t-2 [&>td]:border-t-foreground/30 [&>td]:pt-4" : undefined}
                     >
                       {row.__isPartyTypeTotal ? columns.map((column, columnIndex) => columnIndex === 0 ? <TableCell key={column} colSpan={Math.max(1, columns.length - 2)} className="!border-0 px-4 py-1 font-bold">{row.__partyTotalLabel}</TableCell> : column === "Quantity" || column === "Amount" ? <TableCell key={column} className="!border-0 px-4 py-1 text-center font-bold tabular-nums">{formatValue(column, Number(row[column] ?? 0))}</TableCell> : null) : columns.map((column, columnIndex) => {
                         const totalLabelSpan = row.__isTotalRow
@@ -2387,7 +2425,7 @@ export function ReportsPage({
                                 : null;
                         return (
                           <TableCell
-                          className={`px-4 py-3 align-top ${(["Brand", "Category", "Item", "Description"].includes(column) && !value) ? "border-0" : ""} ${reportName === "Party Wise Item Detail" || isNumericColumn(column) || column === "Location" || reportName === "Party Ledger" && ["Date", "Cheque number"].includes(column) ? "text-center" : ""} ${isNumericColumn(column) ? "tabular-nums" : ""} ${row.__isRunningBalanceRow && column === "Amount" ? "font-bold" : ""} ${row.__isTotalRow ? "border-0 font-bold" : ""}`}
+                          className={`px-4 py-3 align-top ${(["Brand", "Category", "Item", "Description"].includes(column) && !value) ? "border-0" : ""} ${reportName === "Party Wise Item Detail" || isNumericColumn(column) || column === "Location" || reportName === "Party Ledger" && ["Date", "Cheque number"].includes(column) ? "text-center" : ""} ${isNumericColumn(column) ? "tabular-nums" : ""} ${row.__isRunningBalanceRow && column === "Amount" ? "parchi-running-amount font-bold" : ""} ${row.__isTotalRow ? "border-0 font-bold" : ""}`}
                             key={column}
                           >
                             {partyItemReferences.length ? (
@@ -2502,6 +2540,7 @@ export function ReportsPage({
         reportLayout
         reportFilters={reportPrintFilters}
         summaryFigures={printSummaryFigures}
+        pageSize={quantityOnlyPrint ? "narrow" : undefined}
       />
       <PrintPreviewDialog
         open={printPreviewOpen}
@@ -2521,6 +2560,7 @@ export function ReportsPage({
         compactTable={compactReportTable}
         reportFilters={reportPrintFilters}
         summaryFigures={printSummaryFigures}
+        pageSize={quantityOnlyPrint ? "narrow" : undefined}
       />
     </section>
   );
@@ -2956,7 +2996,7 @@ function buildReport(
       date: challan.date,
       voucher: challan.number,
       reference: challan.number,
-      narration: `${challan.type === "PURCHASE" ? "Purchase from" : "Sale to"} ${challan.party}`,
+      narration: `${challan.type === "PURCHASE" ? "Purchase from" : "Sale to"} ${accountDescription(partyAccount)}`,
       type: challan.type,
     };
     return challan.type === "PURCHASE"
@@ -3147,11 +3187,15 @@ function buildReport(
       ]
         .filter(Boolean)
         .join(" · ");
-      const reference = cheque
-        ? cheque.checkNumber
-        : line.reference && line.reference !== line.voucher
-          ? line.reference
-          : "";
+      const reference = name === "Parchi Statement"
+        ? cheque?.checkNumber || "—"
+        : name === "Party Ledger"
+          ? cheque?.checkNumber ?? ""
+          : cheque
+          ? cheque.checkNumber
+          : line.reference && line.reference !== line.voucher
+            ? line.reference
+            : "";
       if (
         !has(
           `${line.accountCode} ${party} ${line.voucher} ${particulars} ${reference} ${cheque?.number ?? ""} ${cheque?.checkNumber ?? ""} ${cheque?.date ?? ""}`,
@@ -3173,6 +3217,7 @@ function buildReport(
           }
         : {
             __partyCode: line.accountCode,
+            __salesPurchaseNumber: challan?.number ?? "",
             Party: party,
             Date: line.date,
             "Document No.": line.voucher,
@@ -3199,6 +3244,7 @@ function buildReport(
             Date: from,
             Party: accountDescription(code),
             __partyCode: code,
+            __isOpeningBalanceRow: 1,
             "Document No.": "",
             Description: "",
             "Cheque number": "",
@@ -4160,16 +4206,17 @@ function buildReport(
         const amount = isOpening
           ? Number(row.Balance ?? 0)
           : Number(row.Debit ?? 0) + Number(row.Credit ?? 0);
+        const partyCode = String(row.__partyCode ?? "");
+        const partyName = accounts.find((account) => account.code === partyCode)?.description ?? "";
         const result: ReportRow[] = [{
           Date: isOpening ? "Opening" : row.Date,
-          Description: isOpening
-            ? partyFilter ? "" : String(row.Party ?? "")
-            : [...(partyFilter ? [] : [row.Party]), row.Description, row["Document No."]].filter(Boolean).join(" · "),
-          Amount: amount,
+          Description: partyName,
+          "S/P #": isOpening ? "" : String(row.__salesPurchaseNumber ?? ""),
+          Amount: isOpening && amount === 0 ? "—" : amount,
           "Cheque #": isOpening ? "" : row["Cheque number"] ?? "",
           "Cheque date": isOpening ? "" : row["Cheque date"] ?? "",
         }];
-        if (!isOpening) result.push({ Date: "", Description: "", Amount: Number(row.Balance ?? 0), "Cheque #": "", "Cheque date": "", __isRunningBalanceRow: 1 });
+        if (!isOpening) result.push({ Date: "", Description: "", "S/P #": "", Amount: Number(row.Balance ?? 0), "Cheque #": "", "Cheque date": "", __isRunningBalanceRow: 1 });
         return result;
       });
     }

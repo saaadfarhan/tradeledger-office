@@ -444,16 +444,16 @@ export function ManualPage() {
               the party; there is no bill selection or per-bill allocation.
             </li>
             <li>
-              Record the related cheque in <strong>Cheque Detail</strong> when
+              Record the related cheque in <strong>Cheque Register</strong> when
               applicable. Changing its status updates that cheque record only.
             </li>
             <li>
-              If a cheque bounces, update its status in Cheque Detail. This
+              If a cheque bounces, update its status in Cheque Register. This
               does not change the saved Payment / Receipt or challan.
             </li>
           </ol>
           <p className={note}>
-            Manage cheque details in <strong>Cheque Detail</strong>:
+            Manage cheque details in <strong>Cheque Register</strong>:
             choose a Cash &amp; Banks account and party, then enter the cheque
             date, amount, status, and optional number. A cleared cheque posts
             to financial reports; editing or deleting it updates those reports.

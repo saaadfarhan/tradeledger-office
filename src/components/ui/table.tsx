@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { readTablePageSize, TABLE_PAGE_SIZE_EVENT } from "@/lib/preferences"
 import { compareTableText } from "@/lib/table-sort"
+import { HighlightedText } from "@/components/ui/highlighted-text"
 
 function rowText(node: React.ReactNode): string {
   if (typeof node === "string" || typeof node === "number") return String(node)
@@ -291,9 +292,23 @@ function Table({
     .slice(currentPage * pageSize, (currentPage + 1) * pageSize)
     .flat()
   const displayedRows = React.useMemo(() => {
-    if (!suppressRepeatedColumns.length) return visibleRows
+    const highlight = (node: React.ReactNode): React.ReactNode => {
+      if (typeof node === "string") return <HighlightedText text={node} query={filter} />
+      if (Array.isArray(node)) return node.map((child, index) => <React.Fragment key={index}>{highlight(child)}</React.Fragment>)
+      if (!React.isValidElement<{ children?: React.ReactNode }>(node) || node.props.children == null) return node
+      return React.cloneElement(node, {}, highlight(node.props.children))
+    }
+    const highlightedRows = filter.trim() ? visibleRows.map((row) => {
+      if (!React.isValidElement<{ children?: React.ReactNode }>(row) || row.type !== TableRow) return row
+      const cells = React.Children.map(row.props.children, (cell) => {
+        if (!React.isValidElement<{ children?: React.ReactNode }>(cell) || cell.type !== TableCell) return cell
+        return React.cloneElement(cell, {}, highlight(cell.props.children))
+      })
+      return React.cloneElement(row, {}, cells)
+    }) : visibleRows
+    if (!suppressRepeatedColumns.length) return highlightedRows
     const previousValues = new Map<string, string>()
-    return visibleRows.map((row) => {
+    return highlightedRows.map((row) => {
       if (!React.isValidElement<{ children?: React.ReactNode; "data-group-start"?: string }>(row) || row.type !== TableRow) {
         if (isSummaryGroupEnd(row)) previousValues.clear()
         return row
@@ -319,7 +334,7 @@ function Table({
       if (isSummaryGroupEnd(row)) previousValues.clear()
       return React.cloneElement(row, {}, cells)
     })
-  }, [visibleRows, suppressRepeatedColumns, sortableHeaders])
+  }, [visibleRows, suppressRepeatedColumns, sortableHeaders, filter])
   const noMatchRow = normalizedFilter && dataRows.length > 0 && matching.length === 0
     ? <TableRow><TableCell colSpan={Math.max(1, sortableHeaders.length)} className="h-20 text-center text-muted-foreground">No matching records. Clear the filter to see all records.</TableCell></TableRow>
     : null

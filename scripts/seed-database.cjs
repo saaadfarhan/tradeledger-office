@@ -68,7 +68,7 @@ function initializeSchema(db) {
       ledger_account_code TEXT NOT NULL DEFAULT ''
     );
     CREATE TABLE IF NOT EXISTS cheques (
-      number TEXT PRIMARY KEY, bank_code TEXT NOT NULL, cheque_date TEXT NOT NULL,
+      number TEXT PRIMARY KEY, bank_code TEXT NOT NULL, received_date TEXT NOT NULL DEFAULT '', cheque_date TEXT NOT NULL,
       party TEXT NOT NULL, amount NUMERIC NOT NULL, status TEXT NOT NULL, manual_id TEXT,
       direction TEXT NOT NULL DEFAULT '', bank_account_code TEXT NOT NULL DEFAULT '', bank_account_number TEXT NOT NULL DEFAULT '', cleared_date TEXT NOT NULL DEFAULT ''
     );
@@ -177,7 +177,7 @@ function initializeSchema(db) {
     for (const preset of [
       ['Sales operator', 'Enter sale challans and review related records.', ['Chart of Accounts', 'Items', 'Sale Challans', 'Payment / Receipt (view only)', 'Reports']],
       ['Purchase operator', 'Enter purchase challans and review related records.', ['Chart of Accounts', 'Items', 'Purchase Challans', 'Payment / Receipt (view only)', 'Reports']],
-      ['Cashier / payments', 'Record payments, receipts, and cheque details.', ['Chart of Accounts', 'Cheque Detail', 'Payment / Receipt', 'Reports']],
+      ['Cashier / payments', 'Record payments, receipts, and cheque details.', ['Chart of Accounts', 'Cheque Register', 'Payment / Receipt', 'Reports']],
       ['Inventory operator', 'Maintain stock setup, opening stock, and transfers.', ['Items', 'Categories', 'Locations', 'Item Opening Balances', 'Transfer', 'Reports']],
     ]) insertPreset.run(preset[0], preset[1], preset[2].join('\u001f'))
   }
@@ -198,6 +198,7 @@ function initializeSchema(db) {
   if (!columns.includes('direction')) db.exec("ALTER TABLE cheques ADD COLUMN direction TEXT NOT NULL DEFAULT ''")
   if (!columns.includes('bank_account_code')) db.exec("ALTER TABLE cheques ADD COLUMN bank_account_code TEXT NOT NULL DEFAULT ''")
   if (!columns.includes('bank_account_number')) db.exec("ALTER TABLE cheques ADD COLUMN bank_account_number TEXT NOT NULL DEFAULT ''")
+  if (!columns.includes('received_date')) db.exec("ALTER TABLE cheques ADD COLUMN received_date TEXT NOT NULL DEFAULT ''")
   if (!columns.includes('cleared_date')) db.exec("ALTER TABLE cheques ADD COLUMN cleared_date TEXT NOT NULL DEFAULT ''")
   const userColumns = db.prepare('PRAGMA table_info(users)').all().map((column) => column.name)
   if (!userColumns.includes('mac_address')) db.exec("ALTER TABLE users ADD COLUMN mac_address TEXT NOT NULL DEFAULT ''")
@@ -209,8 +210,8 @@ function initializeSchema(db) {
     db.exec(`BEGIN IMMEDIATE;
       ALTER TABLE cheque_status_history RENAME TO cheque_status_history_legacy;
       ALTER TABLE cheques RENAME TO cheques_legacy;
-      CREATE TABLE cheques (number TEXT PRIMARY KEY, bank_code TEXT NOT NULL DEFAULT '', cheque_date TEXT NOT NULL, party TEXT NOT NULL, amount NUMERIC NOT NULL, status TEXT NOT NULL, manual_id TEXT, direction TEXT NOT NULL DEFAULT '', bank_account_code TEXT NOT NULL DEFAULT '', bank_account_number TEXT NOT NULL DEFAULT '', cleared_date TEXT NOT NULL DEFAULT '');
-      INSERT INTO cheques SELECT number,bank_code,cheque_date,party,amount,status,manual_id,direction,bank_account_code,bank_account_number,cleared_date FROM cheques_legacy;
+      CREATE TABLE cheques (number TEXT PRIMARY KEY, bank_code TEXT NOT NULL DEFAULT '', received_date TEXT NOT NULL DEFAULT '', cheque_date TEXT NOT NULL, party TEXT NOT NULL, amount NUMERIC NOT NULL, status TEXT NOT NULL, manual_id TEXT, direction TEXT NOT NULL DEFAULT '', bank_account_code TEXT NOT NULL DEFAULT '', bank_account_number TEXT NOT NULL DEFAULT '', cleared_date TEXT NOT NULL DEFAULT '');
+      INSERT INTO cheques(number,bank_code,received_date,cheque_date,party,amount,status,manual_id,direction,bank_account_code,bank_account_number,cleared_date) SELECT number,bank_code,received_date,cheque_date,party,amount,status,manual_id,direction,bank_account_code,bank_account_number,cleared_date FROM cheques_legacy;
       CREATE TABLE cheque_status_history (id INTEGER PRIMARY KEY AUTOINCREMENT, cheque_number TEXT NOT NULL, status TEXT NOT NULL, changed_at TEXT NOT NULL, FOREIGN KEY (cheque_number) REFERENCES cheques(number));
       INSERT INTO cheque_status_history SELECT id,cheque_number,status,changed_at FROM cheque_status_history_legacy;
       DROP TABLE cheque_status_history_legacy;
@@ -627,7 +628,7 @@ function createOfficeStore(db, setSqlAuditActor) {
     const username = required(input.username, 'User name')
     const password = String(input.password || '')
     if (password.length < 8) throw new Error('Password must be at least 8 characters')
-    const permissions = ['Overview', 'Company Profile', 'Chart of Accounts', 'Items', 'Categories', 'Locations', 'Item Opening Balances', 'Transfer', 'Cheque Detail', 'Purchase Challans', 'Sale Challans', 'Journal Voucher', 'Payment / Receipt', 'Reports', 'User Rights', 'Audit Log', 'Database Tools', 'Manual']
+    const permissions = ['Overview', 'Company Profile', 'Chart of Accounts', 'Items', 'Categories', 'Locations', 'Item Opening Balances', 'Transfer', 'Cheque Register', 'Purchase Challans', 'Sale Challans', 'Journal Voucher', 'Payment / Receipt', 'Reports', 'User Rights', 'Audit Log', 'Database Tools', 'Manual']
     db.prepare('INSERT INTO users(username, password_hash, permissions, is_admin) VALUES (?, ?, ?, 1)').run(username, hashPassword(password), permissions.join('\u001f'))
     currentUser = username
     setSqlAuditActor(currentUser)
@@ -1730,6 +1731,7 @@ function createOfficeStore(db, setSqlAuditActor) {
       FROM cheques WHERE number=?`).get(String(input.number || '').trim())
     let cheque = {
       number: required(input.number, 'Cheque number'),
+      receivedDate: String(input.receivedDate || '').trim(),
       date: required(input.date, 'Cheque date'), party: required(input.party, 'Party'),
       amount: positive(input.amount, 'Amount'), status: required(input.status, 'Status').toUpperCase(),
       checkNumber: String(input.checkNumber || ''),
@@ -1737,10 +1739,10 @@ function createOfficeStore(db, setSqlAuditActor) {
       direction: String(input.direction || '').toUpperCase(), bankAccountCode: String(input.bankAccountCode || '').trim(), bankAccountNumber: String(input.bankAccountNumber || '').trim(), clearedDate: String(input.clearedDate || '').trim(),
     }
     if (input.__baseline) {
-      const current = db.prepare(`SELECT number, bank_code AS bankCode, cheque_date AS date, party, amount,
+      const current = db.prepare(`SELECT number, bank_code AS bankCode, received_date AS receivedDate, cheque_date AS date, party, amount,
         status, manual_id AS checkNumber, direction, bank_account_code AS bankAccountCode, bank_account_number AS bankAccountNumber, cleared_date AS clearedDate FROM cheques WHERE number=?`).get(cheque.number)
       const merged = mergeConcurrentFields(current, input.__baseline, cheque,
-        [['date'], ['party'], ['amount', 'number'], ['status'], ['checkNumber'], ['direction'], ['bankAccountCode'], ['bankAccountNumber'], ['clearedDate']], 'cheque')
+        [['receivedDate'], ['date'], ['party'], ['amount', 'number'], ['status'], ['checkNumber'], ['direction'], ['bankAccountCode'], ['bankAccountNumber'], ['clearedDate']], 'cheque')
       cheque = { ...cheque, ...merged }
     }
     const chequeDate = new Date(`${cheque.date}T00:00:00Z`)
@@ -1789,12 +1791,12 @@ function createOfficeStore(db, setSqlAuditActor) {
       ) SELECT EXISTS(SELECT 1 FROM cash_bank_accounts WHERE code=?) AS is_cash_bank`).get(cheque.bankAccountCode).is_cash_bank
       if (!selectedAccount || !isCashBankAccount) throw new Error('Select an account under Assets / BANKS in Chart of Accounts')
       const previous = db.prepare('SELECT status FROM cheques WHERE number=?').get(cheque.number)
-      db.prepare(`INSERT INTO cheques(number, bank_code, cheque_date, party, amount, status, manual_id, direction, bank_account_code, bank_account_number, cleared_date)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(number) DO UPDATE SET bank_code=excluded.bank_code, cheque_date=excluded.cheque_date,
+      db.prepare(`INSERT INTO cheques(number, bank_code, received_date, cheque_date, party, amount, status, manual_id, direction, bank_account_code, bank_account_number, cleared_date)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(number) DO UPDATE SET bank_code=excluded.bank_code, received_date=excluded.received_date, cheque_date=excluded.cheque_date,
           party=excluded.party, amount=excluded.amount, status=excluded.status, manual_id=excluded.manual_id,
           direction=excluded.direction, bank_account_code=excluded.bank_account_code, bank_account_number=excluded.bank_account_number, cleared_date=excluded.cleared_date`)
-        .run(cheque.number, '', cheque.date, cheque.party, cheque.amount, cheque.status, cheque.checkNumber, cheque.direction, cheque.bankAccountCode, cheque.bankAccountNumber, cheque.clearedDate)
+        .run(cheque.number, '', cheque.receivedDate, cheque.date, cheque.party, cheque.amount, cheque.status, cheque.checkNumber, cheque.direction, cheque.bankAccountCode, cheque.bankAccountNumber, cheque.clearedDate)
       // Status history represents transitions, not ordinary edits to cheque details.
       if (!previous || previous.status !== cheque.status) {
         db.prepare('INSERT INTO cheque_status_history(cheque_number, status, changed_at) VALUES (?, ?, ?)')
@@ -1806,7 +1808,7 @@ function createOfficeStore(db, setSqlAuditActor) {
   }
 
   function listCheques() {
-    return db.prepare(`SELECT number, bank_account_code AS bankAccountCode, cheque_date AS date, party, amount,
+    return db.prepare(`SELECT number, bank_account_code AS bankAccountCode, received_date AS receivedDate, cheque_date AS date, party, amount,
       status, manual_id AS checkNumber, direction, bank_account_number AS bankAccountNumber, cleared_date AS clearedDate FROM cheques ORDER BY cheque_date DESC, number DESC`).all()
   }
 
@@ -1876,7 +1878,7 @@ function normalizePermissions(values) {
     Home: 'Overview',
     'Chart of Account': 'Chart of Accounts', Bank: 'Banks', 'Purchase Challan': 'Purchase Challans', 'Sale Challan': 'Sale Challans',
     Reports: 'Reports',
-    'Cheque Detail': 'Cheque Detail', 'User Rights': 'User Rights', 'Audit Log': 'Audit Log',
+    'Cheque Register': 'Cheque Register', 'User Rights': 'User Rights', 'Audit Log': 'Audit Log',
   }
   const permissions = new Set(values.map((permission) => aliases[permission] || permission))
   permissions.delete('Stock Types')

@@ -107,7 +107,7 @@ import java.nio.charset.StandardCharsets;
 
 public final class Main {
     private static final String HOME = "Home";
-    private static final String[] USER_PERMISSIONS = {"Chart of Account", "Items", "Bank", "Cheque Detail", "Opening Balances", "Voucher", "Journal Voucher", "Purchase Challan", "Sale Challan", "Search Payment", "Transfer", "Reports", "Backup", "User Rights"};
+    private static final String[] USER_PERMISSIONS = {"Chart of Account", "Items", "Bank", "Cheque Register", "Opening Balances", "Voucher", "Journal Voucher", "Purchase Challan", "Sale Challan", "Search Payment", "Transfer", "Reports", "Backup", "User Rights"};
     private final CardLayout layout = new CardLayout();
     private final JPanel cards = new JPanel(layout);
     private final JLabel status = new JLabel("  Demo mode: data is held in memory");
@@ -251,7 +251,7 @@ public final class Main {
         add("Chart of Account", chartOfAccounts());
         add("Items", itemScreen());
         add("Bank", bankScreen());
-        add("Cheque Detail", chequeScreen());
+        add("Cheque Register", chequeScreen());
         add("Item Opening Balances", openingBalancesScreen());
         add("Voucher", voucherScreen("Voucher"));
         add("Journal Voucher", voucherScreen("Journal Voucher"));
@@ -333,7 +333,7 @@ public final class Main {
         addMenuItem(masters, "Items");
         addMenuItem(masters, "Bank");
         addMenuItem(masters);
-        addMenuItem(transactions, "Cheque Detail");
+        addMenuItem(transactions, "Cheque Register");
         addMenuItem(transactions, "Item Opening Balances");
         addMenuItem(transactions, "Voucher");
         addMenuItem(transactions, "Journal Voucher");
@@ -1132,7 +1132,7 @@ public final class Main {
     }
 
     private JPanel chequeScreen() {
-        JPanel panel = page("Cheque Detail");
+        JPanel panel = page("Cheque Register");
         JPanel form = titled("Cheque Record");
         JTextField number = new JTextField(20);
         number.setText(nextChequeNumber());
@@ -2606,7 +2606,7 @@ public final class Main {
                 "PURCHASE / SALE CHALLAN\n    Set the date, party, and location. Use Add Item Row, then choose an item and enter its quantity in the table; add as many rows as needed.\n" +
                 "    The rate is copied from the item's Purchase Rate or Sale Rate and is read-only. Review the total, then choose Post Challan.\n" +
                 "    Party choices are accounts below the Chart of Accounts parent named Party, plus Cash in Hand.\n\n" +
-                "BANK AND CHEQUES\n    Create banks under Masters > Bank. They then appear in Cheque Detail.\n" +
+                "BANK AND CHEQUES\n    Create banks under Masters > Bank. They then appear in Cheque Register.\n" +
                 "    Enter check voucher number, check number, bank, date, party, amount, and status, then choose Save Cheque. Party choices are filtered to Party descendants and Cash in Hand. Search Cheques filters saved records by number and bank. View Status History shows saved status changes; bank reconciliation is not implemented yet.\n\n" +
                 "PAYMENTS\n    Search Payments provides date, account, cheque number, and amount filters for the future payment ledger.\n\n" +
                 "PAYMENT / RECEIPT\n    Transactions > Payment / Receipt posts a balanced voucher. Payment debits the party and credits cash/bank; Receipt debits cash/bank and credits the party. Confirm the office’s account mapping before treating these entries as official.\n\n" +
@@ -2649,7 +2649,7 @@ public final class Main {
                 "NOTHING APPEARS\n    Confirm the correct menu item is open and click Refresh. A clean installation intentionally has no rows.\n\n" +
                 "SALE REJECTED\n    Confirm the item exists, the location is spelled correctly, and available quantity is sufficient.\n\n" +
                 "VOUCHER REJECTED\n    Add at least one line and make total Debit equal total Credit.\n\n" +
-                "BANK NOT IN CHEQUE LIST\n    Save the bank first, then revisit Cheque Detail or click Refresh.\n\n" +
+                "BANK NOT IN CHEQUE LIST\n    Save the bank first, then revisit Cheque Register or click Refresh.\n\n" +
                 "WAYLAND / SWAY\n    Run through scripts/run.sh. It sets the Java/XWayland compatibility option when a Wayland session has DISPLAY available.\n\n" +
                 "SQLITE DATABASE\n    SQLite is the durable database for this desktop application. Keep the database in a writable data folder, not inside Program Files. Files > Backup safely creates a dated snapshot while the app is running.\n\n" +
                 "SYNCHRONIZATION\n    One local SQLite file is safe for a single workstation or light use. Do not have several computers edit the same file on a network share. Multi-computer use needs an explicit import/export process or a server database.\n\n" +

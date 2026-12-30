@@ -30,7 +30,7 @@ export const pageNames: Record<Page, string> = {
   transfer: "Transfer",
   purchase: "Purchase Challans",
   sale: "Sale Challans",
-  cheques: "Cheque Detail",
+  cheques: "Cheque Register",
   payment: "Payment / Receipt",
   paymentView: "Payment / Receipt (view only)",
   reports: "Reports",
@@ -50,6 +50,15 @@ export const permissionPageNames: Record<Page, string> = {
   home: "Overview",
   rateList: "Items",
 };
+
+const legacyPermissionNames: Partial<Record<Page, string[]>> = {
+  cheques: ["Cheque Detail"],
+};
+
+export function hasPagePermission(permissions: string[], page: Page): boolean {
+  return [permissionPageNames[page], ...(legacyPermissionNames[page] ?? [])]
+    .some((permission) => permissions.includes(permission));
+}
 
 export const permissionPages: Page[] = [
   "home",

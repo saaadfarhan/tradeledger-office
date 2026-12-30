@@ -29,7 +29,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { DatePicker } from "@/components/forms/DatePicker";
-import { FormSectionHeading } from "@/components/forms/FormSectionHeading";
 import type { Account, Cheque, CompanyProfile, Voucher } from "@/types";
 import { cashAndBankAccounts } from "@/lib/account-hierarchy";
 import {
@@ -112,9 +111,14 @@ export function VoucherEntryPage({
     const id = firstActiveLineFieldId(method);
     window.setTimeout(() => document.getElementById(id)?.focus(), 0);
   };
-  const addEntryLine = (focus = false) => {
+  const addEntryLine = (
+    focus = false,
+    methodOverride?: "CASH" | "CHEQUE",
+  ) => {
     const index = lines.length;
-    const method = showJournalLineFields ? activeLineTab : undefined;
+    const method = showJournalLineFields
+      ? methodOverride ?? activeLineTab
+      : undefined;
     setLines((current) => [
       ...current,
       {
@@ -153,6 +157,8 @@ export function VoucherEntryPage({
   const [baseline, setBaseline] = useState<Voucher | null>(null);
   const showJournalLineFields =
     entryType !== "VOUCHER" && (!editing || baseline?.type !== "VOUCHER");
+  const simplePartyVoucher = showJournalLineFields && (entryType === "PAYMENT" || entryType === "RECEIPT");
+  const partyAmountSide = entryType === "PAYMENT" ? "debit" : "credit";
   const [editorOpen, setEditorOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [printVoucher, setPrintVoucher] = useState<Voucher | null>(null);
@@ -292,7 +298,7 @@ export function VoucherEntryPage({
   useEffect(() => {
     if (!editorOpen) return;
     const frame = window.requestAnimationFrame(() =>
-      document.getElementById("voucher-date")?.focus(),
+      document.getElementById(type === "JOURNAL VOUCHER" ? "voucher-date" : "voucher-entry-type")?.focus(),
     );
     return () => window.cancelAnimationFrame(frame);
   }, [editorOpen]);
@@ -377,31 +383,35 @@ export function VoucherEntryPage({
         if (showJournalLineFields && line.paymentMethod === "CHEQUE") {
           const cheque = cheques.find((entry) => entry.number === line.chequeNumber);
           if (!cheque || !line.accountCode) return [];
-          const direction = cheque.direction === "RECEIPT" ? "RECEIPT" : "PAYMENT";
           const paidToLine = {
             accountCode: line.accountCode,
-            debit: direction === "RECEIPT" ? cheque.amount : 0,
-            credit: direction === "PAYMENT" ? cheque.amount : 0,
+            debit: simplePartyVoucher ? (partyAmountSide === "debit" ? cheque.amount : 0) : (cheque.direction === "RECEIPT" ? cheque.amount : 0),
+            credit: simplePartyVoucher ? (partyAmountSide === "credit" ? cheque.amount : 0) : (cheque.direction === "PAYMENT" ? cheque.amount : 0),
             paymentMethod: "CHEQUE" as const,
             chequeNumber: line.chequeNumber,
           };
           return [{ ...paidToLine, narration: line.narration }];
         }
+        const amount = Number(line.debit || line.credit || 0);
         return [{
           accountCode: line.accountCode,
-          debit: Number(line.debit || 0),
-          credit: Number(line.credit || 0),
+          debit: simplePartyVoucher ? (partyAmountSide === "debit" ? amount : 0) : Number(line.debit || 0),
+          credit: simplePartyVoucher ? (partyAmountSide === "credit" ? amount : 0) : Number(line.credit || 0),
           paymentMethod: showJournalLineFields ? line.paymentMethod : "",
           chequeNumber: "",
           narration: line.narration,
         }];
       });
-      if (showJournalLineFields) {
-        const cashDebit = enteredLines.filter((line) => line.paymentMethod === "CASH").reduce((sum, line) => sum + Number(line.debit || 0), 0);
-        const cashCredit = enteredLines.filter((line) => line.paymentMethod === "CASH").reduce((sum, line) => sum + Number(line.credit || 0), 0);
-        const cashDifference = cashDebit - cashCredit;
-        if (Math.abs(cashDifference) > 1e-8) {
-          voucherLines.push({ accountCode: "1101", debit: cashDifference < 0 ? -cashDifference : 0, credit: cashDifference > 0 ? cashDifference : 0, paymentMethod: "", chequeNumber: "", narration: "Automatic Cash in Hand offset", systemGenerated: true });
+      if (simplePartyVoucher) {
+        const offsetSide = partyAmountSide === "debit" ? "credit" : "debit";
+        const cashAmount = enteredLines.filter((line) => line.paymentMethod === "CASH").reduce((sum, line) => sum + Number(line.debit || line.credit || 0), 0);
+        const chequeAmount = enteredLines.filter((line) => line.paymentMethod === "CHEQUE").reduce((sum, line) => {
+          const cheque = cheques.find((entry) => entry.number === line.chequeNumber);
+          return sum + (cheque?.amount ?? 0);
+        }, 0);
+        for (const [accountCode, amount, method] of [["1101", cashAmount, "CASH"], ["1102", chequeAmount, "CHEQUE"]] as const) {
+          if (amount <= 0) continue;
+          voucherLines.push({ accountCode, debit: offsetSide === "debit" ? amount : 0, credit: offsetSide === "credit" ? amount : 0, paymentMethod: method, chequeNumber: "", narration: `Automatic ${accountCode === "1101" ? "Cash in Hand" : "Cheques in Hand"} offset`, systemGenerated: true });
         }
       }
       await onSave({
@@ -485,15 +495,22 @@ export function VoucherEntryPage({
         : current.map((line, row) => row === index ? { ...line, accountCode } : line);
     });
   };
-  const addChequeLineAndFocus = () => {
-    const emptyLine = lines.findIndex((line) => line.paymentMethod === "CHEQUE" && !line.accountCode && !line.debit && !line.credit && !line.chequeNumber && !line.narration);
-    if (emptyLine >= 0) {
-                    window.setTimeout(() => document.getElementById(`${cheques.length ? "voucher-cheque" : "voucher-add-cheque"}-${emptyLine}`)?.focus(), 0);
+  const continueEntryLine = (
+    index: number,
+    method: "CASH" | "CHEQUE",
+  ) => {
+    const nextIndex = lines.findIndex(
+      (line, lineIndex) =>
+        lineIndex > index && line.paymentMethod === method,
+    );
+    if (nextIndex >= 0) {
+      window.setTimeout(
+        () => document.getElementById(lineFieldId(method, nextIndex))?.focus(),
+        0,
+      );
       return;
     }
-    const nextIndex = lines.length;
-    setLines((current) => [...current, { accountCode: "", debit: "", credit: "", paymentMethod: "CHEQUE", chequeNumber: "", narration: "" }]);
-    window.setTimeout(() => document.getElementById(`${cheques.length ? "voucher-cheque" : "voucher-add-cheque"}-${nextIndex}`)?.focus(), 0);
+    addEntryLine(true, method);
   };
   const renderLineTable = (method?: "CASH" | "CHEQUE") => {
     const matchingLines = lines.map((line, index) => ({ line, index }))
@@ -513,13 +530,13 @@ export function VoucherEntryPage({
     }}>
           <Table
             managed={false}
-            className={`${method === "CHEQUE" ? "min-w-[84rem]" : "min-w-[68rem]"} table-fixed`}
+            className={`${method === "CHEQUE" ? "voucher-cheque-lines-table" : "min-w-[68rem]"} table-fixed`}
           >
         <TableHeader>
           <TableRow>
             {method === "CASH" && <TableHead className="w-64">Account <span aria-hidden="true" className="text-destructive">*</span></TableHead>}
-            {method === "CHEQUE" && <><TableHead className="w-56">Cheque ID</TableHead><TableHead className="w-48">Cheque Of</TableHead><TableHead className="w-36">Cheque No.</TableHead><TableHead className="w-36">Cheque Date</TableHead><TableHead className="w-56">Paid to</TableHead><TableHead className="w-32 text-right">Amount</TableHead><TableHead className="w-56">Narration</TableHead></>}
-            {method === "CASH" && <><TableHead className="w-36">Debit</TableHead><TableHead className="w-36">Credit</TableHead><TableHead>Narration</TableHead></>}
+            {method === "CHEQUE" && <><TableHead>Cheque ID</TableHead><TableHead>Cheque Of</TableHead><TableHead>Cheque No.</TableHead><TableHead>Cheque Date</TableHead><TableHead>Paid to</TableHead><TableHead className="text-right">Amount</TableHead><TableHead>Narration</TableHead></>}
+            {method === "CASH" && <>{simplePartyVoucher ? <TableHead className="w-36">{entryType === "PAYMENT" ? "Payment amount" : "Receipt amount"}</TableHead> : <><TableHead className="w-36">Debit</TableHead><TableHead className="w-36">Credit</TableHead></>}<TableHead>Narration</TableHead></>}
             <TableHead className="w-16 pr-5" />
           </TableRow>
         </TableHeader>
@@ -538,7 +555,7 @@ export function VoucherEntryPage({
                 ...(method === "CHEQUE" && canSaveAndExit
                   ? [SAVE_AND_EXIT_OPTION]
                   : []),
-                ...cheques.map((cheque) => cheque.number).filter((number) => number === line.chequeNumber || !lines.some((used, usedIndex) => usedIndex !== index && used.paymentMethod === "CHEQUE" && used.chequeNumber === number)),
+                ...cheques.filter((cheque) => cheque.number === line.chequeNumber || !lines.some((used, usedIndex) => usedIndex !== index && used.paymentMethod === "CHEQUE" && used.chequeNumber === cheque.number)),
               ];
               return (
               <TableRow
@@ -567,7 +584,7 @@ export function VoucherEntryPage({
                   />
                 </TableCell>}
                 {method === "CHEQUE" && (
-                  <TableCell className="w-56 min-w-0 align-top">
+                  <TableCell className="min-w-0 align-top">
                     <div className="flex min-w-0 items-start gap-1.5">
                         <div className="min-w-0 flex-1">
                         {cheques.length ? (
@@ -583,13 +600,33 @@ export function VoucherEntryPage({
                               updateEntryLine(index, method, {
                                 chequeNumber,
                               });
+                              if (index < 0) {
+                                const paidToId = `voucher-paid-to-${lines.length}`;
+                                window.setTimeout(
+                                  () =>
+                                    document.getElementById(paidToId)?.focus(),
+                                  50,
+                                );
+                              }
                             }}
-                            options={chequeOptions}
-                            optionLabel={(option) =>
-                              option === SAVE_AND_EXIT_OPTION
-                                ? "Save & exit"
-                                : option
-                            }
+                            options={chequeOptions.map((option) => typeof option === "string" ? option : option.number)}
+                            optionLabel={(option) => {
+                              if (option === SAVE_AND_EXIT_OPTION) return "Save & exit";
+                              const cheque = cheques.find((entry) => entry.number === option);
+                              if (!cheque) return option;
+                              const bank = cheque.bankName || accounts.find((account) => account.code === cheque.bankAccountCode)?.description || "Bank —";
+                              const partyName = accounts.find((account) => account.code === cheque.party)?.description ?? cheque.party;
+                              const statusLabel = { PENDING: "Pending", CLEARED: "Cleared", BOUNCED: "Bounced", RETURNED: "Returned", CANCELLED: "Cancelled" }[cheque.status] ?? cheque.status;
+                              return `${cheque.number} · ${bank} · No. ${cheque.checkNumber || "—"} · ${partyName} · ${formatDate(cheque.date)} · ${money(cheque.amount)} · ${statusLabel}`;
+                            }}
+                            optionSearchText={(option) => {
+                              if (option === SAVE_AND_EXIT_OPTION) return "Save & exit";
+                              const cheque = cheques.find((entry) => entry.number === option);
+                              if (!cheque) return option;
+                              const bank = cheque.bankName || accounts.find((account) => account.code === cheque.bankAccountCode)?.description || "Bank —";
+                              const partyName = accounts.find((account) => account.code === cheque.party)?.description ?? cheque.party;
+                              return `${cheque.number} ${cheque.checkNumber} ${bank} ${cheque.bankBranch} ${partyName} ${cheque.date} ${cheque.amount} ${cheque.status}`;
+                            }}
                             searchable
                             triggerClassName="[&_[data-slot=select-value]]:min-w-0 [&_[data-slot=select-value]]:overflow-hidden [&_[data-slot=select-value]]:text-ellipsis"
                           />
@@ -608,16 +645,16 @@ export function VoucherEntryPage({
                 {method === "CHEQUE" && (() => {
                   const cheque = cheques.find((entry) => entry.number === line.chequeNumber);
                   return <>
-                    <TableCell className="w-48 min-w-0"><Input className="min-w-0 truncate" aria-label={`Cheque Of ${line.chequeNumber}`} title={accounts.find((account) => account.code === cheque?.party)?.description ?? cheque?.party ?? ""} value={accounts.find((account) => account.code === cheque?.party)?.description ?? cheque?.party ?? ""} readOnly tabIndex={-1} onMouseDown={(event) => event.preventDefault()} /></TableCell>
-                    <TableCell className="w-36 min-w-0"><Input className="min-w-0 tabular-nums" aria-label={`Cheque No. ${line.chequeNumber}`} value={cheque?.checkNumber ?? ""} readOnly tabIndex={-1} onMouseDown={(event) => event.preventDefault()} /></TableCell>
-                    <TableCell className="w-36 min-w-0"><Input className="min-w-0" aria-label={`Cheque Date ${line.chequeNumber}`} value={cheque?.date ? formatDate(cheque.date) : ""} readOnly tabIndex={-1} onMouseDown={(event) => event.preventDefault()} /></TableCell>
-                    <TableCell className="w-56 min-w-0"><FormSelect id={`voucher-paid-to-${index < 0 ? "empty" : index}`} value={line.accountCode} onChange={(accountCode) => selectPaidToAccount(index, accountCode)} options={accounts.map((account) => ({ value: account.code, label: `${account.description} — ${account.code}` }))} placeholder="Select account" searchable /></TableCell>
-                    <TableCell className="w-32 min-w-0"><Input className="min-w-0 text-right tabular-nums" aria-label={`Cheque amount ${line.chequeNumber}`} value={cheque ? money(cheque.amount) : ""} readOnly tabIndex={-1} onMouseDown={(event) => event.preventDefault()} /></TableCell>
-                    <TableCell className="w-56 min-w-0"><Input className="min-w-0" id={`voucher-narration-${index < 0 ? "empty" : index}`} aria-label={`Narration line ${index + 1}`} value={line.narration} onChange={(event) => updateEntryLine(index, method, { narration: event.target.value })} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addChequeLineAndFocus(); } }} /></TableCell>
+                    <TableCell className="min-w-0"><Input className="min-w-0 truncate" aria-label={`Cheque Of ${line.chequeNumber}`} title={accounts.find((account) => account.code === cheque?.party)?.description ?? cheque?.party ?? ""} value={accounts.find((account) => account.code === cheque?.party)?.description ?? cheque?.party ?? ""} readOnly tabIndex={-1} onMouseDown={(event) => event.preventDefault()} /></TableCell>
+                    <TableCell className="min-w-0"><Input className="min-w-0 tabular-nums" aria-label={`Cheque No. ${line.chequeNumber}`} value={cheque?.checkNumber ?? ""} readOnly tabIndex={-1} onMouseDown={(event) => event.preventDefault()} /></TableCell>
+                    <TableCell className="min-w-0"><Input className="min-w-0" aria-label={`Cheque Date ${line.chequeNumber}`} value={cheque?.date ? formatDate(cheque.date) : ""} readOnly tabIndex={-1} onMouseDown={(event) => event.preventDefault()} /></TableCell>
+                    <TableCell className="min-w-0"><FormSelect id={`voucher-paid-to-${index < 0 ? "empty" : index}`} value={line.accountCode} onChange={(accountCode) => selectPaidToAccount(index, accountCode)} options={accounts.map((account) => ({ value: account.code, label: `${account.description} — ${account.code}` }))} placeholder="Select account" searchable /></TableCell>
+                    <TableCell className="min-w-0"><Input className="min-w-0 text-right tabular-nums" aria-label={`Cheque amount ${line.chequeNumber}`} value={cheque ? money(cheque.amount) : ""} readOnly tabIndex={-1} onMouseDown={(event) => event.preventDefault()} /></TableCell>
+                    <TableCell className="min-w-0"><Input className="min-w-0" id={`voucher-narration-${index < 0 ? "empty" : index}`} aria-label={`Narration line ${index + 1}`} value={line.narration} onChange={(event) => updateEntryLine(index, method, { narration: event.target.value })} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); continueEntryLine(index, "CHEQUE"); } }} /></TableCell>
                   </>;
                 })()}
                 {method === "CASH" && <TableCell className="min-w-0 align-top">
-                  <PakistaniNumberInput id={`voucher-debit-${index < 0 ? "empty" : index}`} aria-label={`Debit line ${index < 0 ? "new" : index + 1}`} className="min-w-0" value={line.debit} onChange={(value) => updateEntryLine(index, method, { debit: value, credit: value ? "" : line.credit })} onKeyDown={(event) => {
+                  <PakistaniNumberInput id={`voucher-debit-${index < 0 ? "empty" : index}`} aria-label={simplePartyVoucher ? `${entryType === "PAYMENT" ? "Payment" : "Receipt"} amount` : `Debit line ${index < 0 ? "new" : index + 1}`} className="min-w-0" value={simplePartyVoucher ? (line.debit || line.credit) : line.debit} onChange={(value) => updateEntryLine(index, method, simplePartyVoucher ? { debit: value, credit: "" } : { debit: value, credit: value ? "" : line.credit })} onKeyDown={(event) => {
                     if (event.key === "Enter") {
                       event.preventDefault();
                       const suffix = index < 0 ? String(lines.length) : String(index);
@@ -628,7 +665,7 @@ export function VoucherEntryPage({
                     }
                   }} />
                 </TableCell>}
-                {method === "CASH" && <TableCell className="min-w-0 align-top">
+                {method === "CASH" && !simplePartyVoucher && <TableCell className="min-w-0 align-top">
                   <PakistaniNumberInput id={`voucher-credit-${index < 0 ? "empty" : index}`} aria-label={`Credit line ${index < 0 ? "new" : index + 1}`} className="min-w-0" value={line.credit} onChange={(value) => updateEntryLine(index, method, { credit: value, debit: value ? "" : line.debit })} onKeyDown={(event) => {
                     if (event.key === "Enter") {
                       event.preventDefault();
@@ -636,7 +673,7 @@ export function VoucherEntryPage({
                     }
                   }} />
                 </TableCell>}
-                {method === "CASH" && <TableCell><Input id={`voucher-cash-narration-${index < 0 ? "empty" : index}`} aria-label={`Narration line ${index + 1}`} value={line.narration} onChange={(event) => updateEntryLine(index, method, { narration: event.target.value })} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addEntryLine(true); } }} /></TableCell>}
+                {method === "CASH" && <TableCell><Input id={`voucher-cash-narration-${index < 0 ? "empty" : index}`} aria-label={`Narration line ${index + 1}`} value={line.narration} onChange={(event) => updateEntryLine(index, method, { narration: event.target.value })} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); continueEntryLine(index, "CASH"); } }} /></TableCell>}
                 <TableCell className="w-16 pr-5 align-top">
                   <div className="flex justify-end pr-1">
                     <Button type="button" size="icon-sm" variant="destructive" className="disabled:opacity-80" aria-label="Remove line" disabled={index < 0 || (!showJournalLineFields && lines.length <= 2)} onClick={() => removeEntryLine(index, method)}>
@@ -674,20 +711,54 @@ export function VoucherEntryPage({
           <form
                 onSubmit={(event) => { event.preventDefault(); void submit(); }}
                 onKeyDown={(event) => {
-                  if (showJournalLineFields && event.key === "Tab") {
+                  const target = event.target as HTMLElement;
+                  const combobox = target.closest<HTMLElement>('[role="combobox"]');
+                  const tab = target.closest<HTMLElement>('[role="tab"]');
+                  if (
+                    event.key === "Tab" &&
+                    showJournalLineFields &&
+                    entryType !== "RECEIPT" &&
+                    (tab ||
+                      Boolean(target.closest('[data-slot="tabs-content"]')))
+                  ) {
                     event.preventDefault();
-                    const nextTab = activeLineTab === "CASH" ? "CHEQUE" : "CASH";
+                    const currentTab =
+                      tab?.id === "voucher-method-cash"
+                        ? "CASH"
+                        : tab?.id === "voucher-method-cheque"
+                          ? "CHEQUE"
+                          : activeLineTab;
+                    const nextTab = currentTab === "CASH" ? "CHEQUE" : "CASH";
                     setActiveLineTab(nextTab);
                     focusFirstActiveLineField(nextTab);
-                  } else if (event.key === "Enter" && (event.target as HTMLElement).id.startsWith("voucher-paid-to-") && (event.target as HTMLElement).getAttribute("aria-expanded") !== "true") {
-                    const suffix = (event.target as HTMLElement).id.replace("voucher-paid-to-", "");
-                    const index = Number(suffix);
-                    const hasAccount = suffix === "empty" ? false : Boolean(lines[index]?.accountCode);
-                    if (hasAccount) {
-                      event.preventDefault();
-                      document.getElementById(`voucher-narration-${suffix}`)?.focus();
+                  } else if (
+                    event.key === "Enter" &&
+                    combobox &&
+                    combobox.getAttribute("aria-expanded") !== "true"
+                  ) {
+                    if (combobox.id.startsWith("voucher-cheque-")) {
+                      const suffix = combobox.id.replace("voucher-cheque-", "");
+                      const index = Number(suffix);
+                      const hasCheque =
+                        suffix === "empty"
+                          ? false
+                          : Boolean(lines[index]?.chequeNumber);
+                      if (hasCheque) {
+                        event.preventDefault();
+                        document
+                          .getElementById(`voucher-paid-to-${suffix}`)
+                          ?.focus();
+                      }
+                    } else if (combobox.id.startsWith("voucher-paid-to-")) {
+                      const suffix = combobox.id.replace("voucher-paid-to-", "");
+                      const index = Number(suffix);
+                      const hasAccount = suffix === "empty" ? false : Boolean(lines[index]?.accountCode);
+                      if (hasAccount) {
+                        event.preventDefault();
+                        document.getElementById(`voucher-narration-${suffix}`)?.focus();
+                      }
                     }
-                  } else if (event.key === "Enter" && (event.target as HTMLElement).getAttribute("role") === "tab") {
+                  } else if (event.key === "Enter" && target.getAttribute("role") === "tab") {
                     event.preventDefault();
                     focusFirstActiveLineField();
                   }
@@ -695,54 +766,27 @@ export function VoucherEntryPage({
                 className="flex min-h-0 flex-1 flex-col"
               >
                 <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-6 py-5">
-                {type !== "JOURNAL VOUCHER" && (
-                  <div className="flex flex-col gap-2">
-                    <span className="text-sm font-medium">Entry type</span>
-                    <div
-                      role="group"
-                      aria-label="Payment or receipt"
-                      className="inline-flex w-fit rounded-md border border-border bg-muted/40 p-1"
-                    >
-                      {(["PAYMENT", "RECEIPT"] as const).map((kind) => (
-                        <Button
-                          key={kind}
-                          type="button"
-                          size="sm"
-                          variant={entryType === kind ? "default" : "ghost"}
-                          aria-pressed={entryType === kind}
-                          onMouseDown={(event) => event.preventDefault()}
-                          onClick={() => setEntryType(kind)}
-                          className="min-w-28"
-                        >
-                          {kind === "PAYMENT" ? "Payment" : "Receipt"}
-                        </Button>
-                      ))}
-                    </div>
-                  </div>
-                )}
                 <div className="flex flex-col gap-3">
-                    <div className="flex items-center justify-between">
-                      <FormSectionHeading
-                        title="Voucher lines"
-                        description="Choose Cash or Cheque, then enter the account and amount."
-                        className="flex-1"
-                      />
-                      <Button
-                        title="Add line (Enter on Credit)"
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => addEntryLine(true)}
-                      >
-                        <Mdl2Icon name="add" data-icon="inline-start" />
-                        Add line
-                      </Button>
-                    </div>
-                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <div className={`grid grid-cols-1 gap-4 ${type === "JOURNAL VOUCHER" ? "sm:grid-cols-2" : "sm:grid-cols-[minmax(9rem,auto)_minmax(0,1fr)_minmax(12rem,1fr)]"}`}>
                       <div className="flex flex-col gap-1 text-sm"><span className="text-muted-foreground">Voucher ID:</span><span className="font-medium tabular-nums">{number}</span></div>
-                      <Field label="Date" id="voucher-date" required><DatePicker id="voucher-date" value={date} onChange={setDate} nextFocusId={firstActiveLineFieldId()} required /></Field>
+                      {type !== "JOURNAL VOUCHER" && (
+                        <Field label="Entry type" id="voucher-entry-type" className="min-w-0" required>
+                          <FormSelect
+                            id="voucher-entry-type"
+                            value={entryType}
+                            onChange={(value) => setEntryType(value as "PAYMENT" | "RECEIPT")}
+                            options={[{ value: "PAYMENT", label: "Payment" }, { value: "RECEIPT", label: "Receipt" }]}
+                            placeholder="Select entry type"
+                            ariaLabel="Payment or receipt"
+                            searchable
+                            clearable={false}
+                            nextFocusId="voucher-date"
+                          />
+                        </Field>
+                      )}
+                      <Field label="Date" id="voucher-date" required><DatePicker id="voucher-date" value={date} onChange={setDate} nextFocusId={entryType === "PAYMENT" && showJournalLineFields ? "voucher-method-cash" : firstActiveLineFieldId("CASH")} required /></Field>
                     </div>
-                    {showJournalLineFields ? (
+                    {showJournalLineFields && entryType !== "RECEIPT" ? (
                       <Tabs
                         value={activeLineTab}
                         onValueChange={(value) => {
@@ -759,10 +803,10 @@ export function VoucherEntryPage({
                         className="gap-3"
                       >
                         <TabsList className="grid w-full max-w-sm grid-cols-2">
-                          <TabsTrigger value="CASH" onMouseDown={(event) => event.preventDefault()}>
+                          <TabsTrigger id="voucher-method-cash" value="CASH" onMouseDown={(event) => event.preventDefault()}>
                             Cash ({lines.filter((line) => line.paymentMethod === "CASH").length})
                           </TabsTrigger>
-                          <TabsTrigger value="CHEQUE" onMouseDown={(event) => event.preventDefault()}>
+                          <TabsTrigger id="voucher-method-cheque" value="CHEQUE" onMouseDown={(event) => event.preventDefault()}>
                             Cheque ({lines.filter((line) => line.paymentMethod === "CHEQUE").length})
                           </TabsTrigger>
                         </TabsList>
@@ -770,7 +814,7 @@ export function VoucherEntryPage({
                           {renderLineTable(activeLineTab)}
                         </TabsContent>
                       </Tabs>
-                    ) : renderLineTable()}
+                    ) : renderLineTable(showJournalLineFields ? "CASH" : undefined)}
                   </div>
                 </div>
                 <DialogFooter className="mx-0 mb-0 mt-auto shrink-0 flex-row justify-end gap-2 rounded-none border-t bg-muted/60 px-6 py-4">
@@ -1032,8 +1076,24 @@ export function VoucherEntryPage({
                           )}
                         </div>
                       </TableCell>
-                      <TableCell className="w-[28rem] min-w-0">
-                        <span className="block truncate text-sm text-muted-foreground" title={voucherLines.map((line) => accounts.find((account) => account.code === line.accountCode)?.description ?? line.accountCode).join(", ")}>{voucherLines.length} cash / cheque {voucherLines.length === 1 ? "line" : "lines"}{voucherLines.length ? ` · ${voucherLines.map((line) => accounts.find((account) => account.code === line.accountCode)?.description ?? line.accountCode).join(", ")}` : ""}</span>
+                      <TableCell className="w-[28rem] min-w-0 py-2">
+                        {voucherLines.length ? (
+                          <div className="grid gap-1.5">
+                            {voucherLines.map((line, index) => {
+                              const method = line.paymentMethod || voucher.paymentMethod;
+                              const account = accounts.find((candidate) => candidate.code === line.accountCode);
+                              return (
+                                <div key={`${line.accountCode}:${index}`} className="flex min-w-0 items-center gap-2 text-xs">
+                                  <span className={`shrink-0 rounded-sm border px-1.5 py-0.5 font-semibold ${method === "CHEQUE" ? "border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-300" : method === "CASH" ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300" : "border-border bg-muted text-muted-foreground"}`}>
+                                    {method === "CHEQUE" ? "Cheque" : method === "CASH" ? "Cash" : "Other"}
+                                  </span>
+                                  <span className="min-w-0 truncate font-medium" title={account?.description ?? line.accountCode}>{account?.description ?? line.accountCode}</span>
+                                  {method === "CHEQUE" && line.chequeNumber && <span className="shrink-0 rounded-sm bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">#{line.chequeNumber}</span>}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        ) : <span className="text-xs text-muted-foreground">No cash / cheque lines</span>}
                       </TableCell>
                       <TableCell className="text-right tabular-nums">
                         {money(total)}

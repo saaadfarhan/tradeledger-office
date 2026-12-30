@@ -39,6 +39,7 @@ function printColumnLabel(column: string) {
     description: "Desc",
     location: "Loc",
     "cheque number": "Chq No.",
+    "cheque #": "Chq #",
     "cheque date": "Chq Date",
     "reference date": "Ref Date",
     "days outstanding": "Days Out.",
@@ -85,6 +86,35 @@ const ACCOUNT_ACTIVITY_PRINT_GROUPS = [
     labels: ["Ref #", "Date", "Amount"],
   },
 ];
+
+function splitParchiStatementColumns(
+  rowHeights: number[],
+  headerHeight: number,
+  availableHeight: number,
+) {
+  const columns: number[][] = [];
+  let currentColumn: number[] = [];
+  let usedHeight = headerHeight;
+  const flushColumn = () => {
+    if (currentColumn.length === 0) return;
+    columns.push(currentColumn);
+    currentColumn = [];
+    usedHeight = headerHeight;
+  };
+
+  for (let rowIndex = 0; rowIndex < rowHeights.length; rowIndex += 1) {
+    if (
+      currentColumn.length > 0 &&
+      usedHeight + rowHeights[rowIndex] > availableHeight
+    ) {
+      flushColumn();
+    }
+    currentColumn.push(rowIndex);
+    usedHeight += rowHeights[rowIndex];
+  }
+  flushColumn();
+  return columns;
+}
 
 const MIN_ZOOM = 0.5;
 const MAX_ZOOM = 4;
@@ -578,12 +608,66 @@ function PrintSheet({
         });
       })()
     : rows;
-  const partyStatementSplit = title === "Parchi Statement"
-    ? Math.ceil(displayedRows.length / 2)
-    : 0;
-  const partyStatementColumns = title === "Parchi Statement"
-    ? [displayedRows.slice(0, partyStatementSplit), displayedRows.slice(partyStatementSplit)]
-    : null;
+  const parchiDateIndex = columns.indexOf("Date");
+  const parchiOpeningOrdinalByRow = title === "Parchi Statement"
+    ? displayedRows.reduce<number[]>((ordinals, row) => {
+        const previousOrdinal = ordinals[ordinals.length - 1] ?? 0;
+        ordinals.push(row[parchiDateIndex] === "Opening" ? previousOrdinal + 1 : previousOrdinal);
+        return ordinals;
+      }, [])
+    : [];
+  const [partyStatementColumnIndices, setPartyStatementColumnIndices] = useState<number[][] | null>(null);
+  const partyStatementColumnsRef = useRef<HTMLDivElement>(null);
+  const partyStatementMeasureRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (title !== "Parchi Statement") return;
+    const columnsElement = partyStatementColumnsRef.current;
+    const measureElement = partyStatementMeasureRef.current;
+    if (!columnsElement || !measureElement) return;
+    const measure = () => {
+      const availableHeight = columnsElement.clientHeight;
+      const table = measureElement.querySelector("table");
+      if (!availableHeight || !table) return;
+      const rowElements = Array.from(table.tBodies[0]?.rows ?? []);
+      if (rowElements.length !== displayedRows.length) return;
+      const next = splitParchiStatementColumns(
+        rowElements.map((row) => row.offsetHeight),
+        table.tHead?.offsetHeight ?? 0,
+        availableHeight,
+      );
+      setPartyStatementColumnIndices((current) => {
+        if (
+          current &&
+          current.length === next.length &&
+          current.every(
+            (column, index) =>
+              column.length === next[index].length &&
+              column.every((rowIndex, position) => rowIndex === next[index][position]),
+          )
+        ) {
+          return current;
+        }
+        return next;
+      });
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(columnsElement);
+    observer.observe(measureElement);
+    return () => observer.disconnect();
+  }, [columns, displayedRows, parchiDateIndex, preview, title]);
+  const effectiveParchiColumns = (
+    partyStatementColumnIndices ?? [displayedRows.map((_, index) => index)]
+  )
+    .map((column) => column.filter((rowIndex) => rowIndex < displayedRows.length))
+    .filter((column) => column.length > 0);
+  const partyStatementPages: number[][][] = effectiveParchiColumns.length > 0
+    ? Array.from(
+        { length: Math.ceil(effectiveParchiColumns.length / 2) },
+        (_, pageIndex) =>
+          effectiveParchiColumns.slice(pageIndex * 2, pageIndex * 2 + 2),
+      )
+    : [[[]]];
   const accountActivityGroups =
     title === "Account Activity Summary" &&
     ACCOUNT_ACTIVITY_PRINT_GROUPS.every((group) =>
@@ -618,83 +702,171 @@ function PrintSheet({
     .format(new Date())
     .replaceAll("/", "-");
 
-  return (
-    <article
-      className={`print-sheet${preview ? " print-preview-sheet" : ""}${title === "Party Ledger" ? " print-party-ledger" : ""}${title === "Stock Ledger" ? " print-stock-ledger" : ""}${pageSize === "narrow" || title === "Trial Balance" || title === "Sales Profitability Report" ? " print-narrow-page" : ""}${title === "Yearly Report" ? " print-yearly-page" : ""}${challan ? " print-challan" : ""}${title === "Party Wise Item Detail" ? " print-challan-register" : ""}${landscape ? " print-landscape" : ""}${reportLayout ? " print-report" : ""}${preview && compactTable ? " print-report-compact" : ""}`}
-    >
-      <header className="print-company">
-        <div className={reportLayout ? "print-report-brand" : "print-brand"}>
-          {logo && <img className="print-logo" src={logo} alt="" />}
-          <div className="print-company-copy">
-            <h1>{companyName}</h1>
-            {companyDetails.length > 0 && (
-              <div className="print-company-details">
-                {companyDetails.map((detail) => (
-                  <span key={detail}>{detail}</span>
-                ))}
+  const sheetClassName = `print-sheet${preview ? " print-preview-sheet" : ""}${title === "Party Ledger" ? " print-party-ledger" : ""}${title === "Stock Ledger" ? " print-stock-ledger" : ""}${title === "Rate List" ? " print-rate-list" : ""}${pageSize === "narrow" || title === "Trial Balance" || title === "Sales Profitability Report" ? " print-narrow-page" : ""}${title === "Yearly Report" ? " print-yearly-page" : ""}${challan ? " print-challan" : ""}${title === "Party Wise Item Detail" ? " print-challan-register" : ""}${title === "Parchi Statement" ? " print-parchi-statement" : ""}${title === "Uncleared Cheques" ? " print-uncleared-cheques" : ""}${landscape ? " print-landscape" : ""}${reportLayout ? " print-report" : ""}${preview && compactTable ? " print-report-compact" : ""}`;
+  const sheetHeader = (
+    <header className="print-company">
+      <div className={reportLayout ? "print-report-brand" : "print-brand"}>
+        {logo && <img className="print-logo" src={logo} alt="" />}
+        <div className="print-company-copy">
+          <h1>{companyName}</h1>
+          {companyDetails.length > 0 && (
+            <div className="print-company-details">
+              {companyDetails.map((detail) => (
+                <span key={detail}>{detail}</span>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+      {challan ? (
+        <div className="print-report-title print-challan-title-center">
+          <p className="print-report-date">{todayDate}</p>
+          <h2>{printDisplayTitle(title)}</h2>
+        </div>
+      ) : reportLayout ? (
+        <div className="print-report-title">
+          <p className="print-report-date">{todayDate}</p>
+          <h2>{printDisplayTitle(title)}</h2>
+          {subtitle && <p>{subtitle}</p>}
+        </div>
+      ) : challan ? (
+        <div className="print-challan-title">
+          <h2>{title}</h2>
+        </div>
+      ) : (
+        !reportLayout && (
+          <p className="print-date">
+            Printed{" "}
+            {new Intl.DateTimeFormat("en-GB", {
+              timeZone: "Asia/Karachi",
+              day: "2-digit",
+              month: "2-digit",
+              year: "numeric",
+              hour: "2-digit",
+              minute: "2-digit",
+              hour12: true,
+            })
+              .format(new Date())
+              .replaceAll("/", "-")}{" "}
+            PKT
+          </p>
+        )
+      )}
+      {(reportLayout || challan) && reportFilters.length > 0 ? (
+        <section
+          className="print-report-filter-section"
+          aria-label="Applied filters"
+        >
+          <dl className={`print-report-filters ${title === "Stock Ledger" ? "stock-ledger-report-filters" : ""}`}>
+            {reportFilters.map((filter) => {
+              const separator = filter.indexOf(":");
+              const label =
+                separator > -1 ? filter.slice(0, separator) : "Filter";
+              const value =
+                separator > -1 ? filter.slice(separator + 1).trim() : filter;
+              return (
+                <div className={title === "Party Ledger" && label.trim().toLocaleLowerCase() === "party" ? "print-party-ledger-filter" : undefined} key={filter}>
+                  <dt>{label}</dt>
+                  <dd>{value}</dd>
+                </div>
+              );
+            })}
+          </dl>
+        </section>
+      ) : reportLayout ? (
+        <div aria-hidden="true" />
+      ) : null}
+    </header>
+  );
+  const renderParchiRow = (row: string[], key: number) => {
+    const isRunningBalanceRow = !row[parchiDateIndex] && columns.includes("Amount");
+    const isOpeningRow = row[parchiDateIndex] === "Opening";
+    const openingOrdinal = parchiOpeningOrdinalByRow[key] ?? 0;
+    return (
+      <tr
+        className={`${isRunningBalanceRow ? "print-parchi-running-total" : ""} ${isOpeningRow ? "print-parchi-opening" : ""} ${isOpeningRow && openingOrdinal >= 2 ? "print-parchi-opening-separator" : ""}`}
+        key={key}
+      >
+        {row.map((value, cell) => (
+          <td
+            className={`${numericColumns.includes(columns[cell]) ? "print-number" : ""} ${isRunningBalanceRow && columns[cell] === "Amount" ? "font-bold" : ""}`}
+            key={cell}
+          >
+            {/date/i.test(columns[cell] || "") && typeof value === "string" && /^\d{4}-\d{2}-\d{2}/.test(value)
+              ? formatDate(value)
+              : value}
+          </td>
+        ))}
+      </tr>
+    );
+  };
+  if (title === "Parchi Statement") {
+    return (
+      <>
+        {partyStatementPages.map((pageColumns, pageIndex) => (
+          <article className={sheetClassName} key={pageIndex}>
+            {pageIndex === 0 && (
+              <div
+                className="party-statement-measure"
+                ref={partyStatementMeasureRef}
+                aria-hidden="true"
+              >
+                <table className="print-table party-statement-print-table">
+                  <thead>
+                    <tr>
+                      {columns.map((column) => (
+                        <th className={numericColumns.includes(column) ? "print-number" : ""} key={column}>
+                          {printColumnLabel(column)}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {displayedRows.map((row, rowIndex) => renderParchiRow(row, rowIndex))}
+                  </tbody>
+                </table>
               </div>
             )}
-          </div>
-        </div>
-        {challan ? (
-          <div className="print-report-title print-challan-title-center">
-            <p className="print-report-date">{todayDate}</p>
-            <h2>{printDisplayTitle(title)}</h2>
-          </div>
-        ) : reportLayout ? (
-          <div className="print-report-title">
-            <p className="print-report-date">{todayDate}</p>
-            <h2>{printDisplayTitle(title)}</h2>
-            {subtitle && <p>{subtitle}</p>}
-          </div>
-        ) : challan ? (
-          <div className="print-challan-title">
-            <h2>{title}</h2>
-          </div>
-        ) : (
-          !reportLayout && (
-            <p className="print-date">
-              Printed{" "}
-              {new Intl.DateTimeFormat("en-GB", {
-                timeZone: "Asia/Karachi",
-                day: "2-digit",
-                month: "2-digit",
-                year: "numeric",
-                hour: "2-digit",
-                minute: "2-digit",
-                hour12: true,
-              })
-                .format(new Date())
-                .replaceAll("/", "-")}{" "}
-              PKT
-            </p>
-          )
-        )}
-        {(reportLayout || challan) && reportFilters.length > 0 ? (
-          <section
-            className="print-report-filter-section"
-            aria-label="Applied filters"
-          >
-            <dl className={`print-report-filters ${title === "Stock Ledger" ? "stock-ledger-report-filters" : ""}`}>
-              {reportFilters.map((filter) => {
-                const separator = filter.indexOf(":");
-                const label =
-                  separator > -1 ? filter.slice(0, separator) : "Filter";
-                const value =
-                  separator > -1 ? filter.slice(separator + 1).trim() : filter;
-                return (
-                  <div className={title === "Party Ledger" && label.trim().toLocaleLowerCase() === "party" ? "print-party-ledger-filter" : undefined} key={filter}>
-                    <dt>{label}</dt>
-                    <dd>{value}</dd>
-                  </div>
-                );
-              })}
-            </dl>
-          </section>
-        ) : reportLayout ? (
-          <div aria-hidden="true" />
-        ) : null}
-      </header>
+            {sheetHeader}
+            <div
+              className="party-statement-print-columns"
+              ref={pageIndex === 0 ? partyStatementColumnsRef : undefined}
+            >
+              {pageColumns.map((rowIndices, columnIndex) => (
+                <table
+                  className="print-table party-statement-print-table"
+                  key={columnIndex}
+                >
+                  <thead>
+                    <tr>
+                      {columns.map((column) => (
+                        <th className={numericColumns.includes(column) ? "print-number" : ""} key={column}>
+                          {printColumnLabel(column)}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rowIndices.map((rowIndex) =>
+                      renderParchiRow(displayedRows[rowIndex], rowIndex),
+                    )}
+                  </tbody>
+                </table>
+              ))}
+            </div>
+            <footer className="print-footer">
+              Generated by TradeLedger Office · Verify totals against authorized
+              source documents.
+            </footer>
+          </article>
+        ))}
+      </>
+    );
+  }
+
+  return (
+    <article className={sheetClassName}>
+      {sheetHeader}
       {challan && !reportLayout && (
         <dl className="print-challan-meta">
           <div>
@@ -759,16 +931,6 @@ function PrintSheet({
           const salesWidths = ["8.5%", "17%", "8.5%", "29%", "7%", "12%", "18%"];
           return <>{renderTable(purchaseColumns, purchaseRows, widths, purchaseTotal)}{renderTable(saleColumns, salesRows, salesWidths, saleTotal, true)}</>;
         })()}
-      </div> : title === "Parchi Statement" && partyStatementColumns ? <div className="party-statement-print-columns">
-        {partyStatementColumns.map((statementRows, columnIndex) => <table className="print-table party-statement-print-table" key={columnIndex}>
-          <thead><tr>{columns.map((column) => <th className={numericColumns.includes(column) ? "print-number" : ""} key={column}>{printColumnLabel(column)}</th>)}</tr></thead>
-          <tbody>{statementRows.map((row, rowIndex) => {
-            const isRunningBalanceRow = !row[columns.indexOf("Date")] && columns.indexOf("Amount") >= 0;
-            return <tr key={rowIndex}>{row.map((value, cell) => <td className={`${numericColumns.includes(columns[cell]) ? "print-number" : ""} ${isRunningBalanceRow && columns[cell] === "Amount" ? "font-bold" : ""}`} key={cell}>
-              {/date/i.test(columns[cell] || "") && typeof value === "string" && /^\d{4}-\d{2}-\d{2}/.test(value) ? formatDate(value) : value || "—"}
-            </td>)}</tr>;
-          })}</tbody>
-        </table>)}
       </div> : <table className={`print-table${title === "Yearly Report" ? " yearly-report-print-table" : ""}${challan && columns.length > 11 ? " print-challan-expanded-table" : ""}`}>
         <thead>
           {accountActivityGroups ? (
@@ -809,7 +971,7 @@ function PrintSheet({
                   className={`${title === "Party Wise Item Detail" || numericColumns.includes(column) || column === "Location" ? "print-number" : ""}`}
                   key={column}
                 >
-                  {printColumnLabel(column)}
+                  {title === "Rate List" && column === "Rate list" ? "Rate list" : printColumnLabel(column)}
                 </th>
               ))}
             </tr>

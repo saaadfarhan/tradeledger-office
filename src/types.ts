@@ -108,6 +108,7 @@ export type Cheque = {
   bankName?: string;
   bankBranch?: string;
   bankAccountNumber?: string;
+  receivedDate?: string;
   date: string;
   party: string;
   amount: number;

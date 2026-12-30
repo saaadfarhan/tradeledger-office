@@ -98,14 +98,13 @@ export function RateListPage({ items, company, logo }: { items: Item[]; company:
   const activeControl = FILTER_CONTROLS.find(
     (control) => control.field === captureField,
   );
-  const printColumns = ["Brand", "Category", "Item name", "Unit", "Rate list"];
+  const printColumns = ["Brand", "Category", "Item name", "Rate list"];
   const printRows = visibleHierarchy.flatMap((brand) =>
     brand.categories.flatMap((category) =>
       category.items.map((item) => [
         brand.name,
         category.name,
         item.description,
-        item.unit || "—",
         rateText(item.purchaseRate),
       ]),
     ),

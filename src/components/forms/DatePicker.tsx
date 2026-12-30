@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { format, parseISO } from "date-fns";
+import { Input } from "@/components/ui/input";
+import { focusNextFormControl } from "@/lib/form-navigation";
 import { Mdl2Icon } from "@/components/ui/mdl2-icon";
 import { Button } from "@/components/ui/button";
 import { Calendar } from "@/components/ui/calendar";
@@ -25,12 +27,55 @@ export function DatePicker({
   nextFocusId?: string;
 }) {
   const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState(
+    value ? format(parseISO(value), "dd-MM-yyyy") : "",
+  );
+  const [manualError, setManualError] = useState("");
   const dateSelected = useRef(false);
   const selectedDate = value ? parseISO(value) : undefined;
   const validSelectedDate =
     selectedDate && !Number.isNaN(selectedDate.getTime())
       ? selectedDate
       : undefined;
+
+  const normalizeDraft = (text: string) =>
+    text
+      .replace(/[^0-9 -]/g, "")
+      .replace(/ +/g, "-")
+      .replace(/-+/g, "-");
+
+  useEffect(() => {
+    setDraft(validSelectedDate ? format(validSelectedDate, "dd-MM-yyyy") : "");
+    setManualError("");
+  }, [value]);
+
+  const commitManualDate = () => {
+    if (!draft.trim()) {
+      setManualError(required ? "Enter a date." : "");
+      if (!required) onChange("");
+      return;
+    }
+    const match = /^(\d{1,2})-(\d{1,2})-(\d{2}|\d{4})$/.exec(draft.trim());
+    if (!match) {
+      setManualError("Use dd-mm-yy or dd-mm-yyyy.");
+      return;
+    }
+    const [, dayText, monthText, yearText] = match;
+    const day = Number(dayText);
+    const month = Number(monthText);
+    const year = yearText.length === 2 ? 2000 + Number(yearText) : Number(yearText);
+    const date = new Date(year, month - 1, day);
+    if (
+      date.getFullYear() === year &&
+      date.getMonth() === month - 1 &&
+      date.getDate() === day
+    ) {
+      setManualError("");
+      onChange(format(date, "yyyy-MM-dd"));
+    } else {
+      setManualError("Enter a valid date.");
+    }
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -57,70 +102,109 @@ export function DatePicker({
         if (nextOpen || !dateSelected.current) return;
 
         dateSelected.current = false;
-        if (!nextFocusId) return;
-        const next = document.getElementById(nextFocusId);
-        if (next instanceof HTMLElement && !next.matches(":disabled")) {
-          next.focus({ preventScroll: true });
+        const trigger = id ? document.getElementById(id) : null;
+        if (nextFocusId) {
+          const next = document.getElementById(nextFocusId);
+          if (next instanceof HTMLElement && !next.matches(":disabled")) {
+            next.focus({ preventScroll: true });
+            return;
+          }
+        } else if (
+          trigger instanceof HTMLElement &&
+          focusNextFormControl(trigger)
+        ) {
           return;
         }
 
         // The next control is unavailable (for example, Apply is disabled by
         // an invalid date range), so keep focus on the date field.
-        const trigger = id ? document.getElementById(id) : null;
         if (trigger instanceof HTMLElement && !trigger.matches(":disabled")) {
           trigger.focus({ preventScroll: true });
         }
       }}
     >
-      <PopoverTrigger
-        render={
-          <Button
-            id={id}
-            type="button"
-            variant="outline"
-            disabled={disabled}
-            aria-required={required || undefined}
-            aria-expanded={open}
-            aria-haspopup="dialog"
-            data-enter-navigation-control
-            className="h-10 w-full min-w-0 justify-between px-3 text-base font-normal"
-          >
-            <span
-              className={`min-w-0 flex-1 truncate text-left ${validSelectedDate ? "" : "text-muted-foreground"}`}
+      <div className="flex min-w-0 items-center rounded-[2px] focus-within:ring-2 focus-within:ring-ring [&_[data-slot=input]]:focus-visible:border-input [&_[data-slot=input]]:focus-visible:ring-0 [&_[data-slot=input]]:ring-0 [&_[data-slot=input][aria-invalid]]:ring-0 [&_[data-slot=button]]:focus-visible:border-input [&_[data-slot=button][aria-invalid]]:ring-0">
+        <Input
+          id={id}
+          type="text"
+          inputMode="numeric"
+          placeholder="dd-mm-yyyy"
+          value={draft}
+          disabled={disabled}
+          required={required}
+          aria-label="Date (dd-mm-yyyy)"
+          aria-invalid={Boolean(manualError) || undefined}
+          aria-describedby={manualError ? `${id}-date-error` : undefined}
+          data-enter-navigation-control
+          className="min-w-0 flex-1 rounded-r-none border-r-0 focus-visible:border-input focus-visible:ring-0"
+          onChange={(event) => {
+            setDraft(normalizeDraft(event.currentTarget.value));
+            setManualError("");
+          }}
+          onBlur={commitManualDate}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              event.stopPropagation();
+              commitManualDate();
+              if (nextFocusId) {
+                window.requestAnimationFrame(() => {
+                  const next = document.getElementById(nextFocusId);
+                  if (next instanceof HTMLElement && !next.matches(":disabled")) {
+                    next.focus({ preventScroll: true });
+                  }
+                });
+              }
+            }
+          }}
+        />
+        <PopoverTrigger
+          render={
+            <Button
+              type="button"
+              variant="outline"
+              disabled={disabled}
+              aria-required={required || undefined}
+              aria-expanded={open}
+              aria-haspopup="dialog"
+              aria-label="Choose date from calendar"
+              className="h-10 shrink-0 rounded-l-none border-l-0 px-3 text-base font-normal hover:border-input hover:bg-background focus-visible:border-input focus-visible:ring-0"
             >
-              {validSelectedDate
-                ? format(validSelectedDate, "dd-MM-yyyy")
-                : "Select date"}
-            </span>
-            <span className="ml-2 inline-flex h-6 shrink-0 items-center gap-2">
-              {validSelectedDate ? (
-                <span
-                  role="button"
-                  tabIndex={0}
-                  aria-label="Clear date"
-                  title="Clear date"
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onChange("");
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" || event.key === " ") {
-                      event.preventDefault();
+              <span className="inline-flex h-6 shrink-0 items-center gap-2">
+                {validSelectedDate ? (
+                  <span
+                    role="button"
+                    tabIndex={0}
+                    aria-label="Clear date"
+                    title="Clear date"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={(event) => {
                       event.stopPropagation();
                       onChange("");
-                    }
-                  }}
-                  className="inline-flex size-6 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
-                >
-                  <Mdl2Icon name="cancel" className="translate-y-0" />
-                </span>
-              ) : null}
-              <Mdl2Icon name="calendar" className="translate-y-0" />
-            </span>
-          </Button>
-        }
-      />
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        onChange("");
+                      }
+                    }}
+                    className="inline-flex size-6 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+                  >
+                    <Mdl2Icon name="cancel" className="translate-y-0" />
+                  </span>
+                ) : null}
+                <Mdl2Icon name="calendar" className="translate-y-0" />
+              </span>
+            </Button>
+          }
+        />
+      </div>
+      {manualError ? (
+        <p id={id ? `${id}-date-error` : undefined} className="mt-1 text-sm text-destructive" role="alert">
+          {manualError}
+        </p>
+      ) : null}
       <PopoverContent align="start" className="w-auto p-0" finalFocus={false}>
         <Calendar
           mode="single"
