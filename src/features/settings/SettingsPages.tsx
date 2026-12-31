@@ -184,8 +184,8 @@ export function SettingsPage({
             <p className="text-xs text-muted-foreground">
               Wallpaper reads the current Windows desktop picture and picks a
               readable accent, then updates when the wallpaper changes. High
-              contrast keeps the Windows system palette and ignores the custom
-              accent.
+              contrast strengthens borders and text while keeping the chosen
+              accent; the browser forced-colors palette still takes precedence.
             </p>
           </Field>
           <Field label="Contrast" id="settings-contrast">

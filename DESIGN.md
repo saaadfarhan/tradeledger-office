@@ -76,11 +76,12 @@ High contrast is a separate token set under `.hc` / `.dark.hc`, and the browser
 ### Accent
 
 `src/lib/theme.ts` applies a custom accent by setting `--primary`, `--ring`,
-`--chart-1`, and the derived tint tokens inline. High contrast ignores the
-custom accent and uses the system palette. The Wallpaper accent option reads
-the current Windows desktop picture and extracts a readable dominant accent,
-refreshing when the wallpaper changes. Surfaces remain white/dark so the Win10
-restraint and contrast stay intact.
+`--chart-1`, and the derived tint tokens inline. High contrast keeps its
+stronger borders and text tokens while still honoring the chosen accent; the
+browser `forced-colors` palette always takes precedence. The Wallpaper accent
+option reads the current Windows desktop picture and extracts a readable
+dominant accent, refreshing when the wallpaper changes. Surfaces remain
+white/dark so the Win10 restraint and contrast stay intact.
 
 ### Type ramp
 

@@ -197,10 +197,9 @@ function applyAccentColor(
   root: HTMLElement,
   accent: string,
   theme: ResolvedThemeMode,
-  contrast: ResolvedContrastMode,
 ) {
   const color = accent === "default" ? null : parseHex(accent);
-  if (!color || contrast === "high") {
+  if (!color) {
     clearAccentOverrides(root);
     return;
   }
@@ -271,7 +270,7 @@ export function applyTheme(
   // stored preference and the rendered size disagree.
   root.style.setProperty("--ui-text-scale", String(textScale / 100));
 
-  applyAccentColor(root, accent, theme, resolvedContrast);
+  applyAccentColor(root, accent, theme);
 }
 
 export function subscribeSystemPreferences(onChange: () => void) {
