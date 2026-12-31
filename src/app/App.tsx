@@ -190,30 +190,30 @@ const navigationGroups: Array<{
   pages: Page[];
 }> = [
   {
+    title: "Daily Work",
+    icon: "calendarDay",
+    pages: ["cheques", "payment", "purchase", "sale"],
+  },
+  {
     title: "Masters",
     icon: "dashboard",
     pages: ["accounts", "items", "rateList"],
   },
   {
-    title: "Stockroom",
-    icon: "package",
-    pages: ["locations", "transfer", "pendingGoods"],
-  },
-  {
-    title: "Daily Work",
-    icon: "calendarDay",
-    pages: ["purchase", "sale", "payment", "cheques"],
-  },
-  { title: "Reports", icon: "report", pages: ["reports"] },
-  {
     title: "Office Admin",
     icon: "admin",
-    pages: ["company", "users", "database"],
+    pages: ["company", "database", "users"],
   },
   {
     title: "Office Tools",
     icon: "repair",
-    pages: ["audit", "settings", "manual", "keybindings"],
+    pages: ["audit", "keybindings", "manual", "settings"],
+  },
+  { title: "Reports", icon: "report", pages: ["reports"] },
+  {
+    title: "Stockroom",
+    icon: "package",
+    pages: ["locations", "pendingGoods", "transfer"],
   },
 ];
 const reportNavigationItems: Array<{
@@ -221,18 +221,18 @@ const reportNavigationItems: Array<{
   label: string;
   icon: Mdl2GlyphName;
 }> = [
-  { name: "Party Ledger", label: "Party Ledger", icon: "bookOpen" },
-  { name: "Parchi Statement", label: "Parchi Statement", icon: "bookOpen" },
-  { name: "Trial Balance", label: "Trial Balance", icon: "calculator" },
-  { name: "Stock Ledger", label: "Stock Movement Ledger", icon: "package" },
-  { name: "Stock Ledger Item Wise", label: "Item-wise Stock Balance", icon: "package" },
-  { name: "Purchase Challan Profitability", label: "Purchase Challan Profitability", icon: "document" },
-  { name: "Yearly Report", label: "Yearly Report", icon: "calendar" },
-  { name: "Party Wise Item Detail", label: "Party Wise Item Detail", icon: "document" },
-  { name: "Sales Profitability Report", label: "Sales Profitability Report", icon: "document" },
-  { name: "Stock Valuation Summary", label: "Stock Valuation Summary", icon: "walletCards" },
   { name: "Aging Report", label: "Aging Report", icon: "history" },
   { name: "Account Activity Summary", label: "Account Activity Summary", icon: "history" },
+  { name: "Party Ledger", label: "Party Ledger", icon: "bookOpen" },
+  { name: "Party Wise Item Detail", label: "Party Wise Item Detail", icon: "document" },
+  { name: "Parchi Statement", label: "Parchi Statement", icon: "bookOpen" },
+  { name: "Purchase Challan Profitability", label: "Purchase Challan Profitability", icon: "document" },
+  { name: "Sales Profitability Report", label: "Sales Profitability Report", icon: "document" },
+  { name: "Stock Ledger Item Wise", label: "Item-wise Stock Balance", icon: "package" },
+  { name: "Stock Ledger", label: "Stock Movement Ledger", icon: "package" },
+  { name: "Stock Valuation Summary", label: "Stock Valuation Summary", icon: "walletCards" },
+  { name: "Trial Balance", label: "Trial Balance", icon: "calculator" },
+  { name: "Yearly Report", label: "Yearly Report", icon: "calendar" },
 ];
 
 const sidebarHeadingClassName =
@@ -1188,12 +1188,12 @@ export function App() {
     { id: "home" as const, label: "Home", icon: "home" as Mdl2GlyphName },
     { id: "company" as const, label: "Company Profile", icon: "building" as Mdl2GlyphName },
     { id: "accounts" as const, label: "Chart of Accounts", icon: "bank" as Mdl2GlyphName },
-    { id: "items" as const, label: "Items", icon: "package" as Mdl2GlyphName },
+    { id: "items" as const, label: "Chart of Items", icon: "package" as Mdl2GlyphName },
     { id: "rateList" as const, label: "Rate List", icon: "calculator" as Mdl2GlyphName },
     { id: "locations" as const, label: "Locations", icon: "mapPin" as Mdl2GlyphName },
     { id: "transfer" as const, label: "Transfer", icon: "arrowLeftRight" as Mdl2GlyphName },
     { id: "pendingGoods" as const, label: "Pending Goods", icon: "archive" as Mdl2GlyphName },
-    { id: "cheques" as const, label: "Cheque Register", icon: "walletCards" as Mdl2GlyphName },
+    { id: "cheques" as const, label: "Cheque Receipt", icon: "walletCards" as Mdl2GlyphName },
     { id: "payment" as const, label: "Payment / Receipt", icon: "paymentCards" as Mdl2GlyphName },
     {
       id: "purchase" as const,
@@ -1249,7 +1249,7 @@ export function App() {
       : id === "settings" ||
         id === "keybindings" ||
         hasPagePermission(session.permissions, id),
-  );
+  ).sort((a, b) => a.label.localeCompare(b.label));
   const searchableRecords: SearchRecord[] = [
     ...accounts.map((row) => ({
       page: "accounts" as const,
@@ -1364,7 +1364,7 @@ export function App() {
     : [];
   const searchResultGroups = [
     { key: "accounts", label: "Accounts", kinds: ["account"] },
-    { key: "items", label: "Items", kinds: ["item"] },
+    { key: "items", label: "Chart of Items", kinds: ["item"] },
     {
       key: "challans",
       label: "Challans",
@@ -1730,7 +1730,7 @@ export function App() {
               ]}
             />
             {"__TAURI_INTERNALS__" in window && (
-              <div className="ml-1 flex h-12 shrink-0 items-stretch" aria-label="Window controls">
+              <div className="ml-1 -mr-2.5 flex h-12 shrink-0 items-stretch" aria-label="Window controls">
                 <button
                   type="button"
                   aria-label="Minimize window"
@@ -1756,7 +1756,7 @@ export function App() {
                   className="grid w-11 place-items-center text-muted-foreground transition-colors hover:bg-destructive hover:text-destructive-foreground focus-visible:outline-2 focus-visible:outline-ring"
                   onClick={() => void getCurrentWindow().close()}
                 >
-                  <Mdl2Icon name="cancel" className="size-4" />
+                  <Mdl2Icon name="cancel" className="size-5" />
                 </button>
               </div>
             )}
@@ -1819,7 +1819,7 @@ export function App() {
                           </AccordionTrigger>
                           <AccordionContent className="pb-2 pt-1">
                             <div className="flex flex-col gap-1 px-1">
-                              {isReports ? reportNavigationItems.map(({ name, label, icon }) => (
+                              {isReports ? [...reportNavigationItems].sort((a, b) => a.label.localeCompare(b.label)).map(({ name, label, icon }) => (
                                 <Button key={name} data-nav-page="reports" data-nav-report={name} data-nav-label={label} variant={page === "reports" && selectedReport === name ? "secondary" : "ghost"} aria-current={page === "reports" && selectedReport === name ? "page" : undefined} className="h-10 justify-start gap-3 rounded-[2px] px-3 text-sm" onClick={() => { setSelectedReport(name); setOpenNavGroup(group.title); navigate("reports"); setMobileNavOpen(false); }}><Mdl2Icon name={icon} data-icon="inline-start" />{label}</Button>
                               )) : entries.map(({ id, label, icon }) => (
                                     <Button
@@ -1979,7 +1979,7 @@ export function App() {
                               </AccordionTrigger>
                               <AccordionContent className="pb-3 pt-2">
                                 <div className={isReports ? "flex flex-col gap-0.5 px-1 py-1" : "flex flex-col gap-1 px-1"}>
-                                  {isReports ? reportNavigationItems.map(({ name, label, icon }) => (
+                                  {isReports ? [...reportNavigationItems].sort((a, b) => a.label.localeCompare(b.label)).map(({ name, label, icon }) => (
                                     <Button key={name} data-nav-page="reports" data-nav-report={name} data-nav-label={label} variant={page === "reports" && selectedReport === name ? "secondary" : "ghost"} aria-current={page === "reports" && selectedReport === name ? "page" : undefined} className="h-10 justify-start gap-3 rounded-[2px] px-3 text-sm" onClick={() => { setSelectedReport(name); setOpenNavGroup(group.title); navigate("reports"); }}><Mdl2Icon name={icon} data-icon="inline-start" />{label}</Button>
                                   )) : entries.map(
                                         ({ id, label, icon }) => (
@@ -2278,7 +2278,7 @@ export function App() {
               )}
               {page === "items" && (
                 <MasterPage
-                  title="Items"
+                  title="Chart of Items"
                   description="Manage products, rates, and inventory quantities by location."
                 >
                   <ItemsTable
@@ -2479,6 +2479,7 @@ export function App() {
                     items={items}
                     accounts={accounts}
                     movements={stockMovements}
+                    locations={locations}
                     pendingGoods={pendingGoods}
                     cheques={cheques}
                     vouchers={vouchers}

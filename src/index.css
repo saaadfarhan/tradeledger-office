@@ -351,8 +351,8 @@
 }
 
 [data-slot="table-head"] {
-  color: var(--muted-foreground);
-  font-size: 0.8125rem;
+  color: var(--foreground);
+  font-size: 0.875rem;
   font-weight: 600;
   letter-spacing: 0.01em;
 }
@@ -689,6 +689,7 @@
   background-color: var(--card);
   border-color: color-mix(in srgb, var(--input) 75%, var(--background));
   min-height: 2.5rem;
+  transition: border-color 120ms ease, background-color 120ms ease;
 }
 
 [data-slot="dialog-content"],

@@ -592,7 +592,7 @@ export function TransferPage({
                     onChange={setItemCode}
                     items={items}
                     placeholder="Select an item"
-                    emptyHint="Add the product first on the Items page, then return here."
+                    emptyHint="Add the product first on the Chart of Items page, then return here."
                   />
                 </Field>
               </div>

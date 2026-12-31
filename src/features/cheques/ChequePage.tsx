@@ -215,7 +215,7 @@ export function ChequePage({ rows, accounts, company, logo, onSave, onDelete }: 
       totalDetails: [{ label: 'Outstanding total', value: money(printTotal) }],
     })
   }
-  return <section className="space-y-5"><PageHeader title="Cheque Register" description="Track outstanding cheques and update their status as they clear." />
+  return <section className="space-y-5"><PageHeader title="Cheque Receipt" description="Track outstanding cheques and update their status as they clear." />
     <Dialog open={editorOpen} onOpenChange={setEditorOpen}><DialogContent className="flex max-h-[90vh] w-[min(92vw,48rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-none"><DialogHeader className="border-b px-6 py-5"><DialogTitle>{editing ? 'Edit cheque' : 'New cheque record'}</DialogTitle><DialogDescription>Record the check number, bank, party, amount, and current status.</DialogDescription></DialogHeader>
       <FieldGroup className="grid min-h-0 flex-1 content-start grid-cols-1 gap-x-5 gap-y-5 overflow-y-auto p-6 sm:grid-cols-2">
         <FormSectionHeading title="Cheque details" />

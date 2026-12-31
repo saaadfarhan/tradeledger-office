@@ -565,7 +565,7 @@ export function ItemsTable({
       idKind="item"
       focusCode={focusCode}
       onFocusHandled={onFocusHandled}
-      title="Items"
+      title="Chart of Items"
       createLabel="Add item"
       treeActions={
         <>
@@ -974,7 +974,7 @@ export function PendingGoodsTable({
           searchable: true,
           required: true,
           resetOnChange: ["category", "itemCode"],
-          emptyHint: "Add items with brands on the Items page first.",
+          emptyHint: "Add items with brands on the Chart of Items page first.",
         },
         {
           key: "category",

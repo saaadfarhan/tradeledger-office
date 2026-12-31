@@ -34,10 +34,10 @@ const TASK_BUTTONS: Array<{ page: Page; label: string; detail: string; icon: Mdl
   { page: "paymentView", label: "Payment / receipt", detail: "Review money movement", icon: "walletCards" },
   { page: "rateList", label: "Rate List", detail: "Check item rates and calculate discounts", icon: "calculator" },
   { page: "accounts", label: "Chart of Accounts", detail: "Review account balances and structure", icon: "bank" },
-  { page: "items", label: "Items", detail: "Browse item details and stock", icon: "package" },
+  { page: "items", label: "Chart of Items", detail: "Browse item details and stock", icon: "package" },
   { page: "locations", label: "Locations", detail: "Manage stock locations", icon: "mapPin" },
   { page: "transfer", label: "Stock transfer", detail: "Move stock between locations", icon: "arrowLeftRight" },
-  { page: "cheques", label: "Cheque Register", detail: "Review payments and receipts by cheque", icon: "walletCards" },
+  { page: "cheques", label: "Cheque Receipt", detail: "Review payments and receipts by cheque", icon: "walletCards" },
   { page: "reports", label: "Reports", detail: "Open business reports", icon: "report" },
   { page: "company", label: "Company Profile", detail: "View company information", icon: "building" },
   { page: "users", label: "User Rights", detail: "Manage office access", icon: "permissions" },
@@ -340,7 +340,7 @@ export function DashboardPage({
                   Purchase and sale amounts for the selected day.
                 </CardDescription>
               </div>
-              <div className="w-full min-w-0 sm:w-44">
+              <div className="w-full min-w-0 sm:w-48">
                 <label htmlFor="brand-challan-date" className="sr-only">Select challan date</label>
                 <DatePicker id="brand-challan-date" value={brandDate} onChange={setBrandDate} />
               </div>

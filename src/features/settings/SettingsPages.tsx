@@ -361,7 +361,7 @@ export function ManualPage() {
               forms. “Cash in Hand” is offered as a cash account.
             </li>
             <li>
-              Open <strong>Items</strong> and add each item with its brand,
+              Open <strong>Chart of Items</strong> and add each item with its brand,
               category, purchase rate, and sale rate.
             </li>
             <li>
@@ -393,7 +393,7 @@ export function ManualPage() {
         <CardContent className="space-y-3 text-sm">
           <ol className={steps}>
             <li>In <strong>Chart of Accounts</strong>, use parent accounts to organize the tree. Add parties under Party and bank accounts under Cash &amp; Banks. Enter opening balance and choose its debit or credit side carefully.</li>
-            <li>In <strong>Items</strong>, maintain item code, name, unit, purchase and sale rates, and brand/category assignments. Use the Categories page to maintain categories; manage brands and units from item controls.</li>
+            <li>In <strong>Chart of Items</strong>, maintain item code, name, unit, purchase and sale rates, and brand/category assignments. Use the Categories page to maintain categories; manage brands and units from item controls.</li>
             <li>Use <strong>Rate List</strong> to review item purchase and sale rates. An item rate change may affect a challan when that challan is edited.</li>
             <li>In <strong>Locations</strong>, add warehouses or stock places before opening stock and transactions. Rename locations when needed; removal is blocked while records depend on them.</li>
           </ol>
@@ -470,16 +470,16 @@ export function ManualPage() {
               the party; there is no bill selection or per-bill allocation.
             </li>
             <li>
-              Record the related cheque in <strong>Cheque Register</strong> when
+              Record the related cheque in <strong>Cheque Receipt</strong> when
               applicable. Changing its status updates that cheque record only.
             </li>
             <li>
-              If a cheque bounces, update its status in Cheque Register. This
+              If a cheque bounces, update its status in Cheque Receipt. This
               does not change the saved Payment / Receipt or challan.
             </li>
           </ol>
           <p className={note}>
-            Manage cheque details in <strong>Cheque Register</strong>:
+            Manage cheque details in <strong>Cheque Receipt</strong>:
             choose a Cash &amp; Banks account and party, then enter the cheque
             date, amount, status, and optional number. A cleared cheque posts
             to financial reports; editing or deleting it updates those reports.

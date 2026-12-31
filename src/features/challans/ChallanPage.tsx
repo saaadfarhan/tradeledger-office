@@ -1018,7 +1018,7 @@ export function ChallanPage({
               aria-label="Challan item lines"
             >
               <FormSectionHeading
-                title="Items"
+                title="Chart of Items"
                 className="w-full"
                 description="Choose a brand and category to narrow the catalog item list."
               />
@@ -1102,7 +1102,7 @@ export function ChallanPage({
                                 showStock
                                 placeholder="Select an item"
                                 clearable
-                                emptyHint="Add catalog items on the Items page, then select one here."
+                                emptyHint="Add catalog items on the Chart of Items page, then select one here."
                               />
                           </Field>
                         </div>

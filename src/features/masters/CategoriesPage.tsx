@@ -92,7 +92,7 @@ export function CategoriesPage() {
     <section className="flex flex-col gap-5">
       <PageHeader
         title="Categories"
-        description="Manage the categories available from the Items page."
+        description="Manage the categories available from the Chart of Items page."
       />
       <Card>
         <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">

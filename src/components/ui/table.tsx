@@ -109,7 +109,8 @@ function Table({
   const rowKey = (row: React.ReactNode) => {
     if (React.isValidElement(row) && row.key != null) {
       const key = String(row.key)
-      return key.startsWith(".$") ? key.slice(2) : key
+      if (key.startsWith(".$")) return key.slice(2)
+      return key.startsWith(".") ? key.slice(1) : key
     }
     return rowText(row)
   }
@@ -403,11 +404,19 @@ function Table({
     }
     return React.cloneElement(child, {}, transformed(child.props.children))
   })
+  const transformedHeaders = (node: React.ReactNode): React.ReactNode => React.Children.map(node, (child) => {
+    if (!React.isValidElement<{ children?: React.ReactNode }>(child)) return child
+    if (child.type === TableHeader) return transformed(child)
+    return React.cloneElement(child, {}, transformedHeaders(child.props.children))
+  })
   const from = visibleRows.length
     ? matchingGroups.slice(0, currentPage * pageSize).reduce((count, group) => count + group.length, 0) + 1
     : 0
   const to = visibleRows.length ? from + visibleRows.length - 1 : 0
-  const content = managed ? transformed(children) : children
+  // Header behavior is shared by managed and caller-managed tables. Only body
+  // sorting/filtering/pagination belongs to managed mode; skipping the header
+  // transform hid sort affordances on report tables.
+  const content = managed ? transformed(children) : transformedHeaders(children)
   return (
     <TableSortContext.Provider value={{ sort, onSort }}>
     <div className="flex w-full flex-col gap-3">

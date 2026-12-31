@@ -58,7 +58,7 @@ export function CommandBar({
           key={action.id}
           type="button"
           variant="ghost"
-          size={primaryLabels ? "sm" : "icon"}
+          size={primaryLabels ? "sm" : "icon-lg"}
           disabled={action.disabled}
           aria-label={action.label}
           title={
@@ -67,14 +67,15 @@ export function CommandBar({
               : action.label
           }
           onClick={action.onSelect}
-          className={
+          className={cn(
             action.variant === "destructive"
-              ? "text-destructive hover:text-destructive"
-              : undefined
-          }
+                ? "text-destructive hover:text-destructive"
+                : undefined,
+          )}
         >
           <Mdl2Icon
             name={action.icon}
+            className={primaryLabels ? undefined : "size-5"}
             data-icon={primaryLabels ? "inline-start" : undefined}
           />
           {primaryLabels && <span>{action.label}</span>}
@@ -87,12 +88,12 @@ export function CommandBar({
               <Button
                 type="button"
                 variant="ghost"
-                size="icon"
+                size="icon-lg"
                 aria-label="More commands"
                 aria-expanded={overflowOpen}
                 title="See more"
               >
-                <Mdl2Icon name="more" />
+                <Mdl2Icon name="more" className="size-5" />
               </Button>
             }
           />

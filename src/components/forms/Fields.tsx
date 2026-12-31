@@ -1036,6 +1036,17 @@ export function PersistentSelectField({
             onValueChange={setSearchQuery}
             onKeyDown={(event) => {
               if (
+                !multiple &&
+                !value &&
+                (event.key === "Enter" || event.key === "Escape") &&
+                !event.nativeEvent.isComposing
+              ) {
+                event.preventDefault();
+                event.stopPropagation();
+                closePicker(true, saveOnLast);
+                return;
+              }
+              if (
                 event.key === "Enter" &&
                 canAddSearchValue &&
                 !event.nativeEvent.isComposing

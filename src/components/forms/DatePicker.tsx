@@ -32,6 +32,34 @@ export function DatePicker({
   );
   const [manualError, setManualError] = useState("");
   const dateSelected = useRef(false);
+  const segmentForPosition = (position: number) => position < 3 ? 0 : position < 6 ? 1 : 2;
+  const segmentBounds = (segment: number): [number, number] =>
+    segment === 0 ? [0, 2] : segment === 1 ? [3, 5] : [6, 10];
+  const selectSegment = (input: HTMLInputElement, segment: number) => {
+    const [start, end] = segmentBounds(Math.max(0, Math.min(2, segment)));
+    input.setSelectionRange(start, end);
+  };
+  const writeSegmentDigits = (input: HTMLInputElement, digits: string, segment: number, replace: boolean) => {
+    const parts = (draft || "--").split("-");
+    while (parts.length < 3) parts.push("");
+    const limit = segment === 2 ? 4 : 2;
+    const current = replace ? "" : (parts[segment] ?? "");
+    const next = `${current}${digits}`.slice(0, limit);
+    parts[segment] = next;
+    const nextDraft = parts.join("-");
+    setDraft(nextDraft);
+    setManualError("");
+    if (segment === 2 && next.length === 4) commitDateText(nextDraft);
+    requestAnimationFrame(() => {
+      if (document.activeElement !== input) return;
+      if (next.length >= limit && segment < 2) selectSegment(input, segment + 1);
+      else {
+        const [start] = segmentBounds(segment);
+        const caret = start + next.length;
+        input.setSelectionRange(caret, caret);
+      }
+    });
+  };
   const selectedDate = value ? parseISO(value) : undefined;
   const validSelectedDate =
     selectedDate && !Number.isNaN(selectedDate.getTime())
@@ -176,6 +204,36 @@ export function DatePicker({
           }}
           onBlur={commitManualDate}
           onKeyDown={(event) => {
+            const input = event.currentTarget;
+            const position = input.selectionStart ?? 0;
+            let segment = segmentForPosition(position);
+            if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+              const current = segmentForPosition(event.key === "ArrowLeft" ? Math.max(0, position - 1) : position);
+              const next = Math.max(0, Math.min(2, current + (event.key === "ArrowLeft" ? -1 : 1)));
+              event.preventDefault();
+              selectSegment(input, next);
+              return;
+            }
+            if (event.key === "Backspace" || event.key === "Delete") {
+              event.preventDefault();
+              const [start] = segmentBounds(segment);
+              const parts = (draft || "--").split("-");
+              while (parts.length < 3) parts.push("");
+              if (event.key === "Backspace" && position === start && segment > 0) segment -= 1;
+              parts[segment] = "";
+              const nextDraft = parts.join("-");
+              setDraft(nextDraft);
+              setManualError("");
+              requestAnimationFrame(() => selectSegment(input, segment));
+              return;
+            }
+            if (/^\d$/.test(event.key) && !event.ctrlKey && !event.metaKey && !event.altKey) {
+              event.preventDefault();
+              const [start, end] = segmentBounds(segment);
+              const replacing = position <= start || (input.selectionStart === start && input.selectionEnd === end);
+              writeSegmentDigits(input, event.key, segment, replacing);
+              return;
+            }
             if (event.key === "Enter") {
               event.preventDefault();
               event.stopPropagation();
@@ -189,6 +247,17 @@ export function DatePicker({
                 });
               }
             }
+          }}
+          onPaste={(event) => {
+            const input = event.currentTarget;
+            const digits = event.clipboardData.getData("text").replace(/\D/g, "").slice(0, 8);
+            if (!digits) return;
+            event.preventDefault();
+            const nextDraft = formatTypedDate(digits);
+            setDraft(nextDraft);
+            setManualError("");
+            if (digits.length === 8) commitDateText(nextDraft);
+            requestAnimationFrame(() => selectSegment(input, digits.length >= 5 ? 2 : digits.length >= 3 ? 1 : 0));
           }}
         />
         <PopoverTrigger
