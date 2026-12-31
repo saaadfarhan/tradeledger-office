@@ -31,7 +31,7 @@ export const ACCENT_PRESETS = [
  */
 export const TEXT_SCALE_MIN = 100;
 export const TEXT_SCALE_MAX = 125;
-export const TEXT_SCALE_DEFAULT = 120;
+export const TEXT_SCALE_DEFAULT = 112;
 export type TextScale = number;
 
 export function clampTextScale(value: number): TextScale {

@@ -13,6 +13,13 @@ import {
   resolveIconGridPositions,
   sanitizeDesktopSnapshot,
 } from "./desktop-windows.ts";
+import {
+  createDefaultDesktopWidgets,
+  moveWidgetInGrid,
+  pixelToWidgetGrid,
+  resolveWidgetGridPositions,
+  widgetGridToPixel,
+} from "./desktop-widgets.ts";
 
 test("clampWindowBounds enforces minimums and keeps title bar reachable", () => {
   const stage = { width: 1200, height: 720 };
@@ -112,4 +119,21 @@ test("moveIconInGrid swaps icons when dropped on an occupied cell and converts p
   assert.deepEqual(next.purchase, { col: 0, row: 0 });
   const px = iconGridToPixel({ col: 1, row: 2 });
   assert.deepEqual(pixelToIconGrid(px.x, px.y, stage), { col: 1, row: 2 });
+});
+
+test("resolveWidgetGridPositions and moveWidgetInGrid snap and swap strictly on grid", () => {
+  const stage = { width: 1280, height: 760 };
+  const widgets = createDefaultDesktopWidgets();
+  const resolved = resolveWidgetGridPositions(widgets, stage, "large");
+  assert.deepEqual(resolved.todayPulse, { col: 0, row: 0 });
+  assert.deepEqual(resolved.quickActions, { col: 0, row: 1 });
+  assert.deepEqual(resolved.pendingCheques, { col: 0, row: 2 });
+
+  const moved = moveWidgetInGrid(widgets, "todayPulse", { col: 0, row: 1 }, stage, "large");
+  const after = resolveWidgetGridPositions(moved, stage, "large");
+  assert.deepEqual(after.todayPulse, { col: 0, row: 1 });
+  assert.deepEqual(after.quickActions, { col: 0, row: 0 });
+
+  const px = widgetGridToPixel({ col: 1, row: 1 }, stage, "large");
+  assert.deepEqual(pixelToWidgetGrid(px.x, px.y, stage, "large"), { col: 1, row: 1 });
 });

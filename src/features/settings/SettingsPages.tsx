@@ -1,4 +1,6 @@
-import { useState } from "react";
+import wallpaperDark from "@/assets/wallpaper-dark.jpg";
+import wallpaperLight from "@/assets/wallpaper-light.jpg";
+import { useEffect, useRef, useState } from "react";
 import { Mdl2Icon } from "@/components/ui/mdl2-icon";
 import {
   Card,
@@ -17,7 +19,10 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import {
+  DESKTOP_WALLPAPER_EVENT,
+  readDesktopWallpaper,
   readTablePageSize,
+  saveDesktopWallpaper,
   saveTablePageSize,
   TABLE_PAGE_SIZE_OPTIONS,
 } from "@/lib/preferences";
@@ -62,6 +67,33 @@ export function SettingsPage({
   onDesktopModeChange: (enabled: boolean) => void;
 }) {
   const [pageSize, setPageSize] = useState(readTablePageSize);
+  const [customWallpaper, setCustomWallpaper] = useState<string | null>(readDesktopWallpaper);
+  const wallpaperInputRef = useRef<HTMLInputElement | null>(null);
+  useEffect(() => {
+    const onWallpaperChange = (event: Event) => {
+      const detail = (event as CustomEvent<string | null>).detail;
+      setCustomWallpaper(detail ?? null);
+    };
+    window.addEventListener(DESKTOP_WALLPAPER_EVENT, onWallpaperChange);
+    return () => window.removeEventListener(DESKTOP_WALLPAPER_EVENT, onWallpaperChange);
+  }, []);
+  const handleWallpaperPick = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        setCustomWallpaper(reader.result);
+        saveDesktopWallpaper(reader.result);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+  const resetWallpaper = () => {
+    setCustomWallpaper(null);
+    saveDesktopWallpaper(null);
+  };
   const updatePageSize = (value: string) => {
     const next = Number(value);
     if (
@@ -130,6 +162,54 @@ export function SettingsPage({
                 <Mdl2Icon name="desktop" data-icon="inline-start" />
                 Desktop
               </Button>
+            </div>
+          </div>
+
+          {/* Desktop Wallpaper */}
+          <div className="flex flex-col justify-between gap-4 rounded-lg border border-border bg-card p-4 shadow-xs sm:flex-row sm:items-center">
+            <div className="flex min-w-0 items-start gap-3.5">
+              <span aria-hidden="true" className="grid size-9 shrink-0 place-items-center overflow-hidden rounded-md border border-border bg-muted text-foreground">
+                <img
+                  src={customWallpaper || (themeMode === "dark" ? wallpaperDark : wallpaperLight)}
+                  alt=""
+                  className="size-full object-cover"
+                />
+              </span>
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-foreground">Desktop wallpaper</p>
+                <p className="text-xs text-muted-foreground">
+                  {customWallpaper
+                    ? "Using your custom wallpaper image."
+                    : "Automatic light & dark wallpapers adapt to your app theme."}
+                </p>
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <input
+                ref={wallpaperInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={handleWallpaperPick}
+              />
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => wallpaperInputRef.current?.click()}
+              >
+                Choose image…
+              </Button>
+              {customWallpaper && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={resetWallpaper}
+                >
+                  Reset
+                </Button>
+              )}
             </div>
           </div>
 

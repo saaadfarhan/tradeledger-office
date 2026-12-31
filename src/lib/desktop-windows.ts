@@ -2,6 +2,18 @@ import { pageNames, type Page } from "../app/navigation.ts";
 
 export const MIN_DESKTOP_WINDOW_WIDTH = 440;
 export const MIN_DESKTOP_WINDOW_HEIGHT = 320;
+export const DESKTOP_WINDOW_ZOOM_MIN = 0.7;
+export const DESKTOP_WINDOW_ZOOM_MAX = 1.5;
+export const DESKTOP_WINDOW_ZOOM_STEP = 0.1;
+
+export function clampWindowZoom(value: number): number {
+  if (!Number.isFinite(value)) return 1;
+  const clamped = Math.min(
+    DESKTOP_WINDOW_ZOOM_MAX,
+    Math.max(DESKTOP_WINDOW_ZOOM_MIN, value),
+  );
+  return Math.round(clamped * 100) / 100;
+}
 
 export type DesktopIconSize = "small" | "medium" | "large";
 export type DesktopDisplaySize = DesktopIconSize;
@@ -12,7 +24,7 @@ export const DESKTOP_ICON_METRICS: Record<
 > = {
   small: { cellW: 78, cellH: 84 },
   medium: { cellW: 92, cellH: 98 },
-  large: { cellW: 114, cellH: 122 },
+  large: { cellW: 102, cellH: 108 },
 };
 
 export const DESKTOP_DISPLAY_METRICS: Record<
@@ -24,7 +36,7 @@ export const DESKTOP_DISPLAY_METRICS: Record<
 > = {
   small: { widgetWidth: 244, contentZoom: 0.92 },
   medium: { widgetWidth: 276, contentZoom: 1 },
-  large: { widgetWidth: 320, contentZoom: 1.12 },
+  large: { widgetWidth: 298, contentZoom: 1.04 },
 };
 
 export const DESKTOP_ICON_CELL_W = DESKTOP_ICON_METRICS.medium.cellW;
@@ -62,6 +74,7 @@ export interface SerializedDesktopWindow {
   minimized: boolean;
   maximized: boolean;
   zIndex: number;
+  zoom?: number;
 }
 
 export interface DesktopWorkspaceSnapshot {
@@ -233,6 +246,10 @@ export function sanitizeDesktopSnapshot(
         typeof w.zIndex === "number" && Number.isFinite(w.zIndex)
           ? Math.max(10, Math.round(w.zIndex))
           : 10 + windows.length,
+      zoom:
+        typeof w.zoom === "number" && Number.isFinite(w.zoom)
+          ? clampWindowZoom(w.zoom)
+          : 1,
     });
   }
 

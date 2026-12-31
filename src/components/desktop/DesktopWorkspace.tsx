@@ -5,7 +5,17 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import wallpaperDark from "@/assets/wallpaper-dark.jpg";
+import wallpaperLight from "@/assets/wallpaper-light.jpg";
 import { Mdl2Icon, type Mdl2GlyphName } from "@/components/ui/mdl2-icon";
+import { Calendar } from "@/components/ui/calendar";
+import { Input } from "@/components/ui/input";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
+import { DesktopDialogProvider } from "@/components/ui/dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -36,9 +46,13 @@ import {
 import {
   DESKTOP_DISPLAY_METRICS,
   DESKTOP_ICON_METRICS,
+  DESKTOP_WINDOW_ZOOM_MAX,
+  DESKTOP_WINDOW_ZOOM_MIN,
+  DESKTOP_WINDOW_ZOOM_STEP,
   MIN_DESKTOP_WINDOW_HEIGHT,
   MIN_DESKTOP_WINDOW_WIDTH,
   clampWindowBounds,
+  clampWindowZoom,
   computeSnapBounds,
   iconGridToPixel,
   moveIconInGrid,
@@ -52,11 +66,20 @@ import {
   type StageSize,
 } from "@/lib/desktop-windows";
 import {
+  DESKTOP_SHORTCUTS_KEY,
+  DESKTOP_TASKBAR_PINS_KEY,
+  DESKTOP_WALLPAPER_EVENT,
   readDesktopIconLayout,
   readDesktopIconSize,
+  readDesktopShortcuts,
+  readDesktopTaskbarPins,
+  readDesktopWallpaper,
   readDesktopWidgets,
   saveDesktopIconLayout,
   saveDesktopIconSize,
+  saveDesktopShortcuts,
+  saveDesktopTaskbarPins,
+  saveDesktopWallpaper,
   saveDesktopWidgets,
 } from "@/lib/preferences";
 
@@ -72,6 +95,7 @@ export interface DesktopWindow {
   minimized: boolean;
   maximized: boolean;
   zIndex: number;
+  zoom?: number;
 }
 
 export interface DesktopNavEntry {
@@ -80,11 +104,19 @@ export interface DesktopNavEntry {
   icon: Mdl2GlyphName;
 }
 
+export interface DesktopNavGroup {
+  title: string;
+  icon: Mdl2GlyphName;
+  pages: Page[];
+}
+
 type ResizeDirection = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
 
 type DesktopContextState =
   | { kind: "desktop"; point: ContextMenuPoint }
   | { kind: "shortcut"; point: ContextMenuPoint; entry: DesktopNavEntry }
+  | { kind: "start-app"; point: ContextMenuPoint; entry: DesktopNavEntry }
+  | { kind: "pinned-app"; point: ContextMenuPoint; entry: DesktopNavEntry }
   | { kind: "window"; point: ContextMenuPoint; win: DesktopWindow }
   | null;
 
@@ -147,6 +179,7 @@ function DesktopWindowFrame({
   onClose,
   onMinimize,
   onToggleMaximize,
+  onZoomChange,
   onRestoreAndMove,
   onUpdateBounds,
   onSnap,
@@ -162,6 +195,7 @@ function DesktopWindowFrame({
   onClose: () => void;
   onMinimize: () => void;
   onToggleMaximize: () => void;
+  onZoomChange: (zoom: number) => void;
   onRestoreAndMove: (bounds: DesktopWindowBounds) => void;
   onUpdateBounds: (bounds: DesktopWindowBounds) => void;
   onSnap: (zone: Exclude<SnapZone, null>) => void;
@@ -189,6 +223,7 @@ function DesktopWindowFrame({
   } | null>(null);
 
   const activeSnapRef = useRef<SnapZone>(null);
+  const [portalContainer, setPortalContainer] = useState<HTMLDivElement | null>(null);
   const winRef = useRef(win);
   winRef.current = win;
 
@@ -380,9 +415,7 @@ function DesktopWindowFrame({
     <section
       aria-label={win.title}
       data-desktop-window={win.page}
-      onPointerDown={() => {
-        if (!active) onFocus();
-      }}
+      onPointerDownCapture={() => onFocus()}
       style={
         win.maximized
           ? { zIndex: win.zIndex }
@@ -442,15 +475,54 @@ function DesktopWindowFrame({
           </span>
         </div>
         <div
-          className="flex h-full shrink-0 items-stretch -mr-2.5"
+          className="flex h-full shrink-0 items-center -mr-2.5"
           onPointerDown={(event) => event.stopPropagation()}
         >
+          <div className="mr-1 hidden items-center rounded border border-border/50 bg-background/50 px-0.5 sm:flex">
+            <button
+              type="button"
+              aria-label={`Zoom out ${win.title}`}
+              title="Zoom out"
+              disabled={(win.zoom ?? 1) <= DESKTOP_WINDOW_ZOOM_MIN}
+              onClick={() =>
+                onZoomChange(
+                  clampWindowZoom((win.zoom ?? 1) - DESKTOP_WINDOW_ZOOM_STEP),
+                )
+              }
+              className="grid size-5 place-items-center rounded-xs text-[11px] font-semibold text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-35"
+            >
+              −
+            </button>
+            <button
+              type="button"
+              aria-label={`Reset zoom for ${win.title}`}
+              title="Reset window zoom (100%)"
+              onClick={() => onZoomChange(1)}
+              className="px-1 text-[10px] font-medium tabular-nums text-muted-foreground transition-colors hover:text-foreground"
+            >
+              {Math.round((win.zoom ?? 1) * 100)}%
+            </button>
+            <button
+              type="button"
+              aria-label={`Zoom in ${win.title}`}
+              title="Zoom in"
+              disabled={(win.zoom ?? 1) >= DESKTOP_WINDOW_ZOOM_MAX}
+              onClick={() =>
+                onZoomChange(
+                  clampWindowZoom((win.zoom ?? 1) + DESKTOP_WINDOW_ZOOM_STEP),
+                )
+              }
+              className="grid size-5 place-items-center rounded-xs text-[11px] font-semibold text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-35"
+            >
+              +
+            </button>
+          </div>
           <button
             type="button"
             aria-label={`Minimize ${win.title}`}
             title="Minimize"
             onClick={onMinimize}
-            className="grid w-10 place-items-center text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
+            className="grid h-full w-10 place-items-center text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
           >
             <WindowCaptionGlyph kind="minimize" />
           </button>
@@ -461,7 +533,7 @@ function DesktopWindowFrame({
             }
             title={win.maximized ? "Restore" : "Maximize"}
             onClick={onToggleMaximize}
-            className="grid w-10 place-items-center text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
+            className="grid h-full w-10 place-items-center text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
           >
             <WindowCaptionGlyph kind={win.maximized ? "restore" : "maximize"} />
           </button>
@@ -470,7 +542,7 @@ function DesktopWindowFrame({
             aria-label={`Close ${win.title}`}
             title="Close"
             onClick={onClose}
-            className="grid w-10 place-items-center text-muted-foreground transition-colors hover:bg-[#c42b1c] hover:text-white"
+            className="grid h-full w-10 place-items-center text-muted-foreground transition-colors hover:bg-[#c42b1c] hover:text-white"
           >
             <WindowCaptionGlyph kind="close" />
           </button>
@@ -478,18 +550,28 @@ function DesktopWindowFrame({
       </header>
 
       {/* Window Body */}
-      <div
-        className={cn(
-          "min-h-0 flex-1 overflow-y-auto bg-background",
-          displaySize === "small"
-            ? "p-3 sm:p-4"
-            : displaySize === "large"
-              ? "p-5 sm:p-6"
-              : "p-4 sm:p-5",
-        )}
-        style={{ zoom: DESKTOP_DISPLAY_METRICS[displaySize].contentZoom }}
-      >
-        {children}
+      <div className="relative min-h-0 flex-1 overflow-hidden bg-background">
+        <div
+          className={cn(
+            "h-full overflow-y-auto",
+            displaySize === "small"
+              ? "p-3 sm:p-4"
+              : displaySize === "large"
+                ? "p-5 sm:p-6"
+                : "p-4 sm:p-5",
+          )}
+          style={{
+            zoom: DESKTOP_DISPLAY_METRICS[displaySize].contentZoom * (win.zoom ?? 1),
+          }}
+        >
+          <DesktopDialogProvider desktopMode portalContainer={portalContainer}>
+            {children}
+          </DesktopDialogProvider>
+        </div>
+        <div
+          ref={setPortalContainer}
+          className="pointer-events-none absolute inset-0 z-30 [&>*]:pointer-events-auto"
+        />
       </div>
 
       {/* 8-Way Resize Handles */}
@@ -550,6 +632,7 @@ export function DesktopWorkspace({
   onCloseAllWindows,
   onMinimizeWindow,
   onToggleMaximizeWindow,
+  onZoomWindow,
   onUpdateWindowBounds,
   onRestoreAndMoveWindow,
   onSnapWindow,
@@ -563,7 +646,8 @@ export function DesktopWorkspace({
   onExitDesktopMode,
   isFullscreen = false,
   onToggleFullscreen,
-  onOpenPageSwitcher,
+  startMenuOpen = false,
+  onStartMenuOpenChange,
   onOpenCommandPalette,
   onOpenGlobalSearch,
   onReloadApp,
@@ -574,6 +658,7 @@ export function DesktopWorkspace({
   username,
   renderWindowContent,
   permittedNav,
+  navigationGroups = [],
   companyName,
   companyLogo,
   connection,
@@ -590,6 +675,7 @@ export function DesktopWorkspace({
   onCloseAllWindows: () => void;
   onMinimizeWindow: (id: string) => void;
   onToggleMaximizeWindow: (id: string) => void;
+  onZoomWindow: (id: string, zoom: number) => void;
   onUpdateWindowBounds: (id: string, bounds: DesktopWindowBounds) => void;
   onRestoreAndMoveWindow: (id: string, bounds: DesktopWindowBounds) => void;
   onSnapWindow: (id: string, zone: Exclude<SnapZone, null>, stage: StageSize) => void;
@@ -603,7 +689,8 @@ export function DesktopWorkspace({
   onExitDesktopMode: () => void;
   isFullscreen?: boolean;
   onToggleFullscreen?: () => void;
-  onOpenPageSwitcher?: () => void;
+  startMenuOpen?: boolean;
+  onStartMenuOpenChange?: (open: boolean) => void;
   onOpenCommandPalette?: () => void;
   onOpenGlobalSearch?: () => void;
   onReloadApp?: () => void;
@@ -614,6 +701,7 @@ export function DesktopWorkspace({
   username?: string;
   renderWindowContent: (page: Page) => ReactNode;
   permittedNav: DesktopNavEntry[];
+  navigationGroups?: DesktopNavGroup[];
   companyName: string;
   companyLogo?: string | null;
   connection: OfficeConnection;
@@ -625,12 +713,20 @@ export function DesktopWorkspace({
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [stageSize, setStageSize] = useState<StageSize>({ width: 1280, height: 720 });
   const [selectedShortcut, setSelectedShortcut] = useState<Page | null>(null);
+  const [startSearch, setStartSearch] = useState("");
   const [snapPreview, setSnapPreview] = useState<SnapZone>(null);
   const [contextMenu, setContextMenu] = useState<DesktopContextState>(null);
   const [iconLayout, setIconLayout] = useState<DesktopIconLayout>(readDesktopIconLayout);
   const [iconSize, setIconSize] = useState<DesktopDisplaySize>(readDesktopIconSize);
+  const [desktopShortcutPages, setDesktopShortcutPages] = useState<Page[]>(() =>
+    readDesktopShortcuts(SHORTCUT_ORDER),
+  );
+  const [pinnedTaskbarPages, setPinnedTaskbarPages] = useState<Page[]>(readDesktopTaskbarPins);
   const [widgets, setWidgets] = useState<DesktopWidgetPlacement[]>(readDesktopWidgets);
   const [widgetLibraryOpen, setWidgetLibraryOpen] = useState(false);
+  const [desktopTipDismissed, setDesktopTipDismissed] = useState(false);
+  const [customWallpaper, setCustomWallpaper] = useState<string | null>(readDesktopWallpaper);
+  const wallpaperInputRef = useRef<HTMLInputElement | null>(null);
   const [draggedIcon, setDraggedIcon] = useState<{
     page: Page;
     x: number;
@@ -646,6 +742,8 @@ export function DesktopWorkspace({
     moved: boolean;
   } | null>(null);
   const [clock, setClock] = useState(() => new Date());
+  const [calendarOpen, setCalendarOpen] = useState(false);
+  const [calendarMonth, setCalendarMonth] = useState(() => new Date());
 
   const onStageResizeRef = useRef(onStageResize);
   onStageResizeRef.current = onStageResize;
@@ -654,6 +752,56 @@ export function DesktopWorkspace({
     const timer = window.setInterval(() => setClock(new Date()), 30_000);
     return () => window.clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    const onWallpaperChange = (event: Event) => {
+      const detail = (event as CustomEvent<string | null>).detail;
+      setCustomWallpaper(detail ?? null);
+    };
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === DESKTOP_TASKBAR_PINS_KEY) {
+        setPinnedTaskbarPages(readDesktopTaskbarPins());
+      } else if (event.key === DESKTOP_SHORTCUTS_KEY) {
+        setDesktopShortcutPages(readDesktopShortcuts(SHORTCUT_ORDER));
+      }
+    };
+    window.addEventListener(DESKTOP_WALLPAPER_EVENT, onWallpaperChange);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener(DESKTOP_WALLPAPER_EVENT, onWallpaperChange);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!startMenuOpen) {
+      setStartSearch("");
+      return;
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        onStartMenuOpenChange?.(false);
+      }
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (
+        target instanceof Element &&
+        (target.closest("[data-start-menu]") ||
+          target.closest("[data-start-button]") ||
+          target.closest('[data-slot="context-menu-content"]'))
+      ) {
+        return;
+      }
+      onStartMenuOpenChange?.(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("pointerdown", onPointerDown, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("pointerdown", onPointerDown, true);
+    };
+  }, [startMenuOpen, onStartMenuOpenChange]);
 
   useEffect(() => {
     const el = stageRef.current;
@@ -678,10 +826,45 @@ export function DesktopWorkspace({
 
   const desktopShortcuts = useMemo(() => {
     const byId = new Map(permittedNav.map((entry) => [entry.id, entry]));
-    return SHORTCUT_ORDER.map((id) => byId.get(id)).filter(
-      (entry): entry is DesktopNavEntry => Boolean(entry),
+    return desktopShortcutPages
+      .map((id) => byId.get(id))
+      .filter((entry): entry is DesktopNavEntry => Boolean(entry));
+  }, [permittedNav, desktopShortcutPages]);
+
+  const pinnedEntries = useMemo(() => {
+    const byId = new Map(permittedNav.map((entry) => [entry.id, entry]));
+    return pinnedTaskbarPages
+      .map((id) => byId.get(id))
+      .filter((entry): entry is DesktopNavEntry => Boolean(entry));
+  }, [permittedNav, pinnedTaskbarPages]);
+
+  const filteredStartApps = useMemo(() => {
+    const q = startSearch.trim().toLowerCase();
+    if (!q) return null;
+    return permittedNav.filter((entry) =>
+      entry.label.toLowerCase().includes(q),
     );
-  }, [permittedNav]);
+  }, [permittedNav, startSearch]);
+
+  const togglePinToTaskbar = (targetPage: Page) => {
+    setPinnedTaskbarPages((current) => {
+      const next = current.includes(targetPage)
+        ? current.filter((p) => p !== targetPage)
+        : [...current, targetPage];
+      saveDesktopTaskbarPins(next);
+      return next;
+    });
+  };
+
+  const toggleDesktopShortcut = (targetPage: Page) => {
+    setDesktopShortcutPages((current) => {
+      const next = current.includes(targetPage)
+        ? current.filter((p) => p !== targetPage)
+        : [...current, targetPage];
+      saveDesktopShortcuts(next);
+      return next;
+    });
+  };
 
   const shortcutPages = useMemo(
     () => desktopShortcuts.map((s) => s.id),
@@ -797,12 +980,9 @@ export function DesktopWorkspace({
     });
   };
 
-  const updateWidgetPosition = (id: DesktopWidgetId, x: number, y: number) => {
-    setWidgets((current) => {
-      const next = current.map((w) => (w.id === id ? { ...w, x, y } : w));
-      saveDesktopWidgets(next);
-      return next;
-    });
+  const moveWidgets = (next: DesktopWidgetPlacement[]) => {
+    setWidgets(next);
+    saveDesktopWidgets(next);
   };
 
   const resetWidgets = () => {
@@ -810,6 +990,28 @@ export function DesktopWorkspace({
     setWidgets(next);
     saveDesktopWidgets(next);
   };
+
+  const handleWallpaperFile = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        setCustomWallpaper(reader.result);
+        saveDesktopWallpaper(reader.result);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const resetWallpaper = () => {
+    setCustomWallpaper(null);
+    saveDesktopWallpaper(null);
+  };
+
+  const activeWallpaper =
+    customWallpaper ?? (resolvedTheme === "dark" ? wallpaperDark : wallpaperLight);
 
   const permittedPagesSet = useMemo(
     () => new Set(permittedNav.map((n) => n.id)),
@@ -853,11 +1055,11 @@ export function DesktopWorkspace({
         subtitle: `${windows.length} open ${windows.length === 1 ? "window" : "windows"}`,
         actions: [
           {
-            id: "desktop-run",
-            label: "Run workspace…",
-            icon: "command",
+            id: "desktop-start",
+            label: "Open Start menu",
+            icon: "dashboard",
             shortcut: "Ctrl+P",
-            onSelect: () => onOpenPageSwitcher?.(),
+            onSelect: () => onStartMenuOpenChange?.(true),
           },
           {
             id: "desktop-display-size",
@@ -898,6 +1100,22 @@ export function DesktopWorkspace({
             separatorBefore: true,
             onSelect: () => setWidgetLibraryOpen(true),
           },
+          {
+            id: "desktop-wallpaper",
+            label: "Change wallpaper…",
+            icon: "view",
+            onSelect: () => wallpaperInputRef.current?.click(),
+          },
+          ...(customWallpaper
+            ? [
+                {
+                  id: "desktop-wallpaper-reset",
+                  label: "Reset default wallpaper",
+                  icon: "refresh" as Mdl2GlyphName,
+                  onSelect: resetWallpaper,
+                },
+              ]
+            : []),
           {
             id: "desktop-tile",
             label: "Tile windows",
@@ -981,6 +1199,7 @@ export function DesktopWorkspace({
     if (contextMenu.kind === "shortcut") {
       const { entry } = contextMenu;
       const existing = windows.find((w) => w.page === entry.id);
+      const isPinned = pinnedTaskbarPages.includes(entry.id);
       return {
         point: contextMenu.point,
         label: entry.label,
@@ -1002,6 +1221,20 @@ export function DesktopWorkspace({
             label: "Open maximized",
             icon: "paneOpen",
             onSelect: () => onOpenPage(entry.id, { maximize: true }),
+          },
+          {
+            id: "shortcut-pin-taskbar",
+            label: isPinned ? "Unpin from taskbar" : "Pin to taskbar",
+            icon: "paneDockLeft",
+            separatorBefore: true,
+            onSelect: () => togglePinToTaskbar(entry.id),
+          },
+          {
+            id: "shortcut-remove-desktop",
+            label: "Remove from desktop",
+            icon: "delete",
+            variant: "destructive",
+            onSelect: () => toggleDesktopShortcut(entry.id),
           },
           ...(existing
             ? [
@@ -1034,16 +1267,61 @@ export function DesktopWorkspace({
         ],
       };
     }
+    if (contextMenu.kind === "start-app" || contextMenu.kind === "pinned-app") {
+      const { entry } = contextMenu;
+      const existing = windows.find((w) => w.page === entry.id);
+      const isPinned = pinnedTaskbarPages.includes(entry.id);
+      const onDesktop = desktopShortcutPages.includes(entry.id);
+      return {
+        point: contextMenu.point,
+        label: entry.label,
+        headerIcon: entry.icon,
+        subtitle: contextMenu.kind === "pinned-app" ? "Pinned to taskbar" : "Start menu",
+        actions: [
+          {
+            id: "app-open",
+            label: existing ? "Focus window" : "Open",
+            icon: entry.icon,
+            onSelect: () => {
+              onStartMenuOpenChange?.(false);
+              onOpenPage(entry.id);
+            },
+          },
+          {
+            id: "app-open-max",
+            label: "Open maximized",
+            icon: "paneOpen",
+            onSelect: () => {
+              onStartMenuOpenChange?.(false);
+              onOpenPage(entry.id, { maximize: true });
+            },
+          },
+          {
+            id: "app-pin-taskbar",
+            label: isPinned ? "Unpin from taskbar" : "Pin to taskbar",
+            icon: "paneDockLeft",
+            separatorBefore: true,
+            onSelect: () => togglePinToTaskbar(entry.id),
+          },
+          {
+            id: "app-desktop-shortcut",
+            label: onDesktop ? "Remove from desktop" : "Add to desktop",
+            icon: onDesktop ? "delete" : "desktop",
+            variant: onDesktop ? "destructive" : "default",
+            onSelect: () => toggleDesktopShortcut(entry.id),
+          },
+        ],
+      };
+    }
     const { win } = contextMenu;
+    const isWinPinned = pinnedTaskbarPages.includes(win.page);
+    const isWinOnDesktop = desktopShortcutPages.includes(win.page);
+    const currentZoom = win.zoom ?? 1;
     return {
       point: contextMenu.point,
       label: win.title,
       headerIcon: win.icon,
-      subtitle: win.maximized
-        ? "Maximized"
-        : win.minimized
-          ? "Minimized"
-          : "Floating window",
+      subtitle: `${win.maximized ? "Maximized" : win.minimized ? "Minimized" : "Floating"} · ${Math.round(currentZoom * 100)}%`,
       actions: [
         {
           id: "win-restore",
@@ -1062,6 +1340,33 @@ export function DesktopWorkspace({
           onSelect: () => onMinimizeWindow(win.id),
         },
         {
+          id: "win-zoom-in",
+          label: "Zoom in",
+          icon: "add",
+          separatorBefore: true,
+          disabled: currentZoom >= DESKTOP_WINDOW_ZOOM_MAX,
+          onSelect: () =>
+            onZoomWindow(win.id, clampWindowZoom(currentZoom + DESKTOP_WINDOW_ZOOM_STEP)),
+        },
+        {
+          id: "win-zoom-out",
+          label: "Zoom out",
+          icon: "remove",
+          disabled: currentZoom <= DESKTOP_WINDOW_ZOOM_MIN,
+          onSelect: () =>
+            onZoomWindow(win.id, clampWindowZoom(currentZoom - DESKTOP_WINDOW_ZOOM_STEP)),
+        },
+        ...(currentZoom !== 1
+          ? [
+              {
+                id: "win-zoom-reset",
+                label: "Reset zoom (100%)",
+                icon: "refresh" as Mdl2GlyphName,
+                onSelect: () => onZoomWindow(win.id, 1),
+              },
+            ]
+          : []),
+        {
           id: "win-snap-left",
           label: "Snap left",
           icon: "arrowLeft",
@@ -1073,6 +1378,19 @@ export function DesktopWorkspace({
           label: "Snap right",
           icon: "arrowRight",
           onSelect: () => onSnapWindow(win.id, "right", stageSize),
+        },
+        {
+          id: "win-pin-taskbar",
+          label: isWinPinned ? "Unpin from taskbar" : "Pin to taskbar",
+          icon: "paneDockLeft",
+          separatorBefore: true,
+          onSelect: () => togglePinToTaskbar(win.page),
+        },
+        {
+          id: "win-desktop-shortcut",
+          label: isWinOnDesktop ? "Remove from desktop" : "Add to desktop",
+          icon: isWinOnDesktop ? "delete" : "desktop",
+          onSelect: () => toggleDesktopShortcut(win.page),
         },
         {
           id: "win-close",
@@ -1099,6 +1417,8 @@ export function DesktopWorkspace({
     anyVisible,
     canSettings,
     contextMenu,
+    customWallpaper,
+    desktopShortcutPages,
     iconSize,
     isFullscreen,
     onCascadeWindows,
@@ -1110,13 +1430,15 @@ export function DesktopWorkspace({
     onMinimizeAll,
     onMinimizeWindow,
     onOpenPage,
-    onOpenPageSwitcher,
     onRefresh,
     onRestoreAll,
     onSnapWindow,
+    onStartMenuOpenChange,
     onTileWindows,
     onToggleFullscreen,
     onToggleMaximizeWindow,
+    onZoomWindow,
+    pinnedTaskbarPages,
     stageSize,
     windows,
   ]);
@@ -1141,8 +1463,20 @@ export function DesktopWorkspace({
             point: { x: event.clientX, y: event.clientY },
           });
         }}
+        style={{
+          backgroundImage: `url(${activeWallpaper})`,
+          backgroundSize: "cover",
+          backgroundPosition: "center",
+        }}
         className="desktop-wallpaper relative min-h-0 flex-1 overflow-hidden"
       >
+        <input
+          ref={wallpaperInputRef}
+          type="file"
+          accept="image/*"
+          className="hidden"
+          onChange={handleWallpaperFile}
+        />
         {/* Icon Drop Target Preview */}
         {draggedIcon && (
           <div
@@ -1289,9 +1623,30 @@ export function DesktopWorkspace({
             permittedPages: permittedPagesSet,
           }}
           onOpenPage={(targetPage) => onOpenPage(targetPage)}
-          onUpdateWidgetPosition={updateWidgetPosition}
+          onMoveWidgets={moveWidgets}
           onRemoveWidget={removeWidget}
         />
+
+        {/* Subtle Desktop Tip (when no windows are open) */}
+        {windows.length === 0 && !desktopTipDismissed && (
+          <div
+            role="status"
+            className="pointer-events-auto absolute bottom-4 left-1/2 z-[2] hidden -translate-x-1/2 items-center gap-2 rounded-full border border-border/50 bg-background/75 px-3.5 py-1.5 text-[11px] text-muted-foreground shadow-xs backdrop-blur-md sm:flex"
+          >
+            <Mdl2Icon name="info" className="size-3.5 shrink-0 translate-y-0 text-primary" />
+            <span>
+              Double-click an icon · <kbd className="font-sans font-semibold text-foreground/85">Ctrl+P</kbd> Start · <kbd className="font-sans font-semibold text-foreground/85">Ctrl+Shift+P</kbd> Search
+            </span>
+            <button
+              type="button"
+              onClick={() => setDesktopTipDismissed(true)}
+              aria-label="Dismiss tip"
+              className="ml-0.5 grid size-4 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            >
+              <Mdl2Icon name="cancel" className="size-2.5 translate-y-0" />
+            </button>
+          </div>
+        )}
 
         {/* Subtle Company Watermark */}
         <div
@@ -1337,6 +1692,7 @@ export function DesktopWorkspace({
             onClose={() => onCloseWindow(win.id)}
             onMinimize={() => onMinimizeWindow(win.id)}
             onToggleMaximize={() => onToggleMaximizeWindow(win.id)}
+            onZoomChange={(zoom) => onZoomWindow(win.id, zoom)}
             onRestoreAndMove={(bounds) => onRestoreAndMoveWindow(win.id, bounds)}
             onUpdateBounds={(bounds) => onUpdateWindowBounds(win.id, bounds)}
             onSnap={(zone) => onSnapWindow(win.id, zone, stageSize)}
@@ -1348,6 +1704,172 @@ export function DesktopWorkspace({
             {renderWindowContent(win.page)}
           </DesktopWindowFrame>
         ))}
+
+        {/* Custom Start Menu (Ctrl+P in Desktop Mode) */}
+        {startMenuOpen && (
+          <div
+            role="dialog"
+            aria-label="Start menu"
+            data-start-menu
+            className="absolute bottom-2 left-2 z-50 flex max-h-[min(34rem,calc(100%-1rem))] w-[min(27rem,calc(100vw-1rem))] flex-col overflow-hidden rounded-xl border border-border bg-card/95 text-card-foreground shadow-xl backdrop-blur-md"
+          >
+            <div className="border-b border-border/70 p-3">
+              <div className="relative">
+                <Mdl2Icon
+                  name="search"
+                  className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
+                />
+                <Input
+                  autoFocus
+                  value={startSearch}
+                  onChange={(e) => setStartSearch(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && filteredStartApps?.length) {
+                      onOpenPage(filteredStartApps[0].id);
+                      onStartMenuOpenChange?.(false);
+                      setStartSearch("");
+                    }
+                  }}
+                  placeholder="Search apps and workspaces… (right-click to pin)"
+                  aria-label="Search apps and workspaces"
+                  className="h-9 pl-9"
+                />
+              </div>
+            </div>
+
+            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
+              {filteredStartApps ? (
+                filteredStartApps.length ? (
+                  <div className="grid grid-cols-2 gap-1">
+                    {filteredStartApps.map((entry) => (
+                      <button
+                        key={entry.id}
+                        type="button"
+                        onClick={() => {
+                          onOpenPage(entry.id);
+                          onStartMenuOpenChange?.(false);
+                          setStartSearch("");
+                        }}
+                        onContextMenu={(event) => {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          setContextMenu({
+                            kind: "start-app",
+                            point: { x: event.clientX, y: event.clientY },
+                            entry,
+                          });
+                        }}
+                        className="flex h-9 items-center gap-2.5 rounded-md px-2.5 text-left text-xs font-medium text-foreground transition-colors hover:bg-muted"
+                      >
+                        <Mdl2Icon name={entry.icon} className="size-4 shrink-0 text-primary" />
+                        <span className="truncate">{entry.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="py-6 text-center text-xs text-muted-foreground">
+                    No matching workspaces.
+                  </p>
+                )
+              ) : (
+                <>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {permittedNav
+                      .filter((entry) => entry.id === "home" || entry.id === "settings")
+                      .map((entry) => (
+                        <button
+                          key={entry.id}
+                          type="button"
+                          onClick={() => {
+                            onOpenPage(entry.id);
+                            onStartMenuOpenChange?.(false);
+                          }}
+                          onContextMenu={(event) => {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            setContextMenu({
+                              kind: "start-app",
+                              point: { x: event.clientX, y: event.clientY },
+                              entry,
+                            });
+                          }}
+                          className="flex h-9 items-center gap-2.5 rounded-md border border-border/50 bg-muted/40 px-2.5 text-left text-xs font-semibold text-foreground transition-colors hover:bg-muted"
+                        >
+                          <Mdl2Icon name={entry.icon} className="size-4 shrink-0 text-primary" />
+                          <span className="truncate">{entry.label}</span>
+                        </button>
+                      ))}
+                  </div>
+                  {navigationGroups.map((group) => {
+                    const entries = permittedNav.filter((entry) =>
+                      group.pages.includes(entry.id),
+                    );
+                    if (!entries.length) return null;
+                    return (
+                      <div key={group.title} className="space-y-1">
+                        <p className="px-1 text-[10px] font-semibold tracking-wider text-muted-foreground uppercase">
+                          {group.title}
+                        </p>
+                        <div className="grid grid-cols-2 gap-1">
+                          {entries.map((entry) => (
+                            <button
+                              key={entry.id}
+                              type="button"
+                              onClick={() => {
+                                onOpenPage(entry.id);
+                                onStartMenuOpenChange?.(false);
+                              }}
+                              onContextMenu={(event) => {
+                                event.preventDefault();
+                                event.stopPropagation();
+                                setContextMenu({
+                                  kind: "start-app",
+                                  point: { x: event.clientX, y: event.clientY },
+                                  entry,
+                                });
+                              }}
+                              className="flex h-8.5 items-center gap-2 rounded-md px-2 text-left text-xs font-medium text-foreground transition-colors hover:bg-muted"
+                            >
+                              <Mdl2Icon
+                                name={entry.icon}
+                                className="size-4 shrink-0 text-muted-foreground"
+                              />
+                              <span className="truncate">{entry.label}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between gap-2 border-t border-border bg-muted/45 px-3 py-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="grid size-7 shrink-0 place-items-center rounded-full bg-primary/15 text-xs font-semibold text-primary uppercase">
+                  {(username || companyName).slice(0, 2)}
+                </span>
+                <span className="truncate text-xs font-medium">
+                  {username || companyName}
+                </span>
+              </div>
+              {onSignOut && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onStartMenuOpenChange?.(false);
+                    onSignOut();
+                  }}
+                  className="inline-flex h-7 items-center gap-1.5 rounded-md border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-destructive hover:text-destructive-foreground"
+                >
+                  <Mdl2Icon name="signOut" className="size-3.5 translate-y-0" />
+                  Log out
+                </button>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Bottom Taskbar */}
@@ -1365,75 +1887,130 @@ export function DesktopWorkspace({
       >
         <button
           type="button"
-          data-run-button
-          aria-label="Run workspace (Ctrl+P)"
-          title="Run workspace (Ctrl+P)"
-          onClick={() => onOpenPageSwitcher?.()}
+          data-start-button
+          aria-expanded={startMenuOpen}
+          aria-label="Start menu (Ctrl+P)"
+          title="Start menu (Ctrl+P)"
+          onClick={() => onStartMenuOpenChange?.(!startMenuOpen)}
           className={cn(
-            "inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-primary/25 bg-primary/12 px-3 font-semibold text-primary shadow-2xs transition-colors hover:bg-primary/18 active:bg-primary/22",
-            iconSize === "large" ? "h-9 text-[13px]" : "h-8 text-xs",
+            "grid shrink-0 place-items-center rounded-lg border transition-colors",
+            iconSize === "large" ? "size-9" : "size-8",
+            startMenuOpen
+              ? "border-primary/40 bg-primary/20 text-primary"
+              : "border-primary/25 bg-primary/12 text-primary hover:bg-primary/18 active:bg-primary/22",
           )}
         >
           <Mdl2Icon
-            name="command"
-            className="size-3.5 shrink-0 translate-y-0"
+            name="dashboard"
+            className="size-4 shrink-0 translate-y-0"
           />
-          <span className="hidden leading-none sm:inline">Run</span>
         </button>
 
         {onOpenCommandPalette && (
           <button
             type="button"
             onClick={onOpenCommandPalette}
-            aria-label="Open command palette (Ctrl+Shift+P)"
+            aria-label="Command palette (Ctrl+Shift+P)"
             title="Command palette, records, =calc (Ctrl+Shift+P)"
-            className="hidden h-8 w-44 shrink-0 items-center gap-2 rounded-full border border-border/65 bg-background/60 px-3 text-xs text-muted-foreground transition-colors hover:border-border hover:bg-background/90 hover:text-foreground lg:inline-flex xl:w-52"
+            className={cn(
+              "grid shrink-0 place-items-center rounded-lg border border-border/60 bg-background/60 text-muted-foreground transition-colors hover:border-border hover:bg-background/90 hover:text-foreground",
+              iconSize === "large" ? "size-9" : "size-8",
+            )}
           >
-            <Mdl2Icon name="search" className="size-3.5 shrink-0 translate-y-0 text-muted-foreground" />
-            <span className="min-w-0 flex-1 truncate text-left">Search…</span>
-            <span className="rounded bg-muted/80 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-              ^⇧P
-            </span>
+            <Mdl2Icon name="search" className="size-4 shrink-0 translate-y-0" />
           </button>
         )}
 
-        <button
-          type="button"
-          aria-label="Desktop widgets"
-          title="Widget library"
-          onClick={() => setWidgetLibraryOpen(true)}
-          className={cn(
-            "relative grid size-8 shrink-0 place-items-center rounded-lg border transition-colors",
-            widgets.some((w) => w.enabled)
-              ? "border-border/60 bg-background/60 text-foreground hover:bg-background/90"
-              : "border-transparent text-muted-foreground hover:bg-muted hover:text-foreground",
-          )}
-        >
-          <Mdl2Icon name="dashboard" className="size-4 translate-y-0" />
-          {widgets.some((w) => w.enabled) && (
-            <span
-              aria-hidden="true"
-              className="absolute right-1.5 bottom-1 size-1.5 rounded-full bg-primary"
-            />
-          )}
-        </button>
-
         <span aria-hidden="true" className="mx-0.5 h-5 w-px shrink-0 bg-border" />
 
-        {/* Open Window Pills */}
+        {/* Taskbar App & Window Buttons (Pinned + Open) */}
         <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-1">
-          {windows.length === 0 ? (
-            <span className="px-2 text-xs text-muted-foreground">
-              Double-click a desktop icon or click Run (Ctrl+P) to launch a workspace
-            </span>
-          ) : (
-            windows.map((win) => {
+          {pinnedEntries.map((entry) => {
+            const openWin = windows.find((w) => w.page === entry.id);
+            const isActive = Boolean(
+              openWin && openWin.id === activeWindowId && !openWin.minimized,
+            );
+            return (
+              <button
+                key={`pin-${entry.id}`}
+                type="button"
+                onClick={() => {
+                  onStartMenuOpenChange?.(false);
+                  if (isActive && openWin) {
+                    onMinimizeWindow(openWin.id);
+                  } else if (openWin) {
+                    onFocusWindow(openWin.id);
+                  } else {
+                    onOpenPage(entry.id);
+                  }
+                }}
+                onAuxClick={(event) => {
+                  if (event.button === 1 && openWin) {
+                    event.preventDefault();
+                    onCloseWindow(openWin.id);
+                  }
+                }}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setContextMenu(
+                    openWin
+                      ? {
+                          kind: "window",
+                          point: { x: event.clientX, y: event.clientY },
+                          win: openWin,
+                        }
+                      : {
+                          kind: "pinned-app",
+                          point: { x: event.clientX, y: event.clientY },
+                          entry,
+                        },
+                  );
+                }}
+                title={
+                  openWin
+                    ? `${entry.label}${openWin.minimized ? " (Minimized)" : ""} · Middle-click to close`
+                    : `${entry.label} (Pinned)`
+                }
+                aria-label={entry.label}
+                className={cn(
+                  "relative grid shrink-0 place-items-center rounded-lg border transition-colors",
+                  iconSize === "large" ? "size-9" : "size-8",
+                  isActive
+                    ? "border-border bg-card text-primary shadow-2xs"
+                    : openWin
+                      ? "border-border/50 bg-muted/40 text-foreground/85 hover:bg-muted"
+                      : "border-transparent text-muted-foreground hover:bg-muted hover:text-foreground",
+                )}
+              >
+                <Mdl2Icon name={entry.icon} className="size-4 translate-y-0" />
+                {openWin && (
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "absolute bottom-0.5 h-0.5 rounded-full transition-all",
+                      isActive
+                        ? "right-1.5 left-1.5 bg-primary opacity-100"
+                        : openWin.minimized
+                          ? "right-2.5 left-2.5 bg-muted-foreground/45 opacity-60"
+                          : "right-2 left-2 bg-muted-foreground/65 opacity-80",
+                    )}
+                  />
+                )}
+              </button>
+            );
+          })}
+
+          {windows
+            .filter((win) => !pinnedTaskbarPages.includes(win.page))
+            .map((win) => {
               const isCurrent = win.id === activeWindowId && !win.minimized;
               return (
                 <button
                   key={win.id}
                   type="button"
                   onClick={() => {
+                    onStartMenuOpenChange?.(false);
                     if (isCurrent) {
                       onMinimizeWindow(win.id);
                     } else {
@@ -1456,45 +2033,57 @@ export function DesktopWorkspace({
                     });
                   }}
                   title={`${win.title}${win.minimized ? " (Minimized)" : ""} · Middle-click to close`}
+                  aria-label={win.title}
                   className={cn(
-                    "relative flex max-w-48 min-w-28 shrink-0 items-center gap-2 rounded-md border px-2.5 text-left transition-colors",
-                    iconSize === "large" ? "h-9 text-[13px]" : "h-8 text-xs",
+                    "relative grid shrink-0 place-items-center rounded-lg border transition-colors",
+                    iconSize === "large" ? "size-9" : "size-8",
                     isCurrent
-                      ? "border-border bg-card font-semibold text-foreground shadow-2xs"
+                      ? "border-border bg-card text-primary shadow-2xs"
                       : win.minimized
                         ? "border-transparent bg-transparent text-muted-foreground hover:bg-muted/70 hover:text-foreground"
                         : "border-border/50 bg-muted/40 text-foreground/85 hover:bg-muted",
                   )}
                 >
-                  <Mdl2Icon
-                    name={win.icon}
-                    className={cn(
-                      "size-3.5 shrink-0",
-                      isCurrent ? "text-primary" : "text-muted-foreground",
-                    )}
-                  />
-                  <span className="truncate">{win.title}</span>
+                  <Mdl2Icon name={win.icon} className="size-4 translate-y-0" />
                   <span
                     aria-hidden="true"
                     className={cn(
-                      "absolute right-2 bottom-0.5 left-2 h-0.5 rounded-full transition-opacity",
+                      "absolute bottom-0.5 h-0.5 rounded-full transition-all",
                       isCurrent
-                        ? "bg-primary opacity-100"
+                        ? "right-1.5 left-1.5 bg-primary opacity-100"
                         : win.minimized
-                          ? "bg-muted-foreground/35 opacity-50"
-                          : "bg-muted-foreground/60 opacity-75",
+                          ? "right-2.5 left-2.5 bg-muted-foreground/45 opacity-60"
+                          : "right-2 left-2 bg-muted-foreground/65 opacity-80",
                     )}
                   />
                 </button>
               );
-            })
-          )}
+            })}
         </div>
 
         {/* System Tray & Quick Desktop Controls */}
         <div className="flex shrink-0 items-center gap-1.5 pl-1 text-muted-foreground">
-          {/* Tray Quick Toggles Pill */}
           <div className="flex items-center gap-0.5 rounded-lg border border-border/60 bg-background/55 p-0.5">
+            <button
+              type="button"
+              aria-label="Desktop widgets"
+              title="Widget library"
+              onClick={() => setWidgetLibraryOpen(true)}
+              className={cn(
+                "relative grid size-7 place-items-center rounded-md transition-colors",
+                widgets.some((w) => w.enabled)
+                  ? "text-foreground hover:bg-muted"
+                  : "text-muted-foreground hover:bg-muted hover:text-foreground",
+              )}
+            >
+              <Mdl2Icon name="grid" className="size-3.5 translate-y-0" />
+              {widgets.some((w) => w.enabled) && (
+                <span
+                  aria-hidden="true"
+                  className="absolute right-1 bottom-1 size-1 rounded-full bg-primary"
+                />
+              )}
+            </button>
             {onOpenCommandPalette && (
               <button
                 type="button"
@@ -1597,7 +2186,6 @@ export function DesktopWorkspace({
             )}
           </div>
 
-          {/* Tray Flyout / Session Menu */}
           <DropdownMenu>
             <DropdownMenuTrigger
               aria-label="Desktop tray menu"
@@ -1680,24 +2268,71 @@ export function DesktopWorkspace({
             </DropdownMenuContent>
           </DropdownMenu>
 
-          <div className="flex h-8 flex-col items-end justify-center gap-0.5 px-1.5 leading-none tabular-nums">
-            <span
-              className={cn(
-                "font-semibold text-foreground",
-                iconSize === "large" ? "text-xs" : "text-[11px]",
-              )}
+          <Popover
+            open={calendarOpen}
+            onOpenChange={(open) => {
+              setCalendarOpen(open);
+              if (open) setCalendarMonth(clock);
+            }}
+          >
+            <PopoverTrigger
+              aria-label="Open calendar"
+              title="Open calendar"
+              className="flex h-8 flex-col items-end justify-center gap-0.5 rounded-md px-2 leading-none tabular-nums transition-colors hover:bg-muted/80 outline-none focus-visible:ring-1 focus-visible:ring-ring"
             >
-              {timeString}
-            </span>
-            <span
-              className={cn(
-                "text-muted-foreground",
-                iconSize === "large" ? "text-[11px]" : "text-[10px]",
-              )}
+              <span
+                className={cn(
+                  "font-semibold text-foreground",
+                  iconSize === "large" ? "text-xs" : "text-[11px]",
+                )}
+              >
+                {timeString}
+              </span>
+              <span
+                className={cn(
+                  "text-muted-foreground",
+                  iconSize === "large" ? "text-[11px]" : "text-[10px]",
+                )}
+              >
+                {dateString}
+              </span>
+            </PopoverTrigger>
+            <PopoverContent
+              side="top"
+              align="end"
+              sideOffset={8}
+              className="w-auto overflow-hidden p-0"
             >
-              {dateString}
-            </span>
-          </div>
+              <div className="flex items-center justify-between gap-4 border-b border-border bg-muted/40 px-3.5 py-2.5">
+                <div className="leading-tight">
+                  <p className="text-xs font-semibold text-foreground">
+                    {clock.toLocaleDateString([], {
+                      weekday: "long",
+                      day: "numeric",
+                      month: "long",
+                      year: "numeric",
+                    })}
+                  </p>
+                  <p className="text-[11px] tabular-nums text-muted-foreground">
+                    {timeString}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCalendarMonth(new Date())}
+                  className="rounded-md border border-border bg-background px-2 py-1 text-[11px] font-medium text-foreground transition-colors hover:bg-muted"
+                >
+                  Today
+                </button>
+              </div>
+              <Calendar
+                mode="single"
+                selected={clock}
+                month={calendarMonth}
+                onMonthChange={setCalendarMonth}
+              />
+            </PopoverContent>
+          </Popover>
 
           <button
             type="button"

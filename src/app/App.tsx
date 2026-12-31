@@ -32,13 +32,21 @@ import {
   useTauriWindowState,
 } from "@/components/layout/TitleBar";
 import {
+  DESKTOP_MODE_KEY,
+  DESKTOP_WINDOWS_KEY,
+  DESKTOP_WINDOW_MEMORY_KEY,
   readDesktopMode,
+  readDesktopWindowMemory,
   readDesktopWorkspaceSnapshot,
   saveDesktopMode,
+  saveDesktopWindowMemory,
   saveDesktopWorkspaceSnapshot,
+  saveRememberedUsername,
+  type DesktopWindowMemory,
 } from "@/lib/preferences";
 import {
   clampWindowBounds,
+  clampWindowZoom,
   computeCascadeBounds,
   computeSnapBounds,
   computeTileLayout,
@@ -66,6 +74,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import {
+  DesktopDialogProvider,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -438,13 +447,17 @@ export function App() {
   const [textScale, setTextScale] = useState<TextScale>(readTextScale);
   const [direction] = useState<Direction>(readDirection);
   const [desktopMode, setDesktopModeState] = useState<boolean>(readDesktopMode);
+  const [desktopStartMenuOpen, setDesktopStartMenuOpen] = useState(false);
   const { fullscreen: appFullscreen } = useTauriWindowState();
   const appFullscreenRef = useRef(appFullscreen);
   appFullscreenRef.current = appFullscreen;
+  const desktopModeRef = useRef(desktopMode);
+  desktopModeRef.current = desktopMode;
   const [desktopWindows, setDesktopWindows] = useState<DesktopWindow[]>([]);
   const [activeDesktopWindowId, setActiveDesktopWindowId] = useState<string | null>(null);
   const desktopZRef = useRef(10);
   const desktopStageRef = useRef<StageSize>({ width: 1160, height: 680 });
+  const desktopWindowMemoryRef = useRef<DesktopWindowMemory>(readDesktopWindowMemory());
   const resolvedTheme = resolveThemeMode(themeMode);
   const effectiveAccentColor =
     accentColor === WALLPAPER_ACCENT
@@ -489,6 +502,7 @@ export function App() {
   const [confirmAction, setConfirmAction] = useState<"logout" | "quit" | null>(
     null,
   );
+  const [rememberOnLogout, setRememberOnLogout] = useState(true);
   const lastConfirmAction = useRef<"logout" | "quit" | null>(null);
   if (confirmAction) lastConfirmAction.current = confirmAction;
   const displayedConfirmAction = confirmAction ?? lastConfirmAction.current;
@@ -539,7 +553,7 @@ export function App() {
       if (
         target.matches("[data-desktop-stage]") ||
         target.closest(
-          "[data-desktop-shortcut], [data-desktop-window-titlebar], [data-desktop-taskbar]",
+          "[data-desktop-shortcut], [data-desktop-window-titlebar], [data-desktop-taskbar], [data-start-menu]",
         )
       ) {
         setContextMenu((prev) => (prev ? null : prev));
@@ -1100,8 +1114,13 @@ export function App() {
       switch (action) {
         case "switchPage":
           setPaletteOpen(false);
-          setPageSwitcherQuery("");
-          setPageSwitcherOpen(true);
+          if (desktopModeRef.current) {
+            setPageSwitcherOpen(false);
+            setDesktopStartMenuOpen((open) => !open);
+          } else {
+            setPageSwitcherQuery("");
+            setPageSwitcherOpen(true);
+          }
           break;
         case "commandPalette":
           setPageSwitcherOpen(false);
@@ -1216,9 +1235,10 @@ export function App() {
     options?: { maximize?: boolean },
   ) => {
     const meta = resolveDesktopMeta(targetPage);
-    desktopZRef.current += 1;
-    const nextZ = desktopZRef.current;
     setDesktopWindows((current) => {
+      const maxZ = current.reduce((max, w) => Math.max(max, w.zIndex), desktopZRef.current);
+      const nextZ = maxZ + 1;
+      desktopZRef.current = nextZ;
       const existing = current.find((w) => w.page === targetPage);
       if (existing) {
         setActiveDesktopWindowId(existing.id);
@@ -1234,7 +1254,10 @@ export function App() {
         );
       }
       const stage = desktopStageRef.current;
-      const bounds = computeCascadeBounds(current.length, stage);
+      const remembered = desktopWindowMemoryRef.current[targetPage];
+      const bounds = remembered
+        ? clampWindowBounds(remembered, stage)
+        : computeCascadeBounds(current.length, stage);
       const id = `${targetPage}-${Date.now()}`;
       setActiveDesktopWindowId(id);
       return [
@@ -1246,27 +1269,38 @@ export function App() {
           icon: meta.icon,
           ...bounds,
           minimized: false,
-          maximized: Boolean(options?.maximize),
+          maximized: options?.maximize ? true : Boolean(remembered?.maximized),
           zIndex: nextZ,
+          zoom: remembered?.zoom ?? 1,
         },
       ];
     });
   };
 
   const focusDesktopWindow = (id: string) => {
-    desktopZRef.current += 1;
-    const nextZ = desktopZRef.current;
     setActiveDesktopWindowId(id);
     setDesktopWindows((current) => {
-      const found = current.find((w) => w.id === id);
-      if (found) {
-        setPage(found.page);
+      const maxZ = current.reduce((max, w) => Math.max(max, w.zIndex), desktopZRef.current);
+      const target = current.find((w) => w.id === id);
+      if (!target) return current;
+      if (!target.minimized && target.zIndex >= maxZ && maxZ > 0) {
+        return current;
       }
+      const nextZ = maxZ + 1;
+      desktopZRef.current = nextZ;
       return current.map((w) =>
         w.id === id ? { ...w, minimized: false, zIndex: nextZ } : w,
       );
     });
   };
+
+  useEffect(() => {
+    if (!desktopMode || !activeDesktopWindowId) return;
+    const activeWin = desktopWindows.find((w) => w.id === activeDesktopWindowId);
+    if (activeWin && activeWin.page !== page) {
+      setPage(activeWin.page);
+    }
+  }, [desktopMode, activeDesktopWindowId, desktopWindows, page]);
 
   const pickTopVisibleWindowId = (list: DesktopWindow[]) => {
     const visible = list.filter((w) => !w.minimized);
@@ -1311,15 +1345,23 @@ export function App() {
   };
 
   const toggleMaximizeDesktopWindow = (id: string) => {
-    desktopZRef.current += 1;
-    const nextZ = desktopZRef.current;
     setActiveDesktopWindowId(id);
-    setDesktopWindows((current) =>
-      current.map((w) =>
+    setDesktopWindows((current) => {
+      const maxZ = current.reduce((max, w) => Math.max(max, w.zIndex), desktopZRef.current);
+      const nextZ = maxZ + 1;
+      desktopZRef.current = nextZ;
+      return current.map((w) =>
         w.id === id
           ? { ...w, maximized: !w.maximized, minimized: false, zIndex: nextZ }
           : w,
-      ),
+      );
+    });
+  };
+
+  const zoomDesktopWindow = (id: string, zoom: number) => {
+    const nextZoom = clampWindowZoom(zoom);
+    setDesktopWindows((current) =>
+      current.map((w) => (w.id === id ? { ...w, zoom: nextZoom } : w)),
     );
   };
 
@@ -1336,16 +1378,17 @@ export function App() {
     id: string,
     bounds: DesktopWindowBounds,
   ) => {
-    desktopZRef.current += 1;
-    const nextZ = desktopZRef.current;
     setActiveDesktopWindowId(id);
-    setDesktopWindows((current) =>
-      current.map((w) =>
+    setDesktopWindows((current) => {
+      const maxZ = current.reduce((max, w) => Math.max(max, w.zIndex), desktopZRef.current);
+      const nextZ = maxZ + 1;
+      desktopZRef.current = nextZ;
+      return current.map((w) =>
         w.id === id
           ? { ...w, ...bounds, maximized: false, minimized: false, zIndex: nextZ }
           : w,
-      ),
-    );
+      );
+    });
   };
 
   const snapDesktopWindow = (
@@ -1353,27 +1396,25 @@ export function App() {
     zone: Exclude<SnapZone, null>,
     stage: StageSize,
   ) => {
-    desktopZRef.current += 1;
-    const nextZ = desktopZRef.current;
     setActiveDesktopWindowId(id);
-    if (zone === "maximize") {
-      setDesktopWindows((current) =>
-        current.map((w) =>
+    setDesktopWindows((current) => {
+      const maxZ = current.reduce((max, w) => Math.max(max, w.zIndex), desktopZRef.current);
+      const nextZ = maxZ + 1;
+      desktopZRef.current = nextZ;
+      if (zone === "maximize") {
+        return current.map((w) =>
           w.id === id
             ? { ...w, maximized: true, minimized: false, zIndex: nextZ }
             : w,
-        ),
-      );
-      return;
-    }
-    const bounds = computeSnapBounds(zone, stage);
-    setDesktopWindows((current) =>
-      current.map((w) =>
+        );
+      }
+      const bounds = computeSnapBounds(zone, stage);
+      return current.map((w) =>
         w.id === id
           ? { ...w, ...bounds, maximized: false, minimized: false, zIndex: nextZ }
           : w,
-      ),
-    );
+      );
+    });
   };
 
   const minimizeAllDesktopWindows = () => {
@@ -1497,6 +1538,7 @@ export function App() {
               minimized: w.minimized,
               maximized: w.maximized,
               zIndex: w.zIndex,
+              zoom: w.zoom ?? 1,
             };
           });
           desktopZRef.current = maxZ + 1;
@@ -1522,6 +1564,20 @@ export function App() {
 
   useEffect(() => {
     if (!session || !desktopInitializedRef.current) return;
+    const nextMemory: DesktopWindowMemory = { ...desktopWindowMemoryRef.current };
+    for (const w of desktopWindows) {
+      nextMemory[w.page] = {
+        x: w.x,
+        y: w.y,
+        width: w.width,
+        height: w.height,
+        maximized: w.maximized,
+        zoom: w.zoom ?? 1,
+      };
+    }
+    desktopWindowMemoryRef.current = nextMemory;
+    saveDesktopWindowMemory(nextMemory);
+
     const activeWin = desktopWindows.find((w) => w.id === activeDesktopWindowId);
     saveDesktopWorkspaceSnapshot({
       windows: desktopWindows.map((w) => ({
@@ -1533,10 +1589,48 @@ export function App() {
         minimized: w.minimized,
         maximized: w.maximized,
         zIndex: w.zIndex,
+        zoom: w.zoom ?? 1,
       })),
       activePage: activeWin?.page ?? null,
     });
   }, [session, desktopWindows, activeDesktopWindowId]);
+
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === DESKTOP_MODE_KEY) {
+        setDesktopModeState(readDesktopMode());
+      } else if (event.key === DESKTOP_WINDOW_MEMORY_KEY) {
+        desktopWindowMemoryRef.current = readDesktopWindowMemory(desktopStageRef.current);
+      } else if (event.key === DESKTOP_WINDOWS_KEY && session) {
+        const snapshot = readDesktopWorkspaceSnapshot(desktopStageRef.current);
+        let maxZ = desktopZRef.current;
+        setDesktopWindows(
+          snapshot.windows.map((w, index) => {
+            const meta = resolveDesktopMeta(w.page);
+            maxZ = Math.max(maxZ, w.zIndex);
+            return {
+              id: `${w.page}-sync-${index}`,
+              page: w.page,
+              title: meta.label,
+              icon: meta.icon,
+              x: w.x,
+              y: w.y,
+              width: w.width,
+              height: w.height,
+              minimized: w.minimized,
+              maximized: w.maximized,
+              zIndex: w.zIndex,
+              zoom: w.zoom ?? 1,
+            };
+          }),
+        );
+        desktopZRef.current = maxZ + 1;
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session]);
 
   const navigate = (nextPage: Page, options?: { maximize?: boolean }) => {
     const isAdministrator = session?.isAdministrator === true;
@@ -2364,8 +2458,8 @@ export function App() {
     },
     {
       id: "action:logout",
-      label: "Sign out",
-      keywords: "logout switch user",
+      label: "Log out",
+      keywords: "logout log out sign out switch user",
       icon: "lock",
       run: () => {
         setPaletteOpen(false);
@@ -3156,7 +3250,16 @@ export function App() {
                     canOpenItems={isAllowed("items")}
                     canOpenAccounts={isAllowed("accounts")}
                     onInspectRecord={openInspectRecord}
-                    onExit={() => navigate("home")}
+                    onExit={() => {
+                      if (desktopMode) {
+                        const reportWin = desktopWindows.find(
+                          (w) => w.page === "reports",
+                        );
+                        if (reportWin) closeDesktopWindow(reportWin.id);
+                      } else {
+                        navigate("home");
+                      }
+                    }}
                   />
                 </Suspense>
               )}
@@ -3215,12 +3318,12 @@ export function App() {
   );
 
   return (
-    <>
+    <DesktopDialogProvider desktopMode={desktopMode}>
       <div className="block min-h-svh select-text">
         <div className="flex h-svh min-h-0 flex-col overflow-hidden bg-canvas text-canvas-foreground">
           {!(desktopMode && appFullscreen) && (
             <TitleBar
-              tall
+              tall={!desktopMode}
               iconSrc={companyLogo}
               title={companyProfile?.name || "TradeLedger Office"}
               subtitle={desktopMode ? "Desktop" : pageNames[page]}
@@ -3285,114 +3388,118 @@ export function App() {
                   orientation="vertical"
                   className="mx-1 h-4 data-vertical:self-center"
                 />
-              </>
-              )
-            }
-            center={
-              <button
-                type="button"
-                onClick={() => {
-                  setPaletteQuery("");
-                  setPaletteOpen(true);
-                }}
-                aria-label="Open command palette (Ctrl+Shift+P)"
-                title="Open command palette (Ctrl+Shift+P) · Switch page (Ctrl+P)"
-                className="inline-flex h-8 w-56 items-center gap-2 rounded-md border border-border/80 bg-card/85 px-2.5 text-xs text-muted-foreground shadow-2xs transition-colors hover:border-border hover:bg-card hover:text-foreground lg:w-72"
-              >
-                <Mdl2Icon name="search" className="size-3.5 shrink-0" />
-                <span className="min-w-0 flex-1 truncate text-left">Command palette, records, =calc…</span>
-                <Kbd>Ctrl+Shift+P</Kbd>
-              </button>
-            }
-            right={
-              <div className="flex items-center gap-1">
-                <Button
-                  type="button"
-                  variant={desktopMode ? "secondary" : "ghost"}
-                  size="sm"
-                  aria-pressed={desktopMode}
-                  aria-label={desktopMode ? "Exit desktop mode" : "Enter desktop mode"}
-                  title={desktopMode ? "Switch to standard mode" : "Switch to desktop mode"}
-                  onClick={() => setDesktopMode(!desktopMode)}
-                  className="h-7 gap-1.5 px-2 text-xs"
-                >
-                  <Mdl2Icon name={desktopMode ? "paneDockLeft" : "desktop"} className="size-3.5" />
-                  <span className="hidden lg:inline">
-                    {desktopMode ? "Standard" : "Desktop"}
-                  </span>
-                </Button>
-                <CommandBar
-                compact
-                primary={[
-                  {
-                    id: "search",
-                    label: "Global search",
-                    icon: "search",
-                    shortcut: "Ctrl+Shift+F",
-                    onSelect: openGlobalSearch,
-                  },
-                  {
-                    id: "commands",
-                    label: "Switch page",
-                    icon: "command",
-                    shortcut: "Ctrl+P",
-                    onSelect: () => {
-                      setPageSwitcherQuery("");
-                      setPageSwitcherOpen(true);
-                    },
-                  },
-                  {
-                    id: "reload",
-                    label: "Reload application",
-                    icon: "refresh",
-                    shortcut: "Ctrl+R",
-                    onSelect: () => runMenuAction("reload"),
-                  },
-                ]}
-                secondary={[
-                  {
-                    id: "theme",
-                    label:
-                      resolvedTheme === "dark"
-                        ? "Switch to light mode"
-                        : "Switch to dark mode",
-                    icon: resolvedTheme === "dark" ? "sun" : "moon",
-                    onSelect: () =>
-                      setThemeMode(resolvedTheme === "dark" ? "light" : "dark"),
-                  },
-                  {
-                    id: "manual",
-                    label: "User manual",
-                    icon: "bookOpen",
-                    onSelect: () => navigate("manual"),
-                  },
-                  {
-                    id: "keybindings",
-                    label: "Keybindings",
-                    icon: "keyboard",
-                    shortcut: "F1",
-                    onSelect: () => navigate("keybindings"),
-                  },
-                  {
-                    id: "about",
-                    label: "About TradeLedger Office",
-                    icon: "info",
-                    separatorBefore: true,
-                    onSelect: () => setAboutOpen(true),
-                  },
-                  {
-                    id: "logout",
-                    label: `Sign out (${session.username})`,
-                    icon: "signOut",
-                    variant: "destructive",
-                    separatorBefore: true,
-                    onSelect: () => setConfirmAction("logout"),
-                  },
-                ]}
-              />
-              </div>
-            }
-          />
+                </>
+                )
+              }
+              center={
+                desktopMode ? undefined : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPaletteQuery("");
+                      setPaletteOpen(true);
+                    }}
+                    aria-label="Open command palette (Ctrl+Shift+P)"
+                    title="Open command palette (Ctrl+Shift+P) · Switch page (Ctrl+P)"
+                    className="inline-flex h-8 w-56 items-center gap-2 rounded-md border border-border/80 bg-card/85 px-2.5 text-xs text-muted-foreground shadow-2xs transition-colors hover:border-border hover:bg-card hover:text-foreground lg:w-72"
+                  >
+                    <Mdl2Icon name="search" className="size-3.5 shrink-0" />
+                    <span className="min-w-0 flex-1 truncate text-left">Command palette, records, =calc…</span>
+                    <Kbd>Ctrl+Shift+P</Kbd>
+                  </button>
+                )
+              }
+              right={
+                <div className="flex items-center gap-1">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    aria-pressed={desktopMode}
+                    aria-label={desktopMode ? "Exit desktop mode" : "Enter desktop mode"}
+                    title={desktopMode ? "Switch to standard mode" : "Switch to desktop mode"}
+                    onClick={() => setDesktopMode(!desktopMode)}
+                    className={desktopMode ? "h-6 gap-1.5 px-2 text-xs" : "h-7 gap-1.5 px-2 text-xs"}
+                  >
+                    <Mdl2Icon name={desktopMode ? "paneDockLeft" : "desktop"} className="size-3.5" />
+                    <span className="hidden lg:inline">
+                      {desktopMode ? "Standard" : "Desktop"}
+                    </span>
+                  </Button>
+                  {!desktopMode && (
+                    <CommandBar
+                      compact
+                      primary={[
+                        {
+                          id: "search",
+                          label: "Global search",
+                          icon: "search",
+                          shortcut: "Ctrl+Shift+F",
+                          onSelect: openGlobalSearch,
+                        },
+                        {
+                          id: "commands",
+                          label: "Switch page",
+                          icon: "command",
+                          shortcut: "Ctrl+P",
+                          onSelect: () => {
+                            setPageSwitcherQuery("");
+                            setPageSwitcherOpen(true);
+                          },
+                        },
+                        {
+                          id: "reload",
+                          label: "Reload application",
+                          icon: "refresh",
+                          shortcut: "Ctrl+R",
+                          onSelect: () => runMenuAction("reload"),
+                        },
+                      ]}
+                      secondary={[
+                        {
+                          id: "theme",
+                          label:
+                            resolvedTheme === "dark"
+                              ? "Switch to light mode"
+                              : "Switch to dark mode",
+                          icon: resolvedTheme === "dark" ? "sun" : "moon",
+                          onSelect: () =>
+                            setThemeMode(resolvedTheme === "dark" ? "light" : "dark"),
+                        },
+                        {
+                          id: "manual",
+                          label: "User manual",
+                          icon: "bookOpen",
+                          onSelect: () => navigate("manual"),
+                        },
+                        {
+                          id: "keybindings",
+                          label: "Keybindings",
+                          icon: "keyboard",
+                          shortcut: "F1",
+                          onSelect: () => navigate("keybindings"),
+                        },
+                        {
+                          id: "about",
+                          label: "About TradeLedger Office",
+                          icon: "info",
+                          separatorBefore: true,
+                          onSelect: () => setAboutOpen(true),
+                        },
+                        {
+                          id: "logout",
+                          label: `Sign out (${session.username})`,
+                          icon: "signOut",
+                          variant: "destructive",
+                          separatorBefore: true,
+                          onSelect: () => setConfirmAction("logout"),
+                        },
+                      ]}
+                    />
+                  )}
+                </div>
+              }
+            />
           )}
           {desktopMode ? (
             <DesktopWorkspace
@@ -3400,10 +3507,8 @@ export function App() {
               activeWindowId={activeDesktopWindowId}
               isFullscreen={appFullscreen}
               onToggleFullscreen={() => void toggleAppFullscreen(appFullscreen)}
-              onOpenPageSwitcher={() => {
-                setPageSwitcherQuery("");
-                setPageSwitcherOpen(true);
-              }}
+              startMenuOpen={desktopStartMenuOpen}
+              onStartMenuOpenChange={setDesktopStartMenuOpen}
               onOpenCommandPalette={() => {
                 setPaletteQuery("");
                 setPaletteOpen(true);
@@ -3423,6 +3528,7 @@ export function App() {
               onCloseAllWindows={closeAllDesktopWindows}
               onMinimizeWindow={minimizeDesktopWindow}
               onToggleMaximizeWindow={toggleMaximizeDesktopWindow}
+              onZoomWindow={zoomDesktopWindow}
               onUpdateWindowBounds={updateDesktopWindowBounds}
               onRestoreAndMoveWindow={restoreAndMoveDesktopWindow}
               onSnapWindow={snapDesktopWindow}
@@ -3436,6 +3542,7 @@ export function App() {
               onExitDesktopMode={() => setDesktopMode(false)}
               renderWindowContent={renderPageContent}
               permittedNav={permittedNav}
+              navigationGroups={navigationGroups}
               companyName={companyProfile?.name || "TradeLedger Office"}
               companyLogo={companyLogo}
               connection={officeConnection}
@@ -3836,6 +3943,28 @@ export function App() {
                     ))}
                   </CommandGroup>
                 )}
+                {(!pageSwitcherQuery.trim() ||
+                  "logout log out sign out".includes(
+                    pageSwitcherQuery.trim().toLowerCase(),
+                  ) ||
+                  "logout".startsWith(pageSwitcherQuery.trim().toLowerCase()) ||
+                  "sign out".includes(pageSwitcherQuery.trim().toLowerCase())) && (
+                  <CommandGroup heading="Session">
+                    <CommandItem
+                      value="switcher-session-logout"
+                      onSelect={() => {
+                        setPageSwitcherOpen(false);
+                        setConfirmAction("logout");
+                      }}
+                    >
+                      <Mdl2Icon name="signOut" />
+                      <span className="min-w-0 flex-1 truncate">
+                        Log out ({session.username})
+                      </span>
+                      <CommandShortcut>Session</CommandShortcut>
+                    </CommandItem>
+                  </CommandGroup>
+                )}
               </CommandList>
             </Command>
           </CommandDialog>
@@ -4179,6 +4308,17 @@ export function App() {
                     ? `You will be signed out as ${session.username}. Unsaved form changes may be lost.`
                     : "The application will close. Any unsaved form changes may be lost."}
                 </AlertDialogDescription>
+                {displayedConfirmAction === "logout" && (
+                  <label className="mt-2 flex cursor-pointer items-center gap-2 text-xs text-foreground select-none">
+                    <input
+                      type="checkbox"
+                      checked={rememberOnLogout}
+                      onChange={(e) => setRememberOnLogout(e.target.checked)}
+                      className="size-3.5 accent-primary"
+                    />
+                    <span>Remember my username on this device</span>
+                  </label>
+                )}
               </AlertDialogHeader>
               <AlertDialogFooter>
                 <AlertDialogCancel onClick={() => setConfirmAction(null)}>
@@ -4188,7 +4328,10 @@ export function App() {
                   onClick={() => {
                     const action = confirmAction;
                     setConfirmAction(null);
-                    if (action === "logout")
+                    if (action === "logout") {
+                      saveRememberedUsername(
+                        rememberOnLogout ? session.username : null,
+                      );
                       void officeBridge.auth
                         .logout()
                         .then(() => {
@@ -4204,7 +4347,7 @@ export function App() {
                               : "Could not log out",
                           ),
                         );
-                    else if (action === "quit") void officeBridge.app.quit();
+                    } else if (action === "quit") void officeBridge.app.quit();
                   }}
                 >
                   {displayedConfirmAction === "logout" ? "Log out" : "Quit"}
@@ -4227,6 +4370,6 @@ export function App() {
         actions={contextMenuView?.actions ?? []}
         onClose={() => setContextMenu(null)}
       />
-    </>
+    </DesktopDialogProvider>
   );
 }

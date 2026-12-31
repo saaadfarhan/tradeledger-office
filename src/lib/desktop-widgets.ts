@@ -1,4 +1,9 @@
 import type { Mdl2GlyphName } from "@/components/ui/mdl2-icon";
+import {
+  DESKTOP_DISPLAY_METRICS,
+  type DesktopDisplaySize,
+  type StageSize,
+} from "./desktop-windows.ts";
 
 export type DesktopWidgetId =
   | "todayPulse"
@@ -16,15 +21,27 @@ export interface DesktopWidgetDefinition {
   defaultEnabled: boolean;
 }
 
+export interface DesktopWidgetGridPosition {
+  col: number;
+  row: number;
+}
+
 export interface DesktopWidgetPlacement {
   id: DesktopWidgetId;
   enabled: boolean;
-  /** Optional free-form coordinates when dragged off the right dock. */
-  x?: number;
-  y?: number;
+  col?: number;
+  row?: number;
 }
 
-export const DESKTOP_WIDGET_WIDTH = 276;
+export const DESKTOP_WIDGET_GAP = 12;
+export const DESKTOP_WIDGET_PAD_X = 16;
+export const DESKTOP_WIDGET_PAD_Y = 12;
+
+export const DESKTOP_WIDGET_CELL_HEIGHT: Record<DesktopDisplaySize, number> = {
+  small: 158,
+  medium: 176,
+  large: 196,
+};
 
 export const DESKTOP_WIDGET_CATALOG: DesktopWidgetDefinition[] = [
   {
@@ -95,16 +112,151 @@ export function sanitizeDesktopWidgets(raw: unknown): DesktopWidgetPlacement[] {
       enabled: Boolean(obj.enabled),
     };
     if (
-      typeof obj.x === "number" &&
-      Number.isFinite(obj.x) &&
-      typeof obj.y === "number" &&
-      Number.isFinite(obj.y)
+      typeof obj.col === "number" &&
+      Number.isFinite(obj.col) &&
+      typeof obj.row === "number" &&
+      Number.isFinite(obj.row)
     ) {
-      placement.x = Math.max(0, Math.round(obj.x));
-      placement.y = Math.max(0, Math.round(obj.y));
+      placement.col = Math.max(0, Math.round(obj.col));
+      placement.row = Math.max(0, Math.round(obj.row));
     }
     byId.set(id, placement);
   }
 
   return defaults.map((def) => byId.get(def.id) ?? def);
+}
+
+export function getWidgetGridBounds(
+  stage: StageSize,
+  displaySize: DesktopDisplaySize = "large",
+): { maxCols: number; maxRows: number } {
+  const cellW = DESKTOP_DISPLAY_METRICS[displaySize].widgetWidth;
+  const cellH = DESKTOP_WIDGET_CELL_HEIGHT[displaySize];
+  const stepX = cellW + DESKTOP_WIDGET_GAP;
+  const stepY = cellH + DESKTOP_WIDGET_GAP;
+  const maxCols = Math.max(
+    1,
+    Math.floor((stage.width - DESKTOP_WIDGET_PAD_X * 2 + DESKTOP_WIDGET_GAP) / stepX),
+  );
+  const maxRows = Math.max(
+    1,
+    Math.floor((stage.height - DESKTOP_WIDGET_PAD_Y * 2 - 36 + DESKTOP_WIDGET_GAP) / stepY),
+  );
+  return { maxCols, maxRows };
+}
+
+export function widgetGridToPixel(
+  pos: DesktopWidgetGridPosition,
+  stage: StageSize,
+  displaySize: DesktopDisplaySize = "large",
+): { x: number; y: number } {
+  const cellW = DESKTOP_DISPLAY_METRICS[displaySize].widgetWidth;
+  const cellH = DESKTOP_WIDGET_CELL_HEIGHT[displaySize];
+  const x = Math.max(
+    DESKTOP_WIDGET_PAD_X,
+    stage.width -
+      DESKTOP_WIDGET_PAD_X -
+      cellW -
+      pos.col * (cellW + DESKTOP_WIDGET_GAP),
+  );
+  const y = DESKTOP_WIDGET_PAD_Y + pos.row * (cellH + DESKTOP_WIDGET_GAP);
+  return { x: Math.round(x), y: Math.round(y) };
+}
+
+export function pixelToWidgetGrid(
+  x: number,
+  y: number,
+  stage: StageSize,
+  displaySize: DesktopDisplaySize = "large",
+): DesktopWidgetGridPosition {
+  const { maxCols, maxRows } = getWidgetGridBounds(stage, displaySize);
+  const cellW = DESKTOP_DISPLAY_METRICS[displaySize].widgetWidth;
+  const cellH = DESKTOP_WIDGET_CELL_HEIGHT[displaySize];
+  const stepX = cellW + DESKTOP_WIDGET_GAP;
+  const stepY = cellH + DESKTOP_WIDGET_GAP;
+  const rightOriginX = stage.width - DESKTOP_WIDGET_PAD_X - cellW;
+  const col = Math.max(
+    0,
+    Math.min(maxCols - 1, Math.round((rightOriginX - x) / stepX)),
+  );
+  const row = Math.max(
+    0,
+    Math.min(maxRows - 1, Math.round((y - DESKTOP_WIDGET_PAD_Y) / stepY)),
+  );
+  return { col, row };
+}
+
+export function resolveWidgetGridPositions(
+  placements: DesktopWidgetPlacement[],
+  stage: StageSize,
+  displaySize: DesktopDisplaySize = "large",
+): Partial<Record<DesktopWidgetId, DesktopWidgetGridPosition>> {
+  const { maxCols, maxRows } = getWidgetGridBounds(stage, displaySize);
+  const enabled = placements.filter((w) => w.enabled);
+  const occupied = new Set<string>();
+  const result: Partial<Record<DesktopWidgetId, DesktopWidgetGridPosition>> = {};
+
+  for (const w of enabled) {
+    if (
+      typeof w.col === "number" &&
+      typeof w.row === "number" &&
+      Number.isFinite(w.col) &&
+      Number.isFinite(w.row)
+    ) {
+      const col = Math.max(0, Math.min(maxCols - 1, Math.round(w.col)));
+      const row = Math.max(0, Math.min(maxRows - 1, Math.round(w.row)));
+      const key = `${col}:${row}`;
+      if (!occupied.has(key)) {
+        occupied.add(key);
+        result[w.id] = { col, row };
+      }
+    }
+  }
+
+  let cursorCol = 0;
+  let cursorRow = 0;
+  for (const w of enabled) {
+    if (result[w.id]) continue;
+    while (occupied.has(`${cursorCol}:${cursorRow}`)) {
+      cursorRow += 1;
+      if (cursorRow >= maxRows) {
+        cursorRow = 0;
+        cursorCol += 1;
+      }
+    }
+    occupied.add(`${cursorCol}:${cursorRow}`);
+    result[w.id] = { col: cursorCol, row: cursorRow };
+  }
+
+  return result;
+}
+
+export function moveWidgetInGrid(
+  placements: DesktopWidgetPlacement[],
+  id: DesktopWidgetId,
+  targetCell: DesktopWidgetGridPosition,
+  stage: StageSize,
+  displaySize: DesktopDisplaySize = "large",
+): DesktopWidgetPlacement[] {
+  const resolved = resolveWidgetGridPositions(placements, stage, displaySize);
+  const fromCell = resolved[id];
+  const occupant = placements.find(
+    (other) =>
+      other.enabled &&
+      other.id !== id &&
+      resolved[other.id]?.col === targetCell.col &&
+      resolved[other.id]?.row === targetCell.row,
+  );
+
+  return placements.map((w) => {
+    if (!w.enabled) return w;
+    if (w.id === id) {
+      return { ...w, col: targetCell.col, row: targetCell.row };
+    }
+    if (occupant && w.id === occupant.id && fromCell) {
+      return { ...w, col: fromCell.col, row: fromCell.row };
+    }
+    const pos = resolved[w.id];
+    return pos ? { ...w, col: pos.col, row: pos.row } : w;
+  });
 }

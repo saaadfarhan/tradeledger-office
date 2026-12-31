@@ -2943,21 +2943,21 @@ export function ReportsPage({
         }}
       >
         <DialogContent
-          className={`${isChallanRegister ? "w-[min(94vw,52rem)]" : "w-[min(94vw,36rem)]"} max-w-none overflow-hidden p-0 sm:max-w-none`}
+          className={`${isChallanRegister ? "w-[min(94vw,52rem)]" : "w-[min(94vw,36rem)]"} flex max-h-[calc(100dvh-2rem)] max-w-none flex-col gap-0 overflow-hidden p-0 sm:max-w-none`}
           showCloseButton
         >
-          <DialogHeader>
+          <DialogHeader className="shrink-0">
             <DialogTitle>{displayReportName(reportName)}</DialogTitle>
             <DialogDescription>
               Choose criteria for this report. Your results appear after you apply them.
             </DialogDescription>
           </DialogHeader>
-          <div className="grid gap-4 p-5">
+          <div className="grid min-h-0 flex-1 gap-4 overflow-y-auto p-5">
             <FormSectionHeading
               title={isStockLedgerReport ? "Stock criteria" : isPurchaseChallanProfitability ? "Purchase challan" : isYearlyReport ? "Report month" : "Report criteria"}
               className="w-full"
             />
-            <FieldGroup className={`-m-1 grid max-h-[60vh] grid-cols-1 gap-4 overflow-y-auto p-1 sm:grid-cols-2 ${isChallanRegister ? "xl:grid-cols-3" : ""}`}>
+            <FieldGroup className={`-m-1 grid grid-cols-1 gap-4 p-1 sm:grid-cols-2 ${isChallanRegister ? "xl:grid-cols-3" : ""}`}>
             {isYearlyReport ? <div className="grid gap-4 sm:col-span-2 sm:grid-cols-2">
               <Field label="Month" id="dialog-report-month">
                 <FormSelect
@@ -3210,7 +3210,7 @@ export function ReportsPage({
             ) : null}
             </FieldGroup>
           </div>
-          <DialogFooter className="mx-0 mb-0 rounded-none border-t px-5 py-4">
+          <DialogFooter className="mx-0 mb-0 shrink-0 rounded-none border-t px-5 py-4">
             <Button
               variant="outline"
               onClick={() => {

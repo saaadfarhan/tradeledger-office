@@ -20,13 +20,18 @@ import { FormSectionHeading } from "@/components/forms/FormSectionHeading";
 import appLogo from "../../../image.png";
 import { Field } from "@/components/forms/Fields";
 
+import { readRememberedUsername } from "@/lib/preferences";
+
 const bootstrapAdminUsernameKey = "tradeledger-bootstrap-admin-username";
 
-function readBootstrapAdminUsername() {
+function readInitialSignInUsername() {
   try {
-    return window.sessionStorage.getItem(bootstrapAdminUsernameKey) || "";
+    return (
+      window.sessionStorage.getItem(bootstrapAdminUsernameKey) ||
+      readRememberedUsername()
+    );
   } catch {
-    return "";
+    return readRememberedUsername();
   }
 }
 
@@ -46,7 +51,7 @@ export function SignInPage({
     companyProfile?: CompanyProfile | null;
   }) => void;
 }) {
-  const [username, setUsername] = useState(readBootstrapAdminUsername);
+  const [username, setUsername] = useState(readInitialSignInUsername);
   const [password, setPassword] = useState("");
   const [serverUrl, setServerUrl] = useState(connection.url || "");
   const [fingerprint, setFingerprint] = useState(connection.fingerprint || "");

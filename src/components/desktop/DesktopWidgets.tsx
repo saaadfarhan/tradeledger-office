@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Mdl2Icon, type Mdl2GlyphName } from "@/components/ui/mdl2-icon";
 import { Button } from "@/components/ui/button";
 import {
@@ -15,6 +15,12 @@ import type { Page } from "@/app/navigation";
 import type { Cheque, Dashboard, OfficeConnection, PendingGood } from "@/types";
 import {
   DESKTOP_WIDGET_CATALOG,
+  DESKTOP_WIDGET_CELL_HEIGHT,
+  moveWidgetInGrid,
+  pixelToWidgetGrid,
+  resolveWidgetGridPositions,
+  widgetGridToPixel,
+  type DesktopWidgetGridPosition,
   type DesktopWidgetId,
   type DesktopWidgetPlacement,
 } from "@/lib/desktop-widgets";
@@ -37,7 +43,9 @@ function WidgetShell({
   title,
   icon,
   width,
+  height,
   displaySize,
+  dragging = false,
   onRemove,
   onDragStart,
   children,
@@ -45,7 +53,9 @@ function WidgetShell({
   title: string;
   icon: Mdl2GlyphName;
   width: number;
+  height: number;
   displaySize: DesktopDisplaySize;
+  dragging?: boolean;
   onRemove: () => void;
   onDragStart: (event: React.PointerEvent) => void;
   children: ReactNode;
@@ -53,8 +63,13 @@ function WidgetShell({
   return (
     <section
       aria-label={`${title} widget`}
-      className="group/widget pointer-events-auto flex flex-col overflow-hidden rounded-xl border border-border/75 bg-card/85 text-card-foreground shadow-sm backdrop-blur-md transition-shadow hover:border-border hover:shadow-md"
-      style={{ width }}
+      className={cn(
+        "group/widget pointer-events-auto flex flex-col overflow-hidden rounded-xl border bg-card/85 text-card-foreground backdrop-blur-md",
+        dragging
+          ? "border-primary/70 shadow-2xl scale-[1.02] opacity-95"
+          : "border-border/75 shadow-sm transition-shadow hover:border-border hover:shadow-md",
+      )}
+      style={{ width, height }}
     >
       <header
         onPointerDown={onDragStart}
@@ -95,6 +110,7 @@ function WidgetShell({
       </header>
       <div
         className={cn(
+          "min-h-0 flex-1 overflow-y-auto",
           displaySize === "small"
             ? "p-2.5 text-[11px]"
             : displaySize === "large"
@@ -112,8 +128,27 @@ function renderWidgetBody(
   id: DesktopWidgetId,
   data: DesktopWidgetData,
   onOpenPage: (page: Page) => void,
+  displaySize: DesktopDisplaySize,
 ): ReactNode {
   const { dashboard, cheques, pendingGoods, connection, clock, permittedPages } = data;
+  const subText =
+    displaySize === "small"
+      ? "text-[10px]"
+      : displaySize === "large"
+        ? "text-[11.5px]"
+        : "text-[10.5px]";
+  const valueText =
+    displaySize === "small"
+      ? "text-sm"
+      : displaySize === "large"
+        ? "text-[17px]"
+        : "text-base";
+  const itemText =
+    displaySize === "small"
+      ? "text-[11px]"
+      : displaySize === "large"
+        ? "text-[13px]"
+        : "text-xs";
 
   if (id === "todayPulse") {
     const counts = dashboard?.counts;
@@ -163,8 +198,8 @@ function renderWidgetBody(
                   : "cursor-default opacity-85",
               )}
             >
-              <span className="text-[10px] text-muted-foreground">{stat.label}</span>
-              <span className="mt-0.5 text-base font-semibold tabular-nums text-foreground">
+              <span className={cn("text-muted-foreground", subText)}>{stat.label}</span>
+              <span className={cn("mt-0.5 font-semibold tabular-nums text-foreground", valueText)}>
                 {stat.value}
               </span>
             </button>
@@ -200,7 +235,14 @@ function renderWidgetBody(
             variant="outline"
             size="xs"
             onClick={() => onOpenPage(action.page)}
-            className="h-8 justify-start gap-2 bg-background/70 px-2.5 text-[11px] font-medium"
+            className={cn(
+              "justify-start gap-2 bg-background/70 px-2.5 font-medium",
+              displaySize === "small"
+                ? "h-7 text-[10.5px]"
+                : displaySize === "large"
+                  ? "h-9 text-xs"
+                  : "h-8 text-[11px]",
+            )}
           >
             <Mdl2Icon name={action.icon} className="size-3.5 text-primary" />
             <span className="truncate">{action.label}</span>
@@ -231,12 +273,12 @@ function renderWidgetBody(
           className="flex w-full items-center justify-between rounded-lg border border-border/50 bg-background/60 px-2.5 py-2 text-left transition-colors hover:border-primary/40 hover:bg-background/90 disabled:cursor-default"
         >
           <div>
-            <p className="text-[10px] text-muted-foreground">Uncleared cheques</p>
-            <p className="text-sm font-semibold tabular-nums">
+            <p className={cn("text-muted-foreground", subText)}>Uncleared cheques</p>
+            <p className={cn("font-semibold tabular-nums", valueText)}>
               {pendingCheques.length}
             </p>
           </div>
-          <span className="text-xs font-medium tabular-nums text-primary">
+          <span className={cn("font-medium tabular-nums text-primary", itemText)}>
             {formatMoney(pendingChequeAmount)}
           </span>
         </button>
@@ -247,12 +289,12 @@ function renderWidgetBody(
           className="flex w-full items-center justify-between rounded-lg border border-border/50 bg-background/60 px-2.5 py-2 text-left transition-colors hover:border-primary/40 hover:bg-background/90 disabled:cursor-default"
         >
           <div>
-            <p className="text-[10px] text-muted-foreground">Pending goods</p>
-            <p className="text-sm font-semibold tabular-nums">
+            <p className={cn("text-muted-foreground", subText)}>Pending goods</p>
+            <p className={cn("font-semibold tabular-nums", valueText)}>
               {pendingGoods.length} lines
             </p>
           </div>
-          <span className="text-xs font-medium tabular-nums text-muted-foreground">
+          <span className={cn("font-medium tabular-nums text-muted-foreground", itemText)}>
             {pendingQty} qty
           </span>
         </button>
@@ -286,14 +328,14 @@ function renderWidgetBody(
               className="flex w-full items-center justify-between gap-2 rounded-md border border-border/40 bg-background/60 px-2 py-1.5 text-left transition-colors hover:border-primary/40 hover:bg-background/90 disabled:cursor-default"
             >
               <div className="min-w-0">
-                <p className="truncate font-medium text-foreground">
+                <p className={cn("truncate font-medium text-foreground", itemText)}>
                   {row.party || row.number}
                 </p>
-                <p className="truncate text-[10px] text-muted-foreground">
+                <p className={cn("truncate text-muted-foreground", subText)}>
                   {row.number} · {row.date}
                 </p>
               </div>
-              <span className="shrink-0 font-semibold tabular-nums text-foreground">
+              <span className={cn("shrink-0 font-semibold tabular-nums text-foreground", itemText)}>
                 {formatMoney(row.total)}
               </span>
             </button>
@@ -317,14 +359,23 @@ function renderWidgetBody(
     return (
       <div className="flex items-center justify-between gap-3">
         <div>
-          <p className="text-2xl font-semibold tracking-tight tabular-nums text-foreground">
+          <p
+            className={cn(
+              "font-semibold tracking-tight tabular-nums text-foreground",
+              displaySize === "small"
+                ? "text-xl"
+                : displaySize === "large"
+                  ? "text-[26px]"
+                  : "text-2xl",
+            )}
+          >
             {time}
           </p>
-          <p className="text-[11px] font-medium text-muted-foreground">
+          <p className={cn("font-medium text-muted-foreground", subText)}>
             {weekday}, {fullDate}
           </p>
         </div>
-        <span className="rounded-md border border-border/60 bg-background/70 px-2 py-1 text-[10px] font-medium text-muted-foreground">
+        <span className={cn("rounded-md border border-border/60 bg-background/70 px-2 py-1 font-medium text-muted-foreground", subText)}>
           {connection.mode === "remote" ? "Shared" : "Local"}
         </span>
       </div>
@@ -342,8 +393,8 @@ function renderWidgetBody(
           key={b.brand}
           className="flex items-center justify-between gap-2 rounded-md border border-border/40 bg-background/60 px-2 py-1.5"
         >
-          <span className="truncate font-medium text-foreground">{b.brand}</span>
-          <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
+          <span className={cn("truncate font-medium text-foreground", itemText)}>{b.brand}</span>
+          <span className={cn("shrink-0 tabular-nums text-muted-foreground", subText)}>
             S: {b.sales !== null ? formatMoney(b.sales) : "—"}
           </span>
         </div>
@@ -358,7 +409,7 @@ export function DesktopWidgetLayer({
   displaySize = "medium",
   data,
   onOpenPage,
-  onUpdateWidgetPosition,
+  onMoveWidgets,
   onRemoveWidget,
 }: {
   widgets: DesktopWidgetPlacement[];
@@ -366,46 +417,87 @@ export function DesktopWidgetLayer({
   displaySize?: DesktopDisplaySize;
   data: DesktopWidgetData;
   onOpenPage: (page: Page) => void;
-  onUpdateWidgetPosition: (id: DesktopWidgetId, x: number, y: number) => void;
+  onMoveWidgets: (next: DesktopWidgetPlacement[]) => void;
   onRemoveWidget: (id: DesktopWidgetId) => void;
 }) {
   const widgetWidth = DESKTOP_DISPLAY_METRICS[displaySize].widgetWidth;
-  const widgetWidthRef = useRef(widgetWidth);
-  widgetWidthRef.current = widgetWidth;
+  const widgetHeight = DESKTOP_WIDGET_CELL_HEIGHT[displaySize];
+  const [draggedWidget, setDraggedWidget] = useState<{
+    id: DesktopWidgetId;
+    x: number;
+    y: number;
+    targetCell: DesktopWidgetGridPosition;
+  } | null>(null);
+
   const dragRef = useRef<{
     id: DesktopWidgetId;
     startX: number;
     startY: number;
     originX: number;
     originY: number;
+    moved: boolean;
   } | null>(null);
 
   const stageSizeRef = useRef(stageSize);
   stageSizeRef.current = stageSize;
-  const onUpdateRef = useRef(onUpdateWidgetPosition);
-  onUpdateRef.current = onUpdateWidgetPosition;
+  const displaySizeRef = useRef(displaySize);
+  displaySizeRef.current = displaySize;
+  const widgetsRef = useRef(widgets);
+  widgetsRef.current = widgets;
+  const onMoveRef = useRef(onMoveWidgets);
+  onMoveRef.current = onMoveWidgets;
 
   useEffect(() => {
     const handleMove = (event: PointerEvent) => {
       const drag = dragRef.current;
       if (!drag) return;
+      const dx = event.clientX - drag.startX;
+      const dy = event.clientY - drag.startY;
+      if (!drag.moved && Math.hypot(dx, dy) < 6) return;
+      drag.moved = true;
       const stage = stageSizeRef.current;
+      const size = displaySizeRef.current;
+      const w = DESKTOP_DISPLAY_METRICS[size].widgetWidth;
+      const h = DESKTOP_WIDGET_CELL_HEIGHT[size];
       const nextX = Math.max(
-        12,
-        Math.min(stage.width - widgetWidthRef.current - 12, drag.originX + (event.clientX - drag.startX)),
+        8,
+        Math.min(stage.width - w - 8, drag.originX + dx),
       );
       const nextY = Math.max(
-        12,
-        Math.min(stage.height - 96, drag.originY + (event.clientY - drag.startY)),
+        8,
+        Math.min(stage.height - h - 8, drag.originY + dy),
       );
-      onUpdateRef.current(drag.id, Math.round(nextX), Math.round(nextY));
+      const targetCell = pixelToWidgetGrid(nextX, nextY, stage, size);
+      setDraggedWidget({
+        id: drag.id,
+        x: Math.round(nextX),
+        y: Math.round(nextY),
+        targetCell,
+      });
+      document.body.style.cursor = "grabbing";
+      document.body.style.userSelect = "none";
     };
 
     const handleUp = () => {
-      if (dragRef.current) {
-        dragRef.current = null;
-        document.body.style.cursor = "";
-        document.body.style.userSelect = "";
+      const drag = dragRef.current;
+      if (!drag) return;
+      dragRef.current = null;
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+      if (drag.moved) {
+        setDraggedWidget((current) => {
+          if (current) {
+            const next = moveWidgetInGrid(
+              widgetsRef.current,
+              current.id,
+              current.targetCell,
+              stageSizeRef.current,
+              displaySizeRef.current,
+            );
+            onMoveRef.current(next);
+          }
+          return null;
+        });
       }
     };
 
@@ -420,87 +512,76 @@ export function DesktopWidgetLayer({
   }, []);
 
   const enabled = widgets.filter((w) => w.enabled);
-  const docked = enabled.filter((w) => w.x === undefined || w.y === undefined);
-  const floating = enabled.filter((w) => w.x !== undefined && w.y !== undefined);
+  const resolvedPositions = useMemo(
+    () => resolveWidgetGridPositions(widgets, stageSize, displaySize),
+    [widgets, stageSize, displaySize],
+  );
 
   const startDrag = (
     id: DesktopWidgetId,
+    origin: { x: number; y: number },
     event: React.PointerEvent,
   ) => {
     if (event.button !== 0) return;
-    const card = (event.currentTarget as HTMLElement).closest("section");
-    const stage = card?.parentElement?.closest("[data-desktop-stage]");
-    const cardRect = card?.getBoundingClientRect();
-    const stageRect = stage?.getBoundingClientRect();
-    const originX =
-      cardRect && stageRect
-        ? cardRect.left - stageRect.left
-        : Math.max(12, stageSize.width - widgetWidth - 16);
-    const originY = cardRect && stageRect ? cardRect.top - stageRect.top : 16;
-
     dragRef.current = {
       id,
       startX: event.clientX,
       startY: event.clientY,
-      originX,
-      originY,
+      originX: origin.x,
+      originY: origin.y,
+      moved: false,
     };
-    document.body.style.cursor = "grabbing";
-    document.body.style.userSelect = "none";
     event.preventDefault();
     event.stopPropagation();
   };
 
   return (
     <>
-      {docked.length > 0 && (
+      {draggedWidget && (
         <div
-          aria-label="Desktop widgets"
-          className="pointer-events-none absolute top-3 right-4 bottom-12 z-[2] flex flex-col items-end gap-3 overflow-y-auto pr-0.5"
-        >
-          {docked.map((placement) => {
-            const def = DESKTOP_WIDGET_CATALOG.find((d) => d.id === placement.id);
-            if (!def) return null;
-            return (
-              <WidgetShell
-                key={def.id}
-                title={def.title}
-                icon={def.icon}
-                width={widgetWidth}
-                displaySize={displaySize}
-                onRemove={() => onRemoveWidget(def.id)}
-                onDragStart={(e) => startDrag(def.id, e)}
-              >
-                {renderWidgetBody(def.id, data, onOpenPage)}
-              </WidgetShell>
-            );
-          })}
-        </div>
+          aria-hidden="true"
+          style={{
+            left: widgetGridToPixel(draggedWidget.targetCell, stageSize, displaySize).x,
+            top: widgetGridToPixel(draggedWidget.targetCell, stageSize, displaySize).y,
+            width: widgetWidth,
+            height: widgetHeight,
+            zIndex: 2,
+          }}
+          className="pointer-events-none absolute rounded-xl border-2 border-dashed border-primary/60 bg-primary/10 transition-all duration-75"
+        />
       )}
 
-      {floating.map((placement) => {
+      {enabled.map((placement) => {
         const def = DESKTOP_WIDGET_CATALOG.find((d) => d.id === placement.id);
         if (!def) return null;
-        const left = Math.max(
-          12,
-          Math.min(stageSize.width - widgetWidth - 12, placement.x ?? 16),
-        );
-        const top = Math.max(12, Math.min(stageSize.height - 96, placement.y ?? 16));
+        const gridPos = resolvedPositions[def.id] ?? { col: 0, row: 0 };
+        const basePx = widgetGridToPixel(gridPos, stageSize, displaySize);
+        const isDragging = draggedWidget?.id === def.id;
+        const px = isDragging
+          ? { x: draggedWidget.x, y: draggedWidget.y }
+          : basePx;
+
         return (
           <div
             key={def.id}
-            style={{ left, top, zIndex: 3 }}
+            style={{
+              left: px.x,
+              top: px.y,
+              zIndex: isDragging ? 5 : 2,
+            }}
             className="pointer-events-none absolute"
           >
             <WidgetShell
               title={def.title}
               icon={def.icon}
               width={widgetWidth}
+              height={widgetHeight}
               displaySize={displaySize}
+              dragging={isDragging}
               onRemove={() => onRemoveWidget(def.id)}
-              onDragStart={(e) => startDrag(def.id, e)}
+              onDragStart={(e) => startDrag(def.id, basePx, e)}
             >
-              {renderWidgetBody(def.id, data, onOpenPage)}
+              {renderWidgetBody(def.id, data, onOpenPage, displaySize)}
             </WidgetShell>
           </div>
         );
