@@ -22,7 +22,7 @@ function Input({
       event.altKey ||
       event.ctrlKey ||
       event.metaKey ||
-      ["button", "checkbox", "file", "radio", "reset", "submit"].includes(
+      ["button", "checkbox", "radio", "reset", "submit"].includes(
         event.currentTarget.type,
       )
     )
@@ -31,24 +31,31 @@ function Input({
       event.preventDefault();
       return;
     }
-    const dialog = event.currentTarget.closest<HTMLElement>('[role="dialog"]');
+    const container =
+      event.currentTarget.closest<HTMLElement>('[role="dialog"]') ??
+      event.currentTarget.closest<HTMLElement>("form");
     const saveButton =
-      dialog?.querySelector<HTMLButtonElement>(
+      container?.querySelector<HTMLButtonElement>(
         "button[data-operator-save-and-add]:not(:disabled)",
       ) ??
-      dialog?.querySelector<HTMLButtonElement>(
+      container?.querySelector<HTMLButtonElement>(
         "button[data-operator-save]:not(:disabled)",
       );
     if (saveButton) {
       event.preventDefault();
       saveButton.click();
+      return;
+    }
+    if (event.currentTarget.type === "file") {
+      event.preventDefault();
+      event.currentTarget.form?.requestSubmit();
     }
   }
   const input = <InputPrimitive
       type={isPassword && showPassword ? 'text' : type}
       data-slot="input"
       className={cn(
-        "h-10 w-full min-w-0 rounded-[2px] border border-input bg-background px-3 py-1.5 text-base transition-colors outline-none file:inline-flex file:h-7 file:border-0 file:bg-transparent file:text-base file:font-medium file:text-foreground placeholder:text-muted-foreground hover:border-foreground/60 focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:cursor-not-allowed disabled:bg-input/20 disabled:opacity-60 aria-invalid:border-destructive aria-invalid:ring-1 aria-invalid:ring-destructive/20",
+        "h-10 w-full min-w-0 rounded-md border border-input bg-background px-3 py-1.5 text-base transition-colors outline-none file:inline-flex file:h-7 file:border-0 file:bg-transparent file:text-base file:font-medium file:text-foreground placeholder:text-muted-foreground hover:border-foreground/50 focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:cursor-not-allowed disabled:bg-input/20 disabled:opacity-60 aria-invalid:border-destructive aria-invalid:ring-1 aria-invalid:ring-destructive/20",
         isPassword && 'pr-10',
         className
       )}
@@ -58,7 +65,7 @@ function Input({
   if (!isPassword) return input
   return <span className="relative block w-full min-w-0">
     {input}
-    <button type="button" aria-label={showPassword ? 'Hide password' : 'Show password'} title={showPassword ? 'Hide password' : 'Show password'} className="absolute inset-y-0 right-1 flex w-9 items-center justify-center rounded-[2px] text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none" disabled={props.disabled} onMouseDown={(event) => event.preventDefault()} onClick={() => setShowPassword((visible) => !visible)}>
+    <button type="button" aria-label={showPassword ? 'Hide password' : 'Show password'} title={showPassword ? 'Hide password' : 'Show password'} className="absolute inset-y-0 right-1 flex w-9 items-center justify-center rounded-md text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none" disabled={props.disabled} onMouseDown={(event) => event.preventDefault()} onClick={() => setShowPassword((visible) => !visible)}>
       {showPassword ? <Mdl2Icon name="hide" className="size-4" /> : <Mdl2Icon name="view" className="size-4" />}
     </button>
   </span>

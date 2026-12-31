@@ -179,7 +179,7 @@ export function DatePicker({
         }
       }}
     >
-      <div className="flex min-w-0 items-center rounded-[2px] focus-within:ring-2 focus-within:ring-ring [&_[data-slot=input]]:focus-visible:border-input [&_[data-slot=input]]:focus-visible:ring-0 [&_[data-slot=input]]:ring-0 [&_[data-slot=input][aria-invalid]]:ring-0 [&_[data-slot=button]]:focus-visible:border-input [&_[data-slot=button][aria-invalid]]:ring-0">
+      <div className="flex min-w-0 items-center gap-1.5">
         <Input
           id={id}
           type="text"
@@ -192,7 +192,7 @@ export function DatePicker({
           aria-invalid={Boolean(manualError) || undefined}
           aria-describedby={manualError ? `${id}-date-error` : undefined}
           data-enter-navigation-control
-          className="min-w-0 flex-1 rounded-r-none border-r-0 focus-visible:border-input focus-visible:ring-0"
+          className="min-w-0 flex-1"
           onChange={(event) => {
             const rawText = event.currentTarget.value;
             const nextDraft = /[- ]/.test(rawText)
@@ -270,7 +270,7 @@ export function DatePicker({
               aria-expanded={open}
               aria-haspopup="dialog"
               aria-label="Choose date from calendar"
-              className="h-10 shrink-0 rounded-l-none border-l-0 px-3 text-base font-normal hover:border-input hover:bg-background focus-visible:border-input focus-visible:ring-0"
+              className="h-10 shrink-0 px-3 text-base font-normal"
             >
               <span className="inline-flex h-6 shrink-0 items-center gap-2">
                 {validSelectedDate ? (

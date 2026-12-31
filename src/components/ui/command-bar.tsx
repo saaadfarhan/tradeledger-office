@@ -6,9 +6,11 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
+  DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Mdl2Icon, type Mdl2GlyphName } from "@/components/ui/mdl2-icon";
+import { ShortcutText } from "@/components/ui/kbd";
 
 export interface CommandBarAction {
   id: string;
@@ -28,6 +30,8 @@ export interface CommandBarProps {
   secondary?: CommandBarAction[];
   /** Show text labels next to icons on primary commands (default false for compact Win10 app bars). */
   showLabels?: boolean;
+  /** Render compact 32px icon buttons suited for Windows 11 title bars. */
+  compact?: boolean;
   className?: string;
   children?: React.ReactNode;
 }
@@ -39,12 +43,15 @@ export function CommandBar({
   primary = [],
   secondary = [],
   showLabels = false,
+  compact = false,
   className,
   children,
 }: CommandBarProps) {
   const hasOverflow = secondary.length > 0;
   const [overflowOpen, setOverflowOpen] = React.useState(false);
   const primaryLabels = showLabels;
+  const iconButtonSize = compact ? "icon-sm" : "icon-lg";
+  const iconSizeClass = compact ? "size-4" : "size-5";
 
   return (
     <div
@@ -58,7 +65,7 @@ export function CommandBar({
           key={action.id}
           type="button"
           variant="ghost"
-          size={primaryLabels ? "sm" : "icon-lg"}
+          size={primaryLabels ? "sm" : iconButtonSize}
           disabled={action.disabled}
           aria-label={action.label}
           title={
@@ -75,7 +82,7 @@ export function CommandBar({
         >
           <Mdl2Icon
             name={action.icon}
-            className={primaryLabels ? undefined : "size-5"}
+            className={primaryLabels ? undefined : iconSizeClass}
             data-icon={primaryLabels ? "inline-start" : undefined}
           />
           {primaryLabels && <span>{action.label}</span>}
@@ -88,16 +95,16 @@ export function CommandBar({
               <Button
                 type="button"
                 variant="ghost"
-                size="icon-lg"
+                size={iconButtonSize}
                 aria-label="More commands"
                 aria-expanded={overflowOpen}
                 title="See more"
               >
-                <Mdl2Icon name="more" className="size-5" />
+                <Mdl2Icon name="more" className={iconSizeClass} />
               </Button>
             }
           />
-          <DropdownMenuContent align="end" className="w-56">
+          <DropdownMenuContent align="end" sideOffset={6} className="min-w-56 w-auto max-w-72">
             {secondary.map((action) => (
               <React.Fragment key={action.id}>
                 {action.separatorBefore && <DropdownMenuSeparator />}
@@ -105,14 +112,14 @@ export function CommandBar({
                   disabled={action.disabled}
                   variant={action.variant}
                   onClick={action.onSelect}
-                  className="gap-2.5 px-2.5 py-2"
+                  className="gap-3 px-2.5 py-1.5"
                 >
                   <Mdl2Icon name={action.icon} className="shrink-0" />
                   <span className="flex-1 truncate">{action.label}</span>
                   {action.shortcut && (
-                    <span className="ml-auto text-xs text-muted-foreground">
-                      {action.shortcut}
-                    </span>
+                    <DropdownMenuShortcut>
+                      <ShortcutText value={action.shortcut} />
+                    </DropdownMenuShortcut>
                   )}
                 </DropdownMenuItem>
               </React.Fragment>

@@ -1,5 +1,5 @@
 import { officeBridge } from "@/api/officeBridge";
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { Mdl2Icon } from "@/components/ui/mdl2-icon";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { toast } from "sonner";
@@ -159,7 +159,7 @@ export function LocationsPage({
               </TableHeader>
               <TableBody>
                 {rows.map((row) => (
-                  <>
+                  <Fragment key={row.name}>
                   <TableRow key={row.name} onClick={(event) => { if (row.movements === 0) toggleRowSelectionFromClick(event, () => toggle(row.name)); }} className={row.movements === 0 ? "cursor-pointer" : undefined} data-state={selectedIds.includes(row.name) ? "selected" : undefined}>
                     <TableCell><Checkbox aria-label={`Select ${row.name}`} disabled={row.movements > 0} checked={selectedIds.includes(row.name)} onCheckedChange={() => toggle(row.name)} /></TableCell>
                     <TableCell className="font-medium">{row.name}</TableCell>
@@ -231,7 +231,7 @@ export function LocationsPage({
                       </TableCell>
                     </TableRow>
                   )}
-                  </>
+                  </Fragment>
                 ))}
                 {!rows.length && (
                   <TableRow>

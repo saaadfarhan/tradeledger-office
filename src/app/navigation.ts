@@ -50,12 +50,14 @@ export const pageNames: Record<Page, string> = {
 export const permissionPageNames: Record<Page, string> = {
   ...pageNames,
   home: "Overview",
+  items: "Items",
   pendingGoods: "Items",
   rateList: "Items",
 };
 
 const legacyPermissionNames: Partial<Record<Page, string[]>> = {
   cheques: ["Cheque Detail"],
+  items: ["Chart of Items"],
 };
 
 export function hasPagePermission(permissions: string[], page: Page): boolean {

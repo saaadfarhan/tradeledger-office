@@ -1,5 +1,4 @@
 import { officeBridge } from "@/api/officeBridge";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   lazy,
   Suspense,
@@ -22,7 +21,31 @@ import {
 } from "@/components/ui/accordion";
 import { Input } from "@/components/ui/input";
 import { AppStatusBar } from "@/components/layout/AppStatusBar";
+import {
+  DesktopWorkspace,
+  type DesktopWindow,
+} from "@/components/desktop/DesktopWorkspace";
 import { PageHeader } from "@/components/layout/PageHeader";
+import {
+  TitleBar,
+  toggleAppFullscreen,
+  useTauriWindowState,
+} from "@/components/layout/TitleBar";
+import {
+  readDesktopMode,
+  readDesktopWorkspaceSnapshot,
+  saveDesktopMode,
+  saveDesktopWorkspaceSnapshot,
+} from "@/lib/preferences";
+import {
+  clampWindowBounds,
+  computeCascadeBounds,
+  computeSnapBounds,
+  computeTileLayout,
+  type DesktopWindowBounds,
+  type SnapZone,
+  type StageSize,
+} from "@/lib/desktop-windows";
 import { Field } from "@/components/forms/Fields";
 import { Separator } from "@/components/ui/separator";
 import {
@@ -62,6 +85,7 @@ import {
   CommandShortcut,
 } from "@/components/ui/command";
 import { Toaster } from "@/components/ui/sonner";
+import { Kbd, KbdGroup } from "@/components/ui/kbd";
 import type {
   Account,
   AuditEvent,
@@ -79,6 +103,11 @@ import type {
 } from "@/types";
 import { REPORT_NAMES } from "@/lib/report-names";
 import { matchAppKeybinding } from "@/lib/app-keybindings";
+import {
+  evaluatePaletteMath,
+  fuzzyScoreText,
+  parsePaletteInput,
+} from "@/lib/command-palette";
 import {
   applyTheme,
   WALLPAPER_ACCENT,
@@ -118,6 +147,10 @@ import {
   DashboardPage,
 } from "@/features/dashboard/DashboardPage";
 import {
+  RecordInspectorDialog,
+  type InspectRecordTarget,
+} from "@/components/RecordInspectorDialog";
+import {
   AccountsTable,
   ItemsTable,
   MasterPage,
@@ -132,10 +165,21 @@ import { hasPagePermission, pageNames } from "@/app/navigation";
 import {
   CursorContextMenu,
   type ContextMenuAction,
+  type ContextMenuDefinition,
   type ContextMenuPoint,
 } from "@/components/context/CursorContextMenu";
 import {
+  buildBadgeMenu,
+  buildCardMenu,
+  buildChromeMenu,
+  buildDialogMenu,
+  buildLinkMenu,
+  buildPageHeaderMenu,
   buildRecordRowMenu,
+  buildSelectionMenu,
+  buildTableContainerMenu,
+  buildTableHeadMenu,
+  buildTableSummaryMenu,
   buildTextMenu,
 } from "@/lib/context-menu-targets";
 import { copyText } from "@/lib/clipboard";
@@ -168,6 +212,7 @@ type SearchRecord = {
 
 type AppContextMenuState =
   | { kind: "app"; point: ContextMenuPoint }
+  | { kind: "chrome"; point: ContextMenuPoint }
   | {
       kind: "nav";
       point: ContextMenuPoint;
@@ -176,13 +221,27 @@ type AppContextMenuState =
       report?: string;
       inPane?: boolean;
     }
+  | { kind: "table-head"; point: ContextMenuPoint; th: HTMLTableCellElement }
+  | {
+      kind: "table-summary";
+      point: ContextMenuPoint;
+      row: HTMLTableRowElement;
+      cell: HTMLElement | null;
+    }
   | {
       kind: "row";
       point: ContextMenuPoint;
       row: HTMLTableRowElement;
       cell: HTMLElement | null;
     }
-  | { kind: "text"; point: ContextMenuPoint; target: HTMLElement };
+  | { kind: "table-container"; point: ContextMenuPoint; container: HTMLElement }
+  | { kind: "text"; point: ContextMenuPoint; target: HTMLElement }
+  | { kind: "selection"; point: ContextMenuPoint; text: string }
+  | { kind: "link"; point: ContextMenuPoint; link: HTMLAnchorElement }
+  | { kind: "badge"; point: ContextMenuPoint; badge: HTMLElement }
+  | { kind: "card"; point: ContextMenuPoint; card: HTMLElement }
+  | { kind: "page-header"; point: ContextMenuPoint; header: HTMLElement }
+  | { kind: "dialog"; point: ContextMenuPoint; dialog: HTMLElement };
 
 const navigationGroups: Array<{
   title: string;
@@ -194,6 +253,12 @@ const navigationGroups: Array<{
     icon: "calendarDay",
     pages: ["cheques", "payment", "purchase", "sale"],
   },
+  {
+    title: "Stockroom",
+    icon: "package",
+    pages: ["locations", "pendingGoods", "transfer"],
+  },
+  { title: "Reports", icon: "report", pages: ["reports"] },
   {
     title: "Masters",
     icon: "dashboard",
@@ -207,13 +272,7 @@ const navigationGroups: Array<{
   {
     title: "Office Tools",
     icon: "repair",
-    pages: ["audit", "keybindings", "manual", "settings"],
-  },
-  { title: "Reports", icon: "report", pages: ["reports"] },
-  {
-    title: "Stockroom",
-    icon: "package",
-    pages: ["locations", "pendingGoods", "transfer"],
+    pages: ["audit", "keybindings", "manual"],
   },
 ];
 const reportNavigationItems: Array<{
@@ -236,7 +295,7 @@ const reportNavigationItems: Array<{
 ];
 
 const sidebarHeadingClassName =
-  "h-12 rounded-[2px] border border-transparent px-4 py-3 text-base font-semibold tracking-normal text-foreground transition-colors hover:bg-muted hover:no-underline";
+  "h-10 rounded-md border border-transparent px-3 py-2 text-sm font-semibold tracking-normal text-foreground transition-colors hover:bg-muted hover:no-underline";
 const SIDEBAR_PINNED_KEY = "purchase-sale-sidebar-pinned";
 const SIDEBAR_WIDTH_KEY = "purchase-sale-sidebar-width";
 const DEFAULT_SIDEBAR_WIDTH = 320;
@@ -378,16 +437,54 @@ export function App() {
   const [wallpaperAccent, setWallpaperAccent] = useState<string | null>(null);
   const [textScale, setTextScale] = useState<TextScale>(readTextScale);
   const [direction] = useState<Direction>(readDirection);
+  const [desktopMode, setDesktopModeState] = useState<boolean>(readDesktopMode);
+  const { fullscreen: appFullscreen } = useTauriWindowState();
+  const appFullscreenRef = useRef(appFullscreen);
+  appFullscreenRef.current = appFullscreen;
+  const [desktopWindows, setDesktopWindows] = useState<DesktopWindow[]>([]);
+  const [activeDesktopWindowId, setActiveDesktopWindowId] = useState<string | null>(null);
+  const desktopZRef = useRef(10);
+  const desktopStageRef = useRef<StageSize>({ width: 1160, height: 680 });
   const resolvedTheme = resolveThemeMode(themeMode);
   const effectiveAccentColor =
     accentColor === WALLPAPER_ACCENT
       ? (wallpaperAccent ?? "default")
       : accentColor;
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const [windowMaximized, setWindowMaximized] = useState(false);
+  const [pageSwitcherOpen, setPageSwitcherOpen] = useState(false);
+  const [pageSwitcherQuery, setPageSwitcherQuery] = useState("");
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState("");
+  const paletteInputRef = useRef<HTMLInputElement>(null);
+  const [reopenPaletteAfterInspect, setReopenPaletteAfterInspect] =
+    useState(false);
+  const [recentPaletteIds, setRecentPaletteIds] = useState<string[]>(() => {
+    try {
+      const saved = window.localStorage.getItem("tradeledger-recent-commands");
+      const parsed = saved ? JSON.parse(saved) : [];
+      return Array.isArray(parsed)
+        ? parsed.filter((id): id is string => typeof id === "string").slice(0, 6)
+        : [];
+    } catch {
+      return [];
+    }
+  });
   const [searchResultsQuery, setSearchResultsQuery] = useState("");
+  const [inspectHistory, setInspectHistory] = useState<InspectRecordTarget[]>([]);
+  const inspectTarget = inspectHistory.length
+    ? inspectHistory[inspectHistory.length - 1]
+    : null;
+  const openInspectRecord = (
+    target: InspectRecordTarget,
+    { returnToPalette = false }: { returnToPalette?: boolean } = {},
+  ) => {
+    setReopenPaletteAfterInspect(returnToPalette);
+    setInspectHistory([target]);
+  };
+  const pushInspectRecord = (target: InspectRecordTarget) =>
+    setInspectHistory((current) => [...current, target]);
+  const popInspectRecord = () =>
+    setInspectHistory((current) => current.slice(0, -1));
   const [searchResultKind, setSearchResultKind] = useState("all");
   const [confirmAction, setConfirmAction] = useState<"logout" | "quit" | null>(
     null,
@@ -439,6 +536,16 @@ export function App() {
       )
         return;
 
+      if (
+        target.matches("[data-desktop-stage]") ||
+        target.closest(
+          "[data-desktop-shortcut], [data-desktop-window-titlebar], [data-desktop-taskbar]",
+        )
+      ) {
+        setContextMenu((prev) => (prev ? null : prev));
+        return;
+      }
+
       const point =
         event.clientX === 0 && event.clientY === 0
           ? (() => {
@@ -481,16 +588,96 @@ export function App() {
         }
       }
 
+      const link = target.closest<HTMLAnchorElement>("a[href]");
+      if (link) {
+        setContextMenu({ kind: "link", point, link });
+        return;
+      }
+
+      const tableHead = target.closest<HTMLTableCellElement>(
+        'th[data-slot="table-head"]',
+      );
+      if (tableHead) {
+        setContextMenu({ kind: "table-head", point, th: tableHead });
+        return;
+      }
+
       const row = target.closest<HTMLTableRowElement>(
         'tr[data-slot="table-row"]',
       );
-      if (row && row.closest("tbody")) {
+      if (row) {
+        if (
+          row.dataset.summaryRow === "true" ||
+          row.closest("tfoot")
+        ) {
+          setContextMenu({
+            kind: "table-summary",
+            point,
+            row,
+            cell: target.closest("td"),
+          });
+          return;
+        }
+        if (row.closest("tbody")) {
+          setContextMenu({
+            kind: "row",
+            point,
+            row,
+            cell: target.closest("td"),
+          });
+          return;
+        }
+      }
+
+      const tableContainer = target.closest<HTMLElement>(
+        '[data-slot="table-container"]',
+      );
+      if (tableContainer) {
         setContextMenu({
-          kind: "row",
+          kind: "table-container",
           point,
-          row,
-          cell: target.closest("td"),
+          container: tableContainer,
         });
+        return;
+      }
+
+      const selected = window.getSelection()?.toString() ?? "";
+      if (selected.trim().length > 0) {
+        setContextMenu({ kind: "selection", point, text: selected });
+        return;
+      }
+
+      const badge = target.closest<HTMLElement>('[data-slot="badge"]');
+      if (badge) {
+        setContextMenu({ kind: "badge", point, badge });
+        return;
+      }
+
+      const pageHeader = target.closest<HTMLElement>("main header");
+      if (pageHeader) {
+        setContextMenu({ kind: "page-header", point, header: pageHeader });
+        return;
+      }
+
+      const card = target.closest<HTMLElement>('[data-slot="card"]');
+      if (card) {
+        setContextMenu({ kind: "card", point, card });
+        return;
+      }
+
+      const chrome = target.closest<HTMLElement>(
+        'aside[aria-label="Main navigation"], footer[aria-label="Application status"], [data-tauri-drag-region]',
+      );
+      if (chrome) {
+        setContextMenu({ kind: "chrome", point });
+        return;
+      }
+
+      const dialog = target.closest<HTMLElement>(
+        '[data-slot="dialog-content"], [data-slot="sheet-content"], [data-slot="alert-dialog-content"]',
+      );
+      if (dialog) {
+        setContextMenu({ kind: "dialog", point, dialog });
         return;
       }
 
@@ -631,28 +818,6 @@ export function App() {
       cancelled = true;
     };
   }, [resolvedTheme]);
-
-  useEffect(() => {
-    if (!("__TAURI_INTERNALS__" in window)) return;
-    const currentWindow = getCurrentWindow();
-    let cancelled = false;
-    let unlisten: (() => void) | undefined;
-    void currentWindow.isMaximized().then((maximized) => {
-      if (!cancelled) setWindowMaximized(maximized);
-    });
-    void currentWindow.onResized(() => {
-      void currentWindow.isMaximized().then((maximized) => {
-        if (!cancelled) setWindowMaximized(maximized);
-      });
-    }).then((dispose) => {
-      if (cancelled) dispose();
-      else unlisten = dispose;
-    });
-    return () => {
-      cancelled = true;
-      unlisten?.();
-    };
-  }, []);
 
   useEffect(() => {
     window.localStorage.setItem(SIDEBAR_PINNED_KEY, String(sidebarPinned));
@@ -933,7 +1098,13 @@ export function App() {
       }
       event.preventDefault();
       switch (action) {
-        case "search":
+        case "switchPage":
+          setPaletteOpen(false);
+          setPageSwitcherQuery("");
+          setPageSwitcherOpen(true);
+          break;
+        case "commandPalette":
+          setPageSwitcherOpen(false);
           setPaletteQuery("");
           setPaletteOpen(true);
           break;
@@ -987,6 +1158,9 @@ export function App() {
         case "refresh":
           if (session && !openOverlays().length) void refresh();
           break;
+        case "fullscreen":
+          void toggleAppFullscreen(appFullscreenRef.current);
+          break;
         case "quit":
           setConfirmAction("quit");
           break;
@@ -1008,14 +1182,363 @@ export function App() {
 
   const canOpenAdminTools = () =>
     adminToolsUnlockedUntil !== null && adminToolsUnlockedUntil > Date.now();
-  const commitNavigation = (nextPage: Page) => {
+
+  const resolveDesktopMeta = (targetPage: Page): { label: string; icon: Mdl2GlyphName } => {
+    const entry = [
+      { id: "home" as const, label: "Home", icon: "home" as Mdl2GlyphName },
+      { id: "company" as const, label: "Company Profile", icon: "building" as Mdl2GlyphName },
+      { id: "accounts" as const, label: "Chart of Accounts", icon: "bank" as Mdl2GlyphName },
+      { id: "items" as const, label: "Chart of Items", icon: "package" as Mdl2GlyphName },
+      { id: "rateList" as const, label: "Rate List", icon: "calculator" as Mdl2GlyphName },
+      { id: "locations" as const, label: "Locations", icon: "mapPin" as Mdl2GlyphName },
+      { id: "transfer" as const, label: "Transfer", icon: "arrowLeftRight" as Mdl2GlyphName },
+      { id: "pendingGoods" as const, label: "Pending Goods", icon: "archive" as Mdl2GlyphName },
+      { id: "cheques" as const, label: "Cheque Receipt", icon: "walletCards" as Mdl2GlyphName },
+      { id: "payment" as const, label: "Payment / Receipt", icon: "paymentCards" as Mdl2GlyphName },
+      { id: "purchase" as const, label: "Purchase Challans", icon: "download" as Mdl2GlyphName },
+      { id: "sale" as const, label: "Sale Challans", icon: "upload" as Mdl2GlyphName },
+      { id: "reports" as const, label: "Reports", icon: "report" as Mdl2GlyphName },
+      { id: "users" as const, label: "User Rights", icon: "permissions" as Mdl2GlyphName },
+      { id: "audit" as const, label: "Audit Log", icon: "history" as Mdl2GlyphName },
+      { id: "database" as const, label: "Database Tools", icon: "database" as Mdl2GlyphName },
+      { id: "settings" as const, label: "Settings", icon: "settings" as Mdl2GlyphName },
+      { id: "manual" as const, label: "Manual", icon: "bookOpen" as Mdl2GlyphName },
+      { id: "keybindings" as const, label: "Keybindings", icon: "keyboard" as Mdl2GlyphName },
+      { id: "search" as const, label: "Global Search", icon: "search" as Mdl2GlyphName },
+    ].find((item) => item.id === targetPage);
+    return entry
+      ? { label: entry.label, icon: entry.icon }
+      : { label: pageNames[targetPage], icon: "page" };
+  };
+
+  const openDesktopWindow = (
+    targetPage: Page,
+    options?: { maximize?: boolean },
+  ) => {
+    const meta = resolveDesktopMeta(targetPage);
+    desktopZRef.current += 1;
+    const nextZ = desktopZRef.current;
+    setDesktopWindows((current) => {
+      const existing = current.find((w) => w.page === targetPage);
+      if (existing) {
+        setActiveDesktopWindowId(existing.id);
+        return current.map((w) =>
+          w.id === existing.id
+            ? {
+                ...w,
+                minimized: false,
+                maximized: options?.maximize ? true : w.maximized,
+                zIndex: nextZ,
+              }
+            : w,
+        );
+      }
+      const stage = desktopStageRef.current;
+      const bounds = computeCascadeBounds(current.length, stage);
+      const id = `${targetPage}-${Date.now()}`;
+      setActiveDesktopWindowId(id);
+      return [
+        ...current,
+        {
+          id,
+          page: targetPage,
+          title: meta.label,
+          icon: meta.icon,
+          ...bounds,
+          minimized: false,
+          maximized: Boolean(options?.maximize),
+          zIndex: nextZ,
+        },
+      ];
+    });
+  };
+
+  const focusDesktopWindow = (id: string) => {
+    desktopZRef.current += 1;
+    const nextZ = desktopZRef.current;
+    setActiveDesktopWindowId(id);
+    setDesktopWindows((current) => {
+      const found = current.find((w) => w.id === id);
+      if (found) {
+        setPage(found.page);
+      }
+      return current.map((w) =>
+        w.id === id ? { ...w, minimized: false, zIndex: nextZ } : w,
+      );
+    });
+  };
+
+  const pickTopVisibleWindowId = (list: DesktopWindow[]) => {
+    const visible = list.filter((w) => !w.minimized);
+    if (!visible.length) return null;
+    return visible.reduce((best, cur) => (cur.zIndex > best.zIndex ? cur : best)).id;
+  };
+
+  const closeDesktopWindow = (id: string) => {
+    setDesktopWindows((current) => {
+      const next = current.filter((w) => w.id !== id);
+      setActiveDesktopWindowId((prev) =>
+        prev === id ? pickTopVisibleWindowId(next) : prev,
+      );
+      return next;
+    });
+  };
+
+  const closeOtherDesktopWindows = (id: string) => {
+    setDesktopWindows((current) => {
+      const keep = current.find((w) => w.id === id);
+      if (!keep) return current;
+      setActiveDesktopWindowId(keep.minimized ? null : keep.id);
+      return [keep];
+    });
+  };
+
+  const closeAllDesktopWindows = () => {
+    setDesktopWindows([]);
+    setActiveDesktopWindowId(null);
+  };
+
+  const minimizeDesktopWindow = (id: string) => {
+    setDesktopWindows((current) => {
+      const next = current.map((w) =>
+        w.id === id ? { ...w, minimized: true } : w,
+      );
+      setActiveDesktopWindowId((prev) =>
+        prev === id ? pickTopVisibleWindowId(next) : prev,
+      );
+      return next;
+    });
+  };
+
+  const toggleMaximizeDesktopWindow = (id: string) => {
+    desktopZRef.current += 1;
+    const nextZ = desktopZRef.current;
+    setActiveDesktopWindowId(id);
+    setDesktopWindows((current) =>
+      current.map((w) =>
+        w.id === id
+          ? { ...w, maximized: !w.maximized, minimized: false, zIndex: nextZ }
+          : w,
+      ),
+    );
+  };
+
+  const updateDesktopWindowBounds = (
+    id: string,
+    bounds: DesktopWindowBounds,
+  ) => {
+    setDesktopWindows((current) =>
+      current.map((w) => (w.id === id ? { ...w, ...bounds } : w)),
+    );
+  };
+
+  const restoreAndMoveDesktopWindow = (
+    id: string,
+    bounds: DesktopWindowBounds,
+  ) => {
+    desktopZRef.current += 1;
+    const nextZ = desktopZRef.current;
+    setActiveDesktopWindowId(id);
+    setDesktopWindows((current) =>
+      current.map((w) =>
+        w.id === id
+          ? { ...w, ...bounds, maximized: false, minimized: false, zIndex: nextZ }
+          : w,
+      ),
+    );
+  };
+
+  const snapDesktopWindow = (
+    id: string,
+    zone: Exclude<SnapZone, null>,
+    stage: StageSize,
+  ) => {
+    desktopZRef.current += 1;
+    const nextZ = desktopZRef.current;
+    setActiveDesktopWindowId(id);
+    if (zone === "maximize") {
+      setDesktopWindows((current) =>
+        current.map((w) =>
+          w.id === id
+            ? { ...w, maximized: true, minimized: false, zIndex: nextZ }
+            : w,
+        ),
+      );
+      return;
+    }
+    const bounds = computeSnapBounds(zone, stage);
+    setDesktopWindows((current) =>
+      current.map((w) =>
+        w.id === id
+          ? { ...w, ...bounds, maximized: false, minimized: false, zIndex: nextZ }
+          : w,
+      ),
+    );
+  };
+
+  const minimizeAllDesktopWindows = () => {
+    setDesktopWindows((current) => current.map((w) => ({ ...w, minimized: true })));
+    setActiveDesktopWindowId(null);
+  };
+
+  const restoreAllDesktopWindows = () => {
+    setDesktopWindows((current) => {
+      const next = current.map((w) => ({ ...w, minimized: false }));
+      const topId = pickTopVisibleWindowId(next);
+      setActiveDesktopWindowId(topId);
+      const topWin = next.find((w) => w.id === topId);
+      if (topWin) setPage(topWin.page);
+      return next;
+    });
+  };
+
+  const cascadeDesktopWindows = (stage: StageSize = desktopStageRef.current) => {
+    setDesktopWindows((current) =>
+      current.map((w, index) => {
+        desktopZRef.current += 1;
+        const bounds = computeCascadeBounds(index, stage);
+        return {
+          ...w,
+          minimized: false,
+          maximized: false,
+          ...bounds,
+          zIndex: desktopZRef.current,
+        };
+      }),
+    );
+  };
+
+  const tileDesktopWindows = (stage: StageSize = desktopStageRef.current) => {
+    setDesktopWindows((current) => {
+      if (!current.length) return current;
+      const layout = computeTileLayout(current.length, stage);
+      return current.map((w, index) => ({
+        ...w,
+        minimized: false,
+        maximized: false,
+        ...layout[index],
+      }));
+    });
+  };
+
+  const handleDesktopStageResize = (stage: StageSize) => {
+    desktopStageRef.current = stage;
+    setDesktopWindows((current) =>
+      current.map((w) => {
+        if (w.maximized) return w;
+        const clamped = clampWindowBounds(w, stage);
+        if (
+          clamped.x === w.x &&
+          clamped.y === w.y &&
+          clamped.width === w.width &&
+          clamped.height === w.height
+        ) {
+          return w;
+        }
+        return { ...w, ...clamped };
+      }),
+    );
+  };
+
+  const setDesktopMode = (enabled: boolean) => {
+    setDesktopModeState(enabled);
+    saveDesktopMode(enabled);
+    if (enabled && desktopInitializedRef.current && desktopWindows.length === 0) {
+      openDesktopWindow(page);
+    }
+  };
+
+  const commitNavigation = (
+    nextPage: Page,
+    options?: { maximize?: boolean },
+  ) => {
     setPage(nextPage);
     setQuery("");
+    setPageSwitcherOpen(false);
     setPaletteOpen(false);
     setHistory((current) => [...current.slice(0, historyIndex + 1), nextPage]);
     setHistoryIndex((current) => current + 1);
+    if (desktopMode) {
+      openDesktopWindow(nextPage, options);
+    }
   };
-  const navigate = (nextPage: Page) => {
+  const desktopInitializedRef = useRef(false);
+  useEffect(() => {
+    if (session && desktopMode && !desktopInitializedRef.current) {
+      desktopInitializedRef.current = true;
+      if (desktopWindows.length === 0) {
+        const snapshot = readDesktopWorkspaceSnapshot(desktopStageRef.current);
+        const isAdministrator = session.isAdministrator === true;
+        const permitted = snapshot.windows.filter((w) => {
+          if (companySetupNeeded && w.page !== "company") return false;
+          if (!adminToolsPasswordConfigured && isAdministrator && w.page !== "company") {
+            return false;
+          }
+          if (["settings", "keybindings", "search"].includes(w.page)) return true;
+          if (w.page === "company" || w.page === "users" || w.page === "database") {
+            return isAdministrator;
+          }
+          return hasPagePermission(session.permissions, w.page);
+        });
+        if (permitted.length > 0) {
+          let maxZ = desktopZRef.current;
+          const restored: DesktopWindow[] = permitted.map((w, index) => {
+            const meta = resolveDesktopMeta(w.page);
+            maxZ = Math.max(maxZ, w.zIndex);
+            return {
+              id: `${w.page}-${Date.now()}-${index}`,
+              page: w.page,
+              title: meta.label,
+              icon: meta.icon,
+              x: w.x,
+              y: w.y,
+              width: w.width,
+              height: w.height,
+              minimized: w.minimized,
+              maximized: w.maximized,
+              zIndex: w.zIndex,
+            };
+          });
+          desktopZRef.current = maxZ + 1;
+          setDesktopWindows(restored);
+          const preferredActive = restored.find(
+            (w) => w.page === snapshot.activePage && !w.minimized,
+          );
+          const fallbackActive = pickTopVisibleWindowId(restored);
+          const nextActiveId = preferredActive?.id ?? fallbackActive;
+          setActiveDesktopWindowId(nextActiveId);
+          const activeWin = restored.find((w) => w.id === nextActiveId);
+          if (activeWin) setPage(activeWin.page);
+        } else {
+          openDesktopWindow(page);
+        }
+      }
+    }
+    if (!session) {
+      desktopInitializedRef.current = false;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session, desktopMode]);
+
+  useEffect(() => {
+    if (!session || !desktopInitializedRef.current) return;
+    const activeWin = desktopWindows.find((w) => w.id === activeDesktopWindowId);
+    saveDesktopWorkspaceSnapshot({
+      windows: desktopWindows.map((w) => ({
+        page: w.page,
+        x: w.x,
+        y: w.y,
+        width: w.width,
+        height: w.height,
+        minimized: w.minimized,
+        maximized: w.maximized,
+        zIndex: w.zIndex,
+      })),
+      activePage: activeWin?.page ?? null,
+    });
+  }, [session, desktopWindows, activeDesktopWindowId]);
+
+  const navigate = (nextPage: Page, options?: { maximize?: boolean }) => {
     const isAdministrator = session?.isAdministrator === true;
     if (nextPage === "company" && !isAdministrator) {
       toast.error("Only an administrator can open Company Profile");
@@ -1068,7 +1591,7 @@ export function App() {
       setAdminToolsPromptOpen(true);
       return;
     }
-    commitNavigation(nextPage);
+    commitNavigation(nextPage, options);
   };
   const openGlobalSearch = () => {
     navigate("search");
@@ -1098,6 +1621,9 @@ export function App() {
     setHistoryIndex(next);
     setPage(target);
     setQuery("");
+    if (desktopMode) {
+      openDesktopWindow(target);
+    }
   };
   const goBack = () => {
     if (historyIndex > 0) visitHistory(historyIndex - 1);
@@ -1212,32 +1738,38 @@ export function App() {
 
   if (authLoading)
     return (
-      <div className="grid min-h-screen place-items-center text-sm text-muted-foreground">
-        Checking sign-in…
+      <div className="flex h-svh min-h-0 flex-col overflow-hidden bg-canvas text-canvas-foreground">
+        <TitleBar tall />
+        <div className="grid min-h-0 flex-1 place-items-center text-sm text-muted-foreground">
+          Checking sign-in…
+        </div>
       </div>
     );
   if (!session)
     return (
-      <SignInPage
-        setup={!hasUsers}
-        connection={officeConnection}
-        onInstallationAuthorized={(status) => {
-          setHasUsers(status.hasUsers);
-          setCompanySetupNeeded(!status.hasCompanyProfile);
-          setAdminToolsPasswordConfigured(status.hasAdminToolsPassword);
-          setCompanyProfile(status.companyProfile || null);
-        }}
-        onSuccess={(value) => {
-          setSession(value);
-          setHasUsers(true);
-          setPage(
-            value.isAdministrator &&
-              (companySetupNeeded || !adminToolsPasswordConfigured)
-              ? "company"
-              : "home",
-          );
-        }}
-      />
+      <div className="flex h-svh min-h-0 flex-col overflow-hidden bg-canvas text-canvas-foreground">
+        <TitleBar tall />
+        <SignInPage
+          setup={!hasUsers}
+          connection={officeConnection}
+          onInstallationAuthorized={(status) => {
+            setHasUsers(status.hasUsers);
+            setCompanySetupNeeded(!status.hasCompanyProfile);
+            setAdminToolsPasswordConfigured(status.hasAdminToolsPassword);
+            setCompanyProfile(status.companyProfile || null);
+          }}
+          onSuccess={(value) => {
+            setSession(value);
+            setHasUsers(true);
+            setPage(
+              value.isAdministrator &&
+                (companySetupNeeded || !adminToolsPasswordConfigured)
+                ? "company"
+                : "home",
+            );
+          }}
+        />
+      </div>
     );
 
   const isAdministrator = session.isAdministrator;
@@ -1389,6 +1921,42 @@ export function App() {
       : searchResultGroups.filter(
           (group) => group.key === searchResultKind && group.records.length > 0,
         );
+  const inspectSearchRecord = (
+    record: SearchRecord,
+    returnToPalette = false,
+  ) => {
+    if (record.kind === "account" && record.fields.code) {
+      openInspectRecord(
+        { kind: "account", code: record.fields.code },
+        { returnToPalette },
+      );
+    } else if (record.kind === "item" && record.fields.code) {
+      openInspectRecord(
+        { kind: "item", code: record.fields.code },
+        { returnToPalette },
+      );
+    } else if (
+      (record.kind === "purchase-challan" || record.kind === "sale-challan") &&
+      record.fields.number
+    ) {
+      openInspectRecord(
+        { kind: "challan", number: record.fields.number },
+        { returnToPalette },
+      );
+    } else if (record.kind === "payment-voucher" && record.fields.number) {
+      openInspectRecord(
+        { kind: "voucher", number: record.fields.number },
+        { returnToPalette },
+      );
+    } else if (record.kind === "cheque" && record.fields.number) {
+      openInspectRecord(
+        { kind: "cheque", number: record.fields.number },
+        { returnToPalette },
+      );
+    } else {
+      navigate(record.page);
+    }
+  };
   const renderSearchResult = (record: SearchRecord) => (
     <Button
       key={`${record.page}-${record.title}`}
@@ -1396,7 +1964,7 @@ export function App() {
       data-nav-label={record.title}
       variant="ghost"
       className="h-auto w-full justify-start rounded-none px-4 py-3 text-left hover:bg-muted/60"
-      onClick={() => navigate(record.page)}
+      onClick={() => inspectSearchRecord(record)}
     >
       <Mdl2Icon name="search" className="size-4 shrink-0 text-muted-foreground" />
       <span className="min-w-0 flex-1">
@@ -1413,28 +1981,541 @@ export function App() {
       <Mdl2Icon name="arrowRight" className="size-4 shrink-0 text-muted-foreground" />
     </Button>
   );
-  const paletteTerms = normalizeSearchText(paletteQuery)
-    .split(/\s+/)
-    .filter(Boolean);
-  const matchesPaletteText = (value: string) => {
-    const normalized = normalizeSearchText(value);
-    return (
-      paletteTerms.length > 0 &&
-      paletteTerms.every((term) => normalized.includes(term))
-    );
+  const recordRecentPaletteCommand = (id: string) => {
+    setRecentPaletteIds((current) => {
+      const next = [id, ...current.filter((entry) => entry !== id)].slice(0, 6);
+      try {
+        window.localStorage.setItem(
+          "tradeledger-recent-commands",
+          JSON.stringify(next),
+        );
+      } catch {
+        // Ignore storage errors in restricted environments.
+      }
+      return next;
+    });
   };
-  const paletteMatches = (label: string, keywords = "") =>
-    !paletteQuery.trim() || matchesPaletteText(`${label} ${keywords}`);
-  const paletteActions = [
-    { label: "Global search", keywords: "records find", icon: "search" as const, shortcut: "Ctrl+Shift+F", run: openGlobalSearch },
-    { label: "Create new record", keywords: "add new", icon: "add" as const, shortcut: "Ctrl+N", run: () => { setPaletteOpen(false); requestAnimationFrame(() => [...document.querySelectorAll<HTMLButtonElement>("button[data-operator-new]")].find((node) => node.getClientRects().length > 0 && !node.disabled)?.click()); } },
-    { label: "Save current record", keywords: "submit form", icon: "check" as const, shortcut: "Ctrl+S", run: () => { setPaletteOpen(false); requestAnimationFrame(() => { const dialog = document.activeElement?.closest<HTMLElement>('[aria-modal="true"], [data-slot="dialog-content"], [data-slot="sheet-content"]'); [...document.querySelectorAll<HTMLButtonElement>("button[data-operator-save]")].find((node) => node.getClientRects().length > 0 && !node.disabled && (!dialog || dialog.contains(node)))?.click(); }); } },
-    { label: "Refresh office data", keywords: "reload records sync", icon: "refresh" as const, shortcut: "F5", run: () => { setPaletteOpen(false); void refresh(); } },
-    { label: "Go back", keywords: "previous page history", icon: "arrowLeft" as const, shortcut: "Alt+←", run: () => { setPaletteOpen(false); goBack(); } },
-    { label: "Go forward", keywords: "next page history", icon: "arrowRight" as const, shortcut: "Alt+→", run: () => { setPaletteOpen(false); goForward(); } },
-    { label: resolvedTheme === "dark" ? "Switch to light theme" : "Switch to dark theme", keywords: "appearance colors", icon: resolvedTheme === "dark" ? "sun" as const : "moon" as const, run: () => { setThemeMode(resolvedTheme === "dark" ? "light" : "dark"); setPaletteOpen(false); } },
-    { label: "Reload application", keywords: "restart", icon: "refresh" as const, shortcut: "Ctrl+R", run: () => { setPaletteOpen(false); runMenuAction("reload"); } },
+  const jumpAndCreate = (targetPage: Page) => {
+    setPaletteOpen(false);
+    if (page !== targetPage) {
+      navigate(targetPage);
+    }
+    window.setTimeout(() => {
+      [
+        ...document.querySelectorAll<HTMLButtonElement>(
+          "button[data-operator-new]",
+        ),
+      ]
+        .find((node) => node.getClientRects().length > 0 && !node.disabled)
+        ?.click();
+    }, 60);
+  };
+  const copyToClipboard = (value: string, label: string) => {
+    setPaletteOpen(false);
+    void navigator.clipboard
+      ?.writeText(value)
+      .then(() => toast.success(`Copied ${label}: ${value}`))
+      .catch(() => toast.error("Could not copy to clipboard"));
+  };
+
+  const parsedPalette = parsePaletteInput(paletteQuery);
+  const paletteMode = parsedPalette.mode;
+  const effectivePaletteQuery = parsedPalette.query;
+  const paletteMath =
+    paletteMode === "calc" || paletteMode === "all"
+      ? evaluatePaletteMath(effectivePaletteQuery)
+      : null;
+
+  const scorePaletteItem = (label: string, keywords = "") => {
+    if (!effectivePaletteQuery.trim()) return 0;
+    const labelScore = fuzzyScoreText(label, effectivePaletteQuery);
+    const fullScore = fuzzyScoreText(`${label} ${keywords}`, effectivePaletteQuery);
+    if (labelScore === null && fullScore === null) return null;
+    if (labelScore !== null && fullScore !== null) {
+      return Math.min(labelScore, fullScore + 5);
+    }
+    return labelScore ?? (fullScore !== null ? fullScore + 5 : null);
+  };
+
+  type PaletteActionEntry = {
+    id: string;
+    label: string;
+    keywords: string;
+    icon: React.ComponentProps<typeof Mdl2Icon>["name"];
+    shortcut?: string;
+    badge?: string;
+    run: () => void;
+  };
+
+  const paletteActions: PaletteActionEntry[] = [
+    {
+      id: "action:global-search",
+      label: "Global record search",
+      keywords: "records find all parties items challans cheques vouchers",
+      icon: "search",
+      shortcut: "Ctrl+Shift+F",
+      run: () => {
+        setPaletteOpen(false);
+        openGlobalSearch();
+      },
+    },
+    {
+      id: "action:switch-page",
+      label: "Switch page",
+      keywords: "navigate go to page quick open",
+      icon: "menu",
+      shortcut: "Ctrl+P",
+      run: () => {
+        setPaletteOpen(false);
+        setPageSwitcherQuery("");
+        setPageSwitcherOpen(true);
+      },
+    },
+    {
+      id: "action:new-record",
+      label: "Create new record on current page",
+      keywords: "add new create",
+      icon: "add",
+      shortcut: "Ctrl+N",
+      run: () => {
+        setPaletteOpen(false);
+        requestAnimationFrame(() =>
+          [
+            ...document.querySelectorAll<HTMLButtonElement>(
+              "button[data-operator-new]",
+            ),
+          ]
+            .find((node) => node.getClientRects().length > 0 && !node.disabled)
+            ?.click(),
+        );
+      },
+    },
+    {
+      id: "action:save-record",
+      label: "Save current record",
+      keywords: "submit form save",
+      icon: "check",
+      shortcut: "Ctrl+S",
+      run: () => {
+        setPaletteOpen(false);
+        requestAnimationFrame(() => {
+          const dialog = document.activeElement?.closest<HTMLElement>(
+            '[aria-modal="true"], [data-slot="dialog-content"], [data-slot="sheet-content"]',
+          );
+          [
+            ...document.querySelectorAll<HTMLButtonElement>(
+              "button[data-operator-save]",
+            ),
+          ]
+            .find(
+              (node) =>
+                node.getClientRects().length > 0 &&
+                !node.disabled &&
+                (!dialog || dialog.contains(node)),
+            )
+            ?.click();
+        });
+      },
+    },
+    {
+      id: "action:focus-search",
+      label: "Focus current page filter",
+      keywords: "filter search table",
+      icon: "search",
+      shortcut: "Ctrl+F",
+      run: () => {
+        setPaletteOpen(false);
+        requestAnimationFrame(() => {
+          const input = [
+            ...document.querySelectorAll<HTMLInputElement>(
+              "input[data-operator-search]",
+            ),
+          ].find((node) => node.getClientRects().length > 0 && !node.disabled);
+          input?.focus();
+          input?.select();
+        });
+      },
+    },
+    ...(hasPagePermission(session.permissions, "sale")
+      ? [
+          {
+            id: "workflow:new-sale",
+            label: "New Sale Challan",
+            keywords: "create invoice bill sale challan",
+            icon: "add" as const,
+            badge: "Workflow",
+            run: () => jumpAndCreate("sale"),
+          },
+        ]
+      : []),
+    ...(hasPagePermission(session.permissions, "purchase")
+      ? [
+          {
+            id: "workflow:new-purchase",
+            label: "New Purchase Challan",
+            keywords: "create bill purchase challan",
+            icon: "add" as const,
+            badge: "Workflow",
+            run: () => jumpAndCreate("purchase"),
+          },
+        ]
+      : []),
+    ...(hasPagePermission(session.permissions, "payment")
+      ? [
+          {
+            id: "workflow:new-payment",
+            label: "New Payment / Receipt Voucher",
+            keywords: "cash bank receipt payment voucher",
+            icon: "add" as const,
+            badge: "Workflow",
+            run: () => jumpAndCreate("payment"),
+          },
+        ]
+      : []),
+    ...(hasPagePermission(session.permissions, "cheques")
+      ? [
+          {
+            id: "workflow:new-cheque",
+            label: "New Cheque",
+            keywords: "bank cheque deposit",
+            icon: "add" as const,
+            badge: "Workflow",
+            run: () => jumpAndCreate("cheques"),
+          },
+        ]
+      : []),
+    ...(hasPagePermission(session.permissions, "accounts")
+      ? [
+          {
+            id: "workflow:new-account",
+            label: "New Account / Party",
+            keywords: "customer supplier ledger account",
+            icon: "add" as const,
+            badge: "Workflow",
+            run: () => jumpAndCreate("accounts"),
+          },
+        ]
+      : []),
+    ...(hasPagePermission(session.permissions, "items")
+      ? [
+          {
+            id: "workflow:new-item",
+            label: "New Item",
+            keywords: "product stock item rate",
+            icon: "add" as const,
+            badge: "Workflow",
+            run: () => jumpAndCreate("items"),
+          },
+        ]
+      : []),
+    ...(hasPagePermission(session.permissions, "transfer")
+      ? [
+          {
+            id: "workflow:new-transfer",
+            label: "New Stock Transfer",
+            keywords: "godown warehouse transfer stock",
+            icon: "add" as const,
+            badge: "Workflow",
+            run: () => jumpAndCreate("transfer"),
+          },
+        ]
+      : []),
+    {
+      id: "action:refresh",
+      label: "Refresh office data",
+      keywords: "reload records sync",
+      icon: "refresh",
+      shortcut: "F5",
+      run: () => {
+        setPaletteOpen(false);
+        void refresh();
+      },
+    },
+    {
+      id: "action:back",
+      label: "Go back",
+      keywords: "previous page history",
+      icon: "arrowLeft",
+      shortcut: "Alt+←",
+      run: () => {
+        setPaletteOpen(false);
+        goBack();
+      },
+    },
+    {
+      id: "action:forward",
+      label: "Go forward",
+      keywords: "next page history",
+      icon: "arrowRight",
+      shortcut: "Alt+→",
+      run: () => {
+        setPaletteOpen(false);
+        goForward();
+      },
+    },
+    {
+      id: "action:toggle-theme",
+      label:
+        resolvedTheme === "dark"
+          ? "Switch to light theme"
+          : "Switch to dark theme",
+      keywords: "appearance colors dark light mode",
+      icon: resolvedTheme === "dark" ? "sun" : "moon",
+      run: () => {
+        setThemeMode(resolvedTheme === "dark" ? "light" : "dark");
+        setPaletteOpen(false);
+      },
+    },
+    {
+      id: "action:toggle-contrast",
+      label:
+        contrastMode === "high"
+          ? "Disable high contrast"
+          : "Enable high contrast",
+      keywords: "accessibility contrast visibility",
+      icon: "info",
+      run: () => {
+        setContrastMode(contrastMode === "high" ? "normal" : "high");
+        setPaletteOpen(false);
+      },
+    },
+    {
+      id: "action:toggle-sidebar",
+      label: sidebarPinned ? "Unpin navigation sidebar" : "Pin navigation sidebar",
+      keywords: "sidebar layout collapse expand",
+      icon: "menu",
+      run: () => {
+        setSidebarPinned((current) => !current);
+        setPaletteOpen(false);
+      },
+    },
+    {
+      id: "action:text-scale-default",
+      label: "Text size: Default",
+      keywords: "font zoom scale",
+      icon: "info",
+      run: () => {
+        setTextScale(106);
+        setPaletteOpen(false);
+      },
+    },
+    {
+      id: "action:text-scale-large",
+      label: "Text size: Large",
+      keywords: "font zoom scale bigger",
+      icon: "info",
+      run: () => {
+        setTextScale(120);
+        setPaletteOpen(false);
+      },
+    },
+    {
+      id: "action:rate-list",
+      label: "Open Rate List & Calculator",
+      keywords: "rates price calculator",
+      icon: "calculator",
+      shortcut: "Alt+R",
+      run: () => {
+        setPaletteOpen(false);
+        navigate("rateList");
+      },
+    },
+    {
+      id: "action:keybindings",
+      label: "View keyboard shortcuts",
+      keywords: "help hotkeys keybindings",
+      icon: "keyboard",
+      shortcut: "F1",
+      run: () => {
+        setPaletteOpen(false);
+        navigate("keybindings");
+      },
+    },
+    {
+      id: "action:toggle-desktop-mode",
+      label: desktopMode ? "Switch to standard mode" : "Switch to desktop mode",
+      keywords: "desktop mode window taskbar start menu workspace",
+      icon: desktopMode ? "paneDockLeft" : "desktop",
+      run: () => {
+        setPaletteOpen(false);
+        setDesktopMode(!desktopMode);
+      },
+    },
+    {
+      id: "action:about",
+      label: "About TradeLedger Office",
+      keywords: "version info app",
+      icon: "info",
+      run: () => {
+        setPaletteOpen(false);
+        setAboutOpen(true);
+      },
+    },
+    {
+      id: "action:reload-app",
+      label: "Reload application",
+      keywords: "restart window",
+      icon: "refresh",
+      shortcut: "Ctrl+R",
+      run: () => {
+        setPaletteOpen(false);
+        runMenuAction("reload");
+      },
+    },
+    {
+      id: "action:logout",
+      label: "Sign out",
+      keywords: "logout switch user",
+      icon: "lock",
+      run: () => {
+        setPaletteOpen(false);
+        setConfirmAction("logout");
+      },
+    },
   ];
+
+  const filteredPaletteActions =
+    paletteMode === "all" || paletteMode === "actions"
+      ? paletteActions
+          .map((action, index) => ({
+            action,
+            index,
+            score: scorePaletteItem(action.label, action.keywords),
+          }))
+          .filter(
+            (
+              entry,
+            ): entry is {
+              action: PaletteActionEntry;
+              index: number;
+              score: number;
+            } => entry.score !== null,
+          )
+          .sort((a, b) => a.score - b.score || a.index - b.index)
+          .map(({ action }) => action)
+      : [];
+
+  const filteredPalettePages =
+    paletteMode === "all" || paletteMode === "pages"
+      ? permittedNav
+          .map((item, index) => ({
+            item,
+            index,
+            score: scorePaletteItem(item.label, "page navigation"),
+          }))
+          .filter(
+            (
+              entry,
+            ): entry is {
+              item: (typeof permittedNav)[number];
+              index: number;
+              score: number;
+            } => entry.score !== null,
+          )
+          .sort((a, b) => a.score - b.score || a.index - b.index)
+          .map(({ item }) => item)
+      : [];
+
+  const filteredPaletteReports =
+    permittedNav.some(({ id }) => id === "reports") &&
+    (paletteMode === "all" || paletteMode === "pages")
+      ? REPORT_NAMES.map((name, index) => ({
+          name,
+          label:
+            reportNavigationItems.find((report) => report.name === name)
+              ?.label ?? name,
+          index,
+        }))
+          .map((report) => ({
+            ...report,
+            score: scorePaletteItem(report.label, `${report.name} report`),
+          }))
+          .filter(
+            (
+              entry,
+            ): entry is {
+              name: string;
+              label: string;
+              index: number;
+              score: number;
+            } => entry.score !== null,
+          )
+          .sort((a, b) => a.score - b.score || a.index - b.index)
+      : [];
+
+  const paletteRecords = (() => {
+    if (paletteMode === "actions" || paletteMode === "pages" || paletteMode === "calc") {
+      return [];
+    }
+    const pool =
+      paletteMode === "accounts"
+        ? searchableRecords.filter((record) => record.kind === "account")
+        : paletteMode === "items"
+          ? searchableRecords.filter((record) => record.kind === "item")
+          : effectivePaletteQuery.trim().length >= 2
+            ? searchableRecords
+            : [];
+    if (!effectivePaletteQuery.trim()) {
+      return pool.slice(0, 12);
+    }
+    return pool
+      .map((row, index) => ({
+        row,
+        index,
+        score: recordSearchScore(row, effectivePaletteQuery),
+      }))
+      .filter(
+        (
+          match,
+        ): match is { row: SearchRecord; index: number; score: number } =>
+          match.score !== null,
+      )
+      .sort((a, b) => a.score - b.score || a.index - b.index)
+      .slice(0, paletteMode === "all" ? 8 : 15)
+      .map(({ row }) => row);
+  })();
+
+  const recentPaletteActions =
+    paletteMode === "all" && !effectivePaletteQuery.trim()
+      ? recentPaletteIds
+          .map((id) => paletteActions.find((action) => action.id === id))
+          .filter((action): action is PaletteActionEntry => Boolean(action))
+          .slice(0, 4)
+      : [];
+
+  const switcherPages = (() => {
+    const q = pageSwitcherQuery.trim();
+    if (!q) {
+      const recentOrder = new Map<Page, number>();
+      for (let i = history.length - 1; i >= 0; i--) {
+        const p = history[i];
+        if (!recentOrder.has(p)) recentOrder.set(p, history.length - 1 - i);
+      }
+      return [...permittedNav].sort((a, b) => {
+        const aRank = recentOrder.get(a.id) ?? Number.MAX_SAFE_INTEGER;
+        const bRank = recentOrder.get(b.id) ?? Number.MAX_SAFE_INTEGER;
+        if (aRank !== bRank) return aRank - bRank;
+        return 0;
+      });
+    }
+    return permittedNav
+      .map((item, index) => ({
+        item,
+        index,
+        score: fuzzyScoreText(item.label, q),
+      }))
+      .filter(
+        (
+          entry,
+        ): entry is {
+          item: (typeof permittedNav)[number];
+          index: number;
+          score: number;
+        } => entry.score !== null,
+      )
+      .sort((a, b) => a.score - b.score || a.index - b.index)
+      .map(({ item }) => item);
+  })();
 
   const filteredItems = items.filter((row) =>
     `${row.code} ${row.description}`
@@ -1461,8 +2542,7 @@ export function App() {
   const isAllowed = (target: Page) =>
     permittedNav.some(({ id }) => id === target);
 
-  const appContextMenu: { label: string; actions: ContextMenuAction[] } = {
-    label: "TradeLedger Office",
+  const appContextMenu: ContextMenuDefinition = {
     actions: [
       {
         id: "home",
@@ -1479,10 +2559,20 @@ export function App() {
         onSelect: openGlobalSearch,
       },
       {
-        id: "navigation",
-        label: "Navigation",
+        id: "switch-page",
+        label: "Switch page",
         icon: "menu",
-        shortcut: "Win+K",
+        shortcut: "Ctrl+P",
+        onSelect: () => {
+          setPageSwitcherQuery("");
+          setPageSwitcherOpen(true);
+        },
+      },
+      {
+        id: "command-palette",
+        label: "Command palette",
+        icon: "command",
+        shortcut: "Ctrl+Shift+P",
         onSelect: () => {
           setPaletteQuery("");
           setPaletteOpen(true);
@@ -1531,7 +2621,13 @@ export function App() {
     ],
   };
 
-  const contextMenuView = (() => {
+  const searchInGlobal = (term: string) => {
+    setSearchResultsQuery(term);
+    setSearchResultKind("all");
+    openGlobalSearch();
+  };
+
+  const contextMenuView: ContextMenuDefinition | null = (() => {
     if (!contextMenu) return null;
     if (contextMenu.kind === "nav") {
       const { page: targetPage, label, report, inPane } = contextMenu;
@@ -1565,7 +2661,16 @@ export function App() {
         separatorBefore: !inPane,
         onSelect: () => void copyText(label),
       });
-      return { label, actions };
+      return { label, headerIcon: "menu", actions };
+    }
+    if (contextMenu.kind === "table-head") {
+      return buildTableHeadMenu(contextMenu.th);
+    }
+    if (contextMenu.kind === "table-summary") {
+      return (
+        buildTableSummaryMenu(contextMenu.row, contextMenu.cell) ??
+        appContextMenu
+      );
     }
     if (contextMenu.kind === "row") {
       return (
@@ -1573,530 +2678,88 @@ export function App() {
         appContextMenu
       );
     }
+    if (contextMenu.kind === "table-container") {
+      return (
+        buildTableContainerMenu(contextMenu.container) ?? appContextMenu
+      );
+    }
     if (contextMenu.kind === "text") {
       return buildTextMenu(contextMenu.target, (command) =>
         runMenuAction(command),
       );
     }
+    if (contextMenu.kind === "selection") {
+      return buildSelectionMenu(contextMenu.text, {
+        onSearch: searchInGlobal,
+        onSelectAll: () => runMenuAction("selectAll"),
+      });
+    }
+    if (contextMenu.kind === "link") {
+      return buildLinkMenu(contextMenu.link);
+    }
+    if (contextMenu.kind === "badge") {
+      return (
+        buildBadgeMenu(contextMenu.badge, searchInGlobal) ?? appContextMenu
+      );
+    }
+    if (contextMenu.kind === "page-header") {
+      return buildPageHeaderMenu(contextMenu.header, {
+        pageTitle: pageNames[page],
+        busy,
+        canGoBack: historyIndex > 0,
+        canGoForward: historyIndex < history.length - 1,
+        onRefresh: () => void refresh(),
+        onBack: goBack,
+        onForward: goForward,
+      });
+    }
+    if (contextMenu.kind === "card") {
+      return buildCardMenu(contextMenu.card, {
+        busy,
+        onRefresh: () => void refresh(),
+        onHome: () => navigate("home"),
+        isHome: page === "home",
+      });
+    }
+    if (contextMenu.kind === "chrome") {
+      return buildChromeMenu({
+        sidebarPinned,
+        onToggleSidebar: () => setSidebarPinned((pinned) => !pinned),
+        themeMode,
+        onThemeChange: setThemeMode,
+        busy,
+        onRefresh: () => void refresh(),
+        onReload: () => runMenuAction("reload"),
+        onKeybindings: () => navigate("keybindings"),
+        onSettings: isAllowed("settings")
+          ? () => navigate("settings")
+          : undefined,
+      });
+    }
+    if (contextMenu.kind === "dialog") {
+      return buildDialogMenu(contextMenu.dialog);
+    }
     return appContextMenu;
   })();
 
-  return (
+  const renderPageContent = (targetPage: Page) => (
     <>
-      <div className="block min-h-svh select-text">
-        <div className="flex h-svh min-h-0 flex-col overflow-hidden bg-canvas text-canvas-foreground">
-          <header data-tauri-drag-region className="flex h-12 shrink-0 items-center gap-1.5 border-b border-border bg-card px-2.5 text-foreground sm:gap-2 sm:px-3">
-            <Button
-              className="min-[641px]:hidden"
-              variant="ghost"
-              size="icon"
-              aria-label="Toggle navigation pane"
-              aria-expanded={mobileNavOpen}
-              onClick={() => setMobileNavOpen((open) => !open)}
-            >
-              <Mdl2Icon name="menu" />
-            </Button>
-            <Button
-              className="hidden min-[641px]:inline-flex"
-              variant="ghost"
-              size="icon"
-              aria-label={sidebarPinned ? "Collapse navigation pane" : "Expand navigation pane"}
-              aria-expanded={sidebarPinned}
-              title={sidebarPinned ? "Collapse navigation pane" : "Expand navigation pane"}
-              onClick={() => setSidebarPinned((pinned) => !pinned)}
-            >
-              <Mdl2Icon name="menu" />
-            </Button>
-            <div className="flex shrink-0 items-center gap-0.5">
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-label="Back"
-                title="Back (Alt+Left)"
-                disabled={historyIndex === 0}
-                onClick={goBack}
-              >
-                <Mdl2Icon name="arrowLeft" />
-              </Button>
-              <Button
-                className="hidden sm:inline-flex"
-                variant="ghost"
-                size="icon"
-                aria-label="Forward"
-                title="Forward (Alt+Right)"
-                disabled={historyIndex >= history.length - 1}
-                onClick={goForward}
-              >
-                <Mdl2Icon name="arrowRight" />
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-label="Home"
-                title="Home"
-                onClick={() => navigate("home")}
-              >
-                <Mdl2Icon name="home" />
-              </Button>
-            </div>
-            <Separator
-              orientation="vertical"
-              className="mx-1 h-4 data-vertical:self-center"
-            />
-            <div className="flex min-w-0 flex-1 items-center gap-2">
-              {companyLogo && (
-                <div className="hidden size-7 shrink-0 place-items-center overflow-hidden rounded-[2px] bg-muted sm:grid">
-                  <img
-                    src={companyLogo}
-                    alt=""
-                    className="size-6 object-contain"
-                  />
-                </div>
-              )}
-              <span className="hidden max-w-48 truncate text-sm text-muted-foreground lg:inline">
-                {companyProfile?.name || "TradeLedger Office"}
-              </span>
-              <span className="hidden text-muted-foreground/50 lg:inline">/</span>
-              <h1 className="min-w-0 truncate text-sm font-semibold tracking-tight sm:text-base">
-                {pageNames[page]}
-              </h1>
-            </div>
-            <CommandBar
-              primary={[
-                {
-                  id: "search",
-                  label: "Global search",
-                  icon: "search",
-                  shortcut: "Ctrl+Shift+F",
-                  onSelect: openGlobalSearch,
-                },
-                {
-                  id: "commands",
-                  label: "Navigation commands",
-                  icon: "command",
-                  shortcut: "Ctrl+K",
-                  onSelect: () => {
-                    setPaletteQuery("");
-                    setPaletteOpen(true);
-                  },
-                },
-                {
-                  id: "reload",
-                  label: "Reload application",
-                  icon: "refresh",
-                  shortcut: "Ctrl+R",
-                  onSelect: () => runMenuAction("reload"),
-                },
-              ]}
-              secondary={[
-                {
-                  id: "theme",
-                  label:
-                    resolvedTheme === "dark"
-                      ? "Switch to light mode"
-                      : "Switch to dark mode",
-                  icon: resolvedTheme === "dark" ? "sun" : "moon",
-                  onSelect: () =>
-                    setThemeMode(resolvedTheme === "dark" ? "light" : "dark"),
-                },
-                {
-                  id: "manual",
-                  label: "User manual",
-                  icon: "bookOpen",
-                  onSelect: () => navigate("manual"),
-                },
-                {
-                  id: "keybindings",
-                  label: "Keybindings",
-                  icon: "keyboard",
-                  shortcut: "F1",
-                  onSelect: () => navigate("keybindings"),
-                },
-                {
-                  id: "about",
-                  label: "About TradeLedger Office",
-                  icon: "info",
-                  separatorBefore: true,
-                  onSelect: () => setAboutOpen(true),
-                },
-                {
-                  id: "logout",
-                  label: `Sign out (${session.username})`,
-                  icon: "signOut",
-                  variant: "destructive",
-                  separatorBefore: true,
-                  onSelect: () => setConfirmAction("logout"),
-                },
-              ]}
-            />
-            {"__TAURI_INTERNALS__" in window && (
-              <div className="ml-1 -mr-2.5 flex h-12 shrink-0 items-stretch" aria-label="Window controls">
-                <button
-                  type="button"
-                  aria-label="Minimize window"
-                  title="Minimize"
-                  className="grid w-11 place-items-center text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-                  onClick={() => void getCurrentWindow().minimize()}
-                >
-                  <span aria-hidden="true" className="h-px w-3.5 bg-current" />
-                </button>
-                <button
-                  type="button"
-                  aria-label={windowMaximized ? "Restore window" : "Maximize window"}
-                  title={windowMaximized ? "Restore" : "Maximize"}
-                  className="grid w-11 place-items-center text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-                  onClick={() => void getCurrentWindow().toggleMaximize()}
-                >
-                  <span aria-hidden="true" className={windowMaximized ? "relative size-3.5 border border-current before:absolute before:-top-1 before:left-1 before:size-3 before:border before:border-current before:bg-card" : "size-3.5 border border-current"} />
-                </button>
-                <button
-                  type="button"
-                  aria-label="Close window"
-                  title="Close"
-                  className="grid w-11 place-items-center text-muted-foreground transition-colors hover:bg-destructive hover:text-destructive-foreground focus-visible:outline-2 focus-visible:outline-ring"
-                  onClick={() => void getCurrentWindow().close()}
-                >
-                  <Mdl2Icon name="cancel" className="size-5" />
-                </button>
-              </div>
-            )}
-          </header>
-          <div className="flex min-h-0 flex-1">
-            <Sheet open={mobileNavOpen} onOpenChange={setMobileNavOpen}>
-              <SheetContent
-                side="left"
-                className="app-sidebar w-[min(21rem,90vw)] gap-0 bg-sidebar p-0 text-sidebar-foreground min-[641px]:hidden"
-              >
-                <SheetHeader className="border-b pr-12">
-                  <SheetTitle>
-                    {companyProfile?.name || "TradeLedger Office"}
-                  </SheetTitle>
-                  <SheetDescription>Navigate to a workspace</SheetDescription>
-                </SheetHeader>
-                <nav
-                  aria-label="Main navigation"
-                  className="flex min-h-0 flex-1 flex-col overflow-y-auto p-3"
-                >
-                  <Button
-                    variant={page === "home" ? "secondary" : "ghost"}
-                    data-nav-page="home"
-                    data-nav-label="Home"
-                    aria-current={page === "home" ? "page" : undefined}
-                    className="mb-2 h-12 justify-start gap-3 rounded-[2px] px-4 text-base"
-                    onClick={() => {
-                      navigate("home");
-                      setMobileNavOpen(false);
-                    }}
-                  >
-                    <Mdl2Icon name="dashboard" />
-                    Home
-                  </Button>
-                  <Accordion
-                    value={openNavGroup ? [openNavGroup] : []}
-                    onValueChange={(value) => setOpenNavGroup(value[0] ?? "")}
-                  >
-                    {navigationGroups.map((group) => {
-                      const entries = permittedNav.filter(({ id }) =>
-                        group.pages.includes(id),
-                      );
-                      if (!entries.length) return null;
-                      const isReports = group.title === "Reports";
-                      return (
-                        <AccordionItem
-                          key={group.title}
-                          value={group.title}
-                          className={
-                            isReports && page === "reports"
-                              ? "border-primary"
-                              : "border-border"
-                          }
-                        >
-                          <AccordionTrigger
-                            className={`${sidebarHeadingClassName} flex items-center gap-3 ${isReports && page === "reports" ? "border-primary bg-secondary text-secondary-foreground" : ""}`}
-                          >
-                            <Mdl2Icon name={group.icon} data-icon="inline-start" />
-                            {group.title}
-                          </AccordionTrigger>
-                          <AccordionContent className="pb-2 pt-1">
-                            <div className="flex flex-col gap-1 px-1">
-                              {isReports ? [...reportNavigationItems].sort((a, b) => a.label.localeCompare(b.label)).map(({ name, label, icon }) => (
-                                <Button key={name} data-nav-page="reports" data-nav-report={name} data-nav-label={label} variant={page === "reports" && selectedReport === name ? "secondary" : "ghost"} aria-current={page === "reports" && selectedReport === name ? "page" : undefined} className="h-10 justify-start gap-3 rounded-[2px] px-3 text-sm" onClick={() => { setSelectedReport(name); setOpenNavGroup(group.title); navigate("reports"); setMobileNavOpen(false); }}><Mdl2Icon name={icon} data-icon="inline-start" />{label}</Button>
-                              )) : entries.map(({ id, label, icon }) => (
-                                    <Button
-                                      key={id}
-                                      data-nav-page={id}
-                                      data-nav-label={label}
-                                      variant={
-                                        page === id ? "secondary" : "ghost"
-                                      }
-                                      aria-current={
-                                        page === id ? "page" : undefined
-                                      }
-                                      className="h-12 justify-start gap-3 rounded-[2px] px-4 text-base"
-                                      onClick={() => {
-                                        setOpenNavGroup(group.title);
-                                        navigate(id);
-                                        setMobileNavOpen(false);
-                                      }}
-                                    >
-                                      <Mdl2Icon name={icon} data-icon="inline-start" />
-                                      {label}
-                                    </Button>
-                                  ))}
-                            </div>
-                          </AccordionContent>
-                        </AccordionItem>
-                      );
-                    })}
-                  </Accordion>
-                </nav>
-              </SheetContent>
-            </Sheet>
-            <aside
-              aria-label="Main navigation"
-              onMouseEnter={() => {
-                if (!sidebarPinned) setSidebarHovered(true);
-              }}
-              onMouseLeave={() => setSidebarHovered(false)}
-              style={{ width: sidebarPinned ? sidebarWidth : 64 }}
-              className={`relative hidden shrink-0 min-[641px]:block ${sidebarPinned ? "" : "transition-[width] duration-200"}`}
-            >
-              <div
-                style={sidebarPinned ? undefined : sidebarHovered ? { width: sidebarWidth } : undefined}
-                className={`app-sidebar flex h-full flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground ${sidebarPinned || sidebarHovered ? "overflow-hidden p-2.5 pt-3" : "w-full overflow-visible p-1 pt-2"} ${sidebarHovered ? "relative z-30 shadow-lg" : ""}`}
-              >
-                <div className="relative min-h-0 flex-1 overflow-visible">
-                  <div
-                    aria-hidden={sidebarExpanded}
-                    inert={sidebarExpanded}
-                    className={`absolute inset-0 overflow-x-hidden overflow-y-auto transition-opacity duration-150 ${sidebarExpanded ? "pointer-events-none opacity-0" : "opacity-100"}`}
-                  >
-                    <div className="flex flex-col items-center gap-2">
-                      <Button
-                        variant={page === "home" ? "secondary" : "ghost"}
-                        size="icon"
-                        data-nav-page="home"
-                        data-nav-label="Home"
-                        aria-label="Home"
-                        title="Home"
-                        onClick={() => navigate("home")}
-                      >
-                        <Mdl2Icon name="home" />
-                      </Button>
-                      {navigationGroups.map((group) => {
-                        if (group.title === "Reports") {
-                          return permittedNav.some(
-                            ({ id }) => id === "reports",
-                          ) ? (
-                            <Button
-                              key={group.title}
-                              data-nav-page="reports"
-                              data-nav-label="Reports"
-                              variant={
-                                page === "reports" ? "secondary" : "ghost"
-                              }
-                              size="icon"
-                              aria-label="Reports"
-                              title="Reports"
-                              onClick={() => navigate("reports")}
-                            >
-                              <Mdl2Icon name="report" />
-                            </Button>
-                          ) : null;
-                        }
-                        const hasVisiblePages = permittedNav.some(({ id }) =>
-                          group.pages.includes(id),
-                        );
-                        if (!hasVisiblePages) return null;
-                        return (
-                          <Button
-                            key={group.title}
-                            variant={
-                              group.pages.includes(page) ? "secondary" : "ghost"
-                            }
-                            size="icon"
-                            aria-label={group.title}
-                            title={group.title}
-                            onClick={() => {
-                              setSidebarPinned(true);
-                              setOpenNavGroup(group.title);
-                            }}
-                          >
-                            <Mdl2Icon name={group.icon} />
-                          </Button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                  <div
-                    data-sidebar-hover-panel
-                    aria-hidden={!sidebarExpanded}
-                    inert={!sidebarExpanded}
-                    style={sidebarPinned ? undefined : { width: sidebarWidth - 20 }}
-                    className={`absolute inset-y-0 left-0 z-10 overflow-x-hidden overflow-y-auto bg-sidebar transition-opacity duration-150 ${sidebarHovered && !sidebarPinned ? "bottom-16" : ""} ${sidebarPinned || sidebarHovered ? "w-full" : ""} ${sidebarExpanded ? "opacity-100" : "pointer-events-none opacity-0"}`}
-                  >
-                    <>
-                      <div className="border-b border-border">
-                        <Button
-                          variant="ghost"
-                          data-nav-page="home"
-                          data-nav-label="Home"
-                          aria-current={page === "home" ? "page" : undefined}
-                          className={`${sidebarHeadingClassName} flex w-full items-center justify-start gap-3`}
-                          onClick={() => navigate("home")}
-                        >
-                          <Mdl2Icon name="home" />
-                          Home
-                        </Button>
-                      </div>
-                      <Accordion
-                        value={openNavGroup ? [openNavGroup] : []}
-                        onValueChange={(value) =>
-                          setOpenNavGroup(value[0] ?? "")
-                        }
-                      >
-                        {navigationGroups.map((group) => {
-                          const entries = permittedNav.filter(({ id }) =>
-                            group.pages.includes(id),
-                          );
-                          if (!entries.length) return null;
-                          const isReports = group.title === "Reports";
-                          return (
-                            <AccordionItem
-                              key={group.title}
-                              value={group.title}
-                              className={
-                                isReports && page === "reports"
-                                  ? "border-primary"
-                                  : "border-border"
-                              }
-                            >
-                              <AccordionTrigger
-                                className={`${sidebarHeadingClassName} flex items-center gap-3 ${(isReports && page === "reports") || entries.some(({ id }) => page === id) ? "border-primary bg-secondary text-secondary-foreground" : ""}`}
-                              >
-                                <Mdl2Icon name={group.icon} data-icon="inline-start" />
-                                {group.title}
-                              </AccordionTrigger>
-                              <AccordionContent className="pb-3 pt-2">
-                                <div className={isReports ? "flex flex-col gap-0.5 px-1 py-1" : "flex flex-col gap-1 px-1"}>
-                                  {isReports ? [...reportNavigationItems].sort((a, b) => a.label.localeCompare(b.label)).map(({ name, label, icon }) => (
-                                    <Button key={name} data-nav-page="reports" data-nav-report={name} data-nav-label={label} variant={page === "reports" && selectedReport === name ? "secondary" : "ghost"} aria-current={page === "reports" && selectedReport === name ? "page" : undefined} className="h-10 justify-start gap-3 rounded-[2px] px-3 text-sm" onClick={() => { setSelectedReport(name); setOpenNavGroup(group.title); navigate("reports"); }}><Mdl2Icon name={icon} data-icon="inline-start" />{label}</Button>
-                                  )) : entries.map(
-                                        ({ id, label, icon }) => (
-                                          <Button
-                                            key={id}
-                                            data-nav-page={id}
-                                            data-nav-label={label}
-                                            variant={
-                                              page === id
-                                                ? "secondary"
-                                                : "ghost"
-                                            }
-                                            aria-current={
-                                              page === id ? "page" : undefined
-                                            }
-                                            className="h-12 justify-start gap-3 rounded-[2px] px-4 text-base"
-                                            onClick={() => {
-                                              setOpenNavGroup(group.title);
-                                              navigate(id);
-                                            }}
-                                          >
-                                            <Mdl2Icon name={icon} data-icon="inline-start" />
-                                            {label}
-                                          </Button>
-                                        ),
-                                      )}
-                                </div>
-                              </AccordionContent>
-                            </AccordionItem>
-                          );
-                        })}
-                      </Accordion>
-                    </>
-                  </div>
-                </div>
-                <div
-                  style={sidebarHovered ? { width: sidebarWidth - 10 } : undefined}
-                  className={`mt-auto flex shrink-0 flex-col gap-1 border-t border-border pt-2 ${sidebarHovered ? "absolute bottom-2 left-2.5 z-10 bg-sidebar" : ""}`}
-                >
-                  {permittedNav.some(({ id }) => id === "settings") && (
-                    <Button
-                      variant={page === "settings" ? "secondary" : "ghost"}
-                      size={sidebarExpanded ? "default" : "icon"}
-                      aria-label="Settings"
-                      title="Settings"
-                      className={
-                        sidebarExpanded
-                          ? "h-10 w-full justify-start gap-3 rounded-[2px] px-3 text-sm"
-                          : "mx-auto"
-                      }
-                      onClick={() => navigate("settings")}
-                    >
-                      <Mdl2Icon name="settings" />
-                      {sidebarExpanded && <span>Settings</span>}
-                    </Button>
-                  )}
-                  <Button
-                    variant="ghost"
-                    size={sidebarExpanded ? "default" : "icon"}
-                    aria-label={`Sign out (${session.username})`}
-                    title={`Sign out (${session.username})`}
-                    className={
-                      sidebarExpanded
-                        ? "h-10 w-full justify-start gap-3 rounded-[2px] px-3 text-sm text-muted-foreground hover:text-foreground"
-                        : "mx-auto text-muted-foreground hover:text-foreground"
-                    }
-                    onClick={() => setConfirmAction("logout")}
-                  >
-                    <Mdl2Icon name="signOut" />
-                    {sidebarExpanded && (
-                      <span className="truncate">{session.username} · Sign out</span>
-                    )}
-                  </Button>
-                </div>
-              </div>
-              {(sidebarPinned || sidebarHovered) && (
-                <div
-                  role="separator"
-                  aria-orientation="vertical"
-                  aria-label="Resize navigation pane"
-                  aria-valuemin={MIN_SIDEBAR_WIDTH}
-                  aria-valuemax={MAX_SIDEBAR_WIDTH}
-                  aria-valuenow={sidebarWidth}
-                  tabIndex={0}
-                  onDoubleClick={() => setSidebarWidth(DEFAULT_SIDEBAR_WIDTH)}
-                  onPointerDown={(event) => {
-                    sidebarResizeStart.current = { pointerX: event.clientX, width: sidebarWidth };
-                    document.body.style.cursor = "col-resize";
-                    document.body.style.userSelect = "none";
-                    event.preventDefault();
-                  }}
-                  onKeyDown={(event) => {
-                    const delta = event.key === "ArrowLeft" ? -12 : event.key === "ArrowRight" ? 12 : 0;
-                    if (delta) {
-                      event.preventDefault();
-                      setSidebarWidth((width) => Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, width + (direction === "rtl" ? -delta : delta))));
-                    }
-                  }}
-                  style={sidebarPinned ? undefined : { left: sidebarWidth - 4, right: "auto" }}
-                  className={`absolute inset-y-0 z-20 w-2 cursor-col-resize touch-none focus-visible:outline focus-visible:outline-1 focus-visible:outline-sidebar-ring ${sidebarPinned ? "-right-1" : ""}`}
-                />
-              )}
-            </aside>
-            <main className="app-workspace mx-auto flex min-h-0 w-full max-w-[1600px] flex-1 flex-col overflow-y-auto p-4 sm:p-6 lg:p-8">
-              <div key={page} className="uwp-content-enter flex min-h-0 flex-1 flex-col">
-              {page === "home" && (
+              {targetPage === "home" && (
                 <DashboardPage
                   dashboard={dashboard}
                   onNavigate={navigate}
                   allowedPages={permittedNav.map(({ id }) => id)}
                   username={session.username}
+                  accounts={accounts}
                   items={items}
                   challans={challans}
+                  cheques={cheques}
+                  pendingGoods={pendingGoods}
                   onSelectReport={setSelectedReport}
+                  onInspectRecord={openInspectRecord}
                 />
               )}
-              {page === "search" && (
+              {targetPage === "search" && (
                 <section className="win10-page flex flex-col gap-4">
                   <PageHeader
                     title="Global search"
@@ -2177,7 +2840,7 @@ export function App() {
                               <section
                                 key={group.key}
                                 aria-labelledby={`search-group-${group.key}`}
-                                className="search-result-surface overflow-hidden rounded-[2px] border bg-card"
+                                className="search-result-surface overflow-hidden rounded-md border bg-card"
                               >
                                 <header className="flex items-center justify-between gap-3 border-b bg-muted/35 px-4 py-3">
                                   <h2
@@ -2198,7 +2861,7 @@ export function App() {
                           </div>
                         </>
                       ) : (
-                        <div className="search-result-surface rounded-[2px] border bg-card px-5 py-10 text-center">
+                        <div className="search-result-surface rounded-md border bg-card px-5 py-10 text-center">
                           <p className="font-medium">No matching records</p>
                           <p className="mt-1 text-sm text-muted-foreground">
                             Try a shorter phrase, record number, or a field such
@@ -2208,13 +2871,13 @@ export function App() {
                       )}
                     </>
                   ) : (
-                    <div className="search-result-surface rounded-[2px] border bg-card px-5 py-10 text-center text-sm text-muted-foreground">
+                    <div className="search-result-surface rounded-md border bg-card px-5 py-10 text-center text-sm text-muted-foreground">
                       Enter a term above to search permitted records.
                     </div>
                   )}
                 </section>
               )}
-              {page === "database" && isAdministrator && adminToolsUnlocked && (
+              {targetPage === "database" && isAdministrator && adminToolsUnlocked && (
                 <Suspense fallback={<PageLoading />}>
                   <DatabaseToolsPage
                     connection={officeConnection}
@@ -2222,7 +2885,7 @@ export function App() {
                   />
                 </Suspense>
               )}
-              {page === "company" && isAdministrator && (
+              {targetPage === "company" && isAdministrator && (
                 <CompanyProfilePage
                   profile={companyProfile}
                   onboarding={companySetupNeeded}
@@ -2256,7 +2919,7 @@ export function App() {
                   }}
                 />
               )}
-              {page === "accounts" && (
+              {targetPage === "accounts" && (
                 <MasterPage
                   title="Chart of Accounts"
                   description="Organize parties and ledger accounts in a parent-child chart."
@@ -2276,7 +2939,7 @@ export function App() {
                   />
                 </MasterPage>
               )}
-              {page === "items" && (
+              {targetPage === "items" && (
                 <MasterPage
                   title="Chart of Items"
                   description="Manage products, rates, and inventory quantities by location."
@@ -2310,7 +2973,7 @@ export function App() {
                   />
                 </MasterPage>
               )}
-              {page === "pendingGoods" && (
+              {targetPage === "pendingGoods" && (
                 <MasterPage
                   title="Pending Goods"
                   description="Record pending goods by party, brand, category, and item. Saving deducts the quantity from stock."
@@ -2334,8 +2997,8 @@ export function App() {
                   />
                 </MasterPage>
               )}
-              {page === "rateList" && <RateListPage items={items} company={companyProfile} logo={companyLogo} />}
-              {page === "locations" && (
+              {targetPage === "rateList" && <RateListPage items={items} company={companyProfile} logo={companyLogo} />}
+              {targetPage === "locations" && (
                 <LocationsPage
                   locations={locations}
                   movements={stockMovements}
@@ -2352,7 +3015,7 @@ export function App() {
                   }}
                 />
               )}
-              {page === "transfer" && (
+              {targetPage === "transfer" && (
                 <TransferPage
                   items={items}
                   locations={locations}
@@ -2383,15 +3046,15 @@ export function App() {
                   }}
                 />
               )}
-              {(page === "purchase" || page === "sale") && (
+              {(targetPage === "purchase" || page === "sale") && (
                 <ChallanPage
-                  type={page === "purchase" ? "PURCHASE" : "SALE"}
+                  type={targetPage === "purchase" ? "PURCHASE" : "SALE"}
                   isAdministrator={session?.isAdministrator === true}
                   adminToolsUnlockedUntil={adminToolsUnlockedUntil}
                   onAdminToolsUnlocked={setAdminToolsUnlockedUntil}
                   rows={challans.filter(
                     (row) =>
-                      row.type === (page === "purchase" ? "PURCHASE" : "SALE"),
+                      row.type === (targetPage === "purchase" ? "PURCHASE" : "SALE"),
                   )}
                   purchaseRows={challans.filter(
                     (row) => row.type === "PURCHASE",
@@ -2424,7 +3087,7 @@ export function App() {
                   }}
                 />
               )}
-              {page === "cheques" && (
+              {targetPage === "cheques" && (
                 <ChequePage
                   rows={cheques}
                   accounts={accounts}
@@ -2440,7 +3103,7 @@ export function App() {
                   }}
                 />
               )}
-              {page === "payment" && (
+              {targetPage === "payment" && (
                 <Suspense fallback={<PageLoading />}>
                   <VoucherEntryPage
                     type="PAYMENT"
@@ -2469,7 +3132,7 @@ export function App() {
                   />
                 </Suspense>
               )}
-              {page === "reports" && (
+              {targetPage === "reports" && (
                 <Suspense fallback={<PageLoading />}>
                   <FullReportsPage
                     key={selectedReport}
@@ -2492,11 +3155,12 @@ export function App() {
                     }}
                     canOpenItems={isAllowed("items")}
                     canOpenAccounts={isAllowed("accounts")}
+                    onInspectRecord={openInspectRecord}
                     onExit={() => navigate("home")}
                   />
                 </Suspense>
               )}
-              {page === "users" && isAdministrator && adminToolsUnlocked && (
+              {targetPage === "users" && isAdministrator && adminToolsUnlocked && (
                 <UserRightsPage
                   currentUsername={session.username}
                   isAdministrator={isAdministrator}
@@ -2522,7 +3186,7 @@ export function App() {
                   }}
                 />
               )}
-              {page === "audit" && (
+              {targetPage === "audit" && (
                 <AuditLogPage
                   events={auditEvents}
                   onRefresh={() =>
@@ -2530,7 +3194,7 @@ export function App() {
                   }
                 />
               )}
-              {page === "settings" && (
+              {targetPage === "settings" && (
                 <SettingsPage
                   themeMode={themeMode}
                   onThemeModeChange={setThemeMode}
@@ -2541,10 +3205,567 @@ export function App() {
                   wallpaperAccent={wallpaperAccent}
                   textScale={textScale}
                   onTextScaleChange={setTextScale}
+                  desktopMode={desktopMode}
+                  onDesktopModeChange={setDesktopMode}
                 />
               )}
-              {page === "manual" && <ManualPage />}
-              {page === "keybindings" && <KeybindingsPage />}
+              {targetPage === "manual" && <ManualPage />}
+              {targetPage === "keybindings" && <KeybindingsPage />}
+    </>
+  );
+
+  return (
+    <>
+      <div className="block min-h-svh select-text">
+        <div className="flex h-svh min-h-0 flex-col overflow-hidden bg-canvas text-canvas-foreground">
+          {!(desktopMode && appFullscreen) && (
+            <TitleBar
+              tall
+              iconSrc={companyLogo}
+              title={companyProfile?.name || "TradeLedger Office"}
+              subtitle={desktopMode ? "Desktop" : pageNames[page]}
+              showFullscreenToggle={desktopMode}
+            left={
+              desktopMode ? undefined : (
+              <>
+                <Button
+                  className="min-[641px]:hidden"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="Toggle navigation pane"
+                  aria-expanded={mobileNavOpen}
+                  onClick={() => setMobileNavOpen((open) => !open)}
+                >
+                  <Mdl2Icon name="menu" />
+                </Button>
+                <Button
+                  className="hidden min-[641px]:inline-flex"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={sidebarPinned ? "Collapse navigation pane" : "Expand navigation pane"}
+                  aria-expanded={sidebarPinned}
+                  title={sidebarPinned ? "Collapse navigation pane" : "Expand navigation pane"}
+                  onClick={() => setSidebarPinned((pinned) => !pinned)}
+                >
+                  <Mdl2Icon name="menu" />
+                </Button>
+                <div className="flex shrink-0 items-center gap-0.5">
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label="Back"
+                    title="Back (Alt+Left)"
+                    disabled={historyIndex === 0}
+                    onClick={goBack}
+                  >
+                    <Mdl2Icon name="arrowLeft" />
+                  </Button>
+                  <Button
+                    className="hidden sm:inline-flex"
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label="Forward"
+                    title="Forward (Alt+Right)"
+                    disabled={historyIndex >= history.length - 1}
+                    onClick={goForward}
+                  >
+                    <Mdl2Icon name="arrowRight" />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label="Home"
+                    title="Home"
+                    onClick={() => navigate("home")}
+                  >
+                    <Mdl2Icon name="home" />
+                  </Button>
+                </div>
+                <Separator
+                  orientation="vertical"
+                  className="mx-1 h-4 data-vertical:self-center"
+                />
+              </>
+              )
+            }
+            center={
+              <button
+                type="button"
+                onClick={() => {
+                  setPaletteQuery("");
+                  setPaletteOpen(true);
+                }}
+                aria-label="Open command palette (Ctrl+Shift+P)"
+                title="Open command palette (Ctrl+Shift+P) · Switch page (Ctrl+P)"
+                className="inline-flex h-8 w-56 items-center gap-2 rounded-md border border-border/80 bg-card/85 px-2.5 text-xs text-muted-foreground shadow-2xs transition-colors hover:border-border hover:bg-card hover:text-foreground lg:w-72"
+              >
+                <Mdl2Icon name="search" className="size-3.5 shrink-0" />
+                <span className="min-w-0 flex-1 truncate text-left">Command palette, records, =calc…</span>
+                <Kbd>Ctrl+Shift+P</Kbd>
+              </button>
+            }
+            right={
+              <div className="flex items-center gap-1">
+                <Button
+                  type="button"
+                  variant={desktopMode ? "secondary" : "ghost"}
+                  size="sm"
+                  aria-pressed={desktopMode}
+                  aria-label={desktopMode ? "Exit desktop mode" : "Enter desktop mode"}
+                  title={desktopMode ? "Switch to standard mode" : "Switch to desktop mode"}
+                  onClick={() => setDesktopMode(!desktopMode)}
+                  className="h-7 gap-1.5 px-2 text-xs"
+                >
+                  <Mdl2Icon name={desktopMode ? "paneDockLeft" : "desktop"} className="size-3.5" />
+                  <span className="hidden lg:inline">
+                    {desktopMode ? "Standard" : "Desktop"}
+                  </span>
+                </Button>
+                <CommandBar
+                compact
+                primary={[
+                  {
+                    id: "search",
+                    label: "Global search",
+                    icon: "search",
+                    shortcut: "Ctrl+Shift+F",
+                    onSelect: openGlobalSearch,
+                  },
+                  {
+                    id: "commands",
+                    label: "Switch page",
+                    icon: "command",
+                    shortcut: "Ctrl+P",
+                    onSelect: () => {
+                      setPageSwitcherQuery("");
+                      setPageSwitcherOpen(true);
+                    },
+                  },
+                  {
+                    id: "reload",
+                    label: "Reload application",
+                    icon: "refresh",
+                    shortcut: "Ctrl+R",
+                    onSelect: () => runMenuAction("reload"),
+                  },
+                ]}
+                secondary={[
+                  {
+                    id: "theme",
+                    label:
+                      resolvedTheme === "dark"
+                        ? "Switch to light mode"
+                        : "Switch to dark mode",
+                    icon: resolvedTheme === "dark" ? "sun" : "moon",
+                    onSelect: () =>
+                      setThemeMode(resolvedTheme === "dark" ? "light" : "dark"),
+                  },
+                  {
+                    id: "manual",
+                    label: "User manual",
+                    icon: "bookOpen",
+                    onSelect: () => navigate("manual"),
+                  },
+                  {
+                    id: "keybindings",
+                    label: "Keybindings",
+                    icon: "keyboard",
+                    shortcut: "F1",
+                    onSelect: () => navigate("keybindings"),
+                  },
+                  {
+                    id: "about",
+                    label: "About TradeLedger Office",
+                    icon: "info",
+                    separatorBefore: true,
+                    onSelect: () => setAboutOpen(true),
+                  },
+                  {
+                    id: "logout",
+                    label: `Sign out (${session.username})`,
+                    icon: "signOut",
+                    variant: "destructive",
+                    separatorBefore: true,
+                    onSelect: () => setConfirmAction("logout"),
+                  },
+                ]}
+              />
+              </div>
+            }
+          />
+          )}
+          {desktopMode ? (
+            <DesktopWorkspace
+              windows={desktopWindows}
+              activeWindowId={activeDesktopWindowId}
+              isFullscreen={appFullscreen}
+              onToggleFullscreen={() => void toggleAppFullscreen(appFullscreen)}
+              onOpenPageSwitcher={() => {
+                setPageSwitcherQuery("");
+                setPageSwitcherOpen(true);
+              }}
+              onOpenCommandPalette={() => {
+                setPaletteQuery("");
+                setPaletteOpen(true);
+              }}
+              onOpenGlobalSearch={openGlobalSearch}
+              onReloadApp={() => runMenuAction("reload")}
+              onToggleTheme={() =>
+                setThemeMode(resolvedTheme === "dark" ? "light" : "dark")
+              }
+              resolvedTheme={resolvedTheme}
+              onOpenAbout={() => setAboutOpen(true)}
+              onSignOut={() => setConfirmAction("logout")}
+              username={session.username}
+              onFocusWindow={focusDesktopWindow}
+              onCloseWindow={closeDesktopWindow}
+              onCloseOtherWindows={closeOtherDesktopWindows}
+              onCloseAllWindows={closeAllDesktopWindows}
+              onMinimizeWindow={minimizeDesktopWindow}
+              onToggleMaximizeWindow={toggleMaximizeDesktopWindow}
+              onUpdateWindowBounds={updateDesktopWindowBounds}
+              onRestoreAndMoveWindow={restoreAndMoveDesktopWindow}
+              onSnapWindow={snapDesktopWindow}
+              onOpenPage={navigate}
+              onMinimizeAll={minimizeAllDesktopWindows}
+              onRestoreAll={restoreAllDesktopWindows}
+              onCascadeWindows={cascadeDesktopWindows}
+              onTileWindows={tileDesktopWindows}
+              onStageResize={handleDesktopStageResize}
+              onRefresh={() => void refresh()}
+              onExitDesktopMode={() => setDesktopMode(false)}
+              renderWindowContent={renderPageContent}
+              permittedNav={permittedNav}
+              companyName={companyProfile?.name || "TradeLedger Office"}
+              companyLogo={companyLogo}
+              connection={officeConnection}
+              dashboard={dashboard}
+              cheques={cheques}
+              pendingGoods={pendingGoods}
+              busy={busy}
+            />
+          ) : (
+            <>
+          <div className="flex min-h-0 flex-1">
+            <Sheet open={mobileNavOpen} onOpenChange={setMobileNavOpen}>
+              <SheetContent
+                side="left"
+                className="app-sidebar w-[min(21rem,90vw)] gap-0 bg-sidebar p-0 text-sidebar-foreground min-[641px]:hidden"
+              >
+                <SheetHeader className="border-b pr-12">
+                  <SheetTitle>
+                    {companyProfile?.name || "TradeLedger Office"}
+                  </SheetTitle>
+                  <SheetDescription>Navigate to a workspace</SheetDescription>
+                </SheetHeader>
+                <nav
+                  aria-label="Main navigation"
+                  className="flex min-h-0 flex-1 flex-col overflow-y-auto p-3"
+                >
+                  <Button
+                    variant={page === "home" ? "secondary" : "ghost"}
+                    data-nav-page="home"
+                    data-nav-label="Home"
+                    aria-current={page === "home" ? "page" : undefined}
+                    className="mb-2 h-12 justify-start gap-3 rounded-md px-4 text-base"
+                    onClick={() => {
+                      navigate("home");
+                      setMobileNavOpen(false);
+                    }}
+                  >
+                    <Mdl2Icon name="dashboard" />
+                    Home
+                  </Button>
+                  <Accordion
+                    value={openNavGroup ? [openNavGroup] : []}
+                    onValueChange={(value) => setOpenNavGroup(value[0] ?? "")}
+                  >
+                    {navigationGroups.map((group) => {
+                      const entries = permittedNav.filter(({ id }) =>
+                        group.pages.includes(id),
+                      );
+                      if (!entries.length) return null;
+                      const isReports = group.title === "Reports";
+                      return (
+                        <AccordionItem
+                          key={group.title}
+                          value={group.title}
+                          className={
+                            isReports && page === "reports"
+                              ? "border-primary"
+                              : "border-border"
+                          }
+                        >
+                          <AccordionTrigger
+                            className={`${sidebarHeadingClassName} flex items-center gap-3 ${isReports && page === "reports" ? "border-primary bg-secondary text-secondary-foreground" : ""}`}
+                          >
+                            <Mdl2Icon name={group.icon} data-icon="inline-start" />
+                            {group.title}
+                          </AccordionTrigger>
+                          <AccordionContent className="pb-2 pt-1">
+                            <div className="flex flex-col gap-1 px-1">
+                              {isReports ? [...reportNavigationItems].sort((a, b) => a.label.localeCompare(b.label)).map(({ name, label, icon }) => (
+                                <Button key={name} data-nav-page="reports" data-nav-report={name} data-nav-label={label} variant={page === "reports" && selectedReport === name ? "secondary" : "ghost"} aria-current={page === "reports" && selectedReport === name ? "page" : undefined} className="h-10 justify-start gap-3 rounded-md px-3 text-sm" onClick={() => { setSelectedReport(name); setOpenNavGroup(group.title); navigate("reports"); setMobileNavOpen(false); }}><Mdl2Icon name={icon} data-icon="inline-start" />{label}</Button>
+                              )) : entries.map(({ id, label, icon }) => (
+                                    <Button
+                                      key={id}
+                                      data-nav-page={id}
+                                      data-nav-label={label}
+                                      variant={
+                                        page === id ? "secondary" : "ghost"
+                                      }
+                                      aria-current={
+                                        page === id ? "page" : undefined
+                                      }
+                                      className="h-12 justify-start gap-3 rounded-md px-4 text-base"
+                                      onClick={() => {
+                                        setOpenNavGroup(group.title);
+                                        navigate(id);
+                                        setMobileNavOpen(false);
+                                      }}
+                                    >
+                                      <Mdl2Icon name={icon} data-icon="inline-start" />
+                                      {label}
+                                    </Button>
+                                  ))}
+                            </div>
+                          </AccordionContent>
+                        </AccordionItem>
+                      );
+                    })}
+                  </Accordion>
+                </nav>
+              </SheetContent>
+            </Sheet>
+            <aside
+              aria-label="Main navigation"
+              onMouseEnter={() => {
+                if (!sidebarPinned) setSidebarHovered(true);
+              }}
+              onMouseLeave={() => setSidebarHovered(false)}
+              style={{ width: sidebarPinned || sidebarHovered ? sidebarWidth : 64 }}
+              className={`relative hidden shrink-0 min-[641px]:block ${sidebarPinned ? "" : "transition-[width] duration-200"}`}
+            >
+              <div
+                style={sidebarPinned ? undefined : sidebarHovered ? { width: sidebarWidth } : undefined}
+                className={`app-sidebar flex h-full flex-col bg-sidebar text-sidebar-foreground ${sidebarPinned || sidebarHovered ? "overflow-hidden p-2 pt-2" : "w-full overflow-visible p-1.5 pt-2"} ${sidebarHovered ? "relative z-30 rounded-r-xl border-r border-sidebar-border shadow-xl" : ""}`}
+              >
+                <div className="relative min-h-0 flex-1 overflow-visible">
+                  <div
+                    aria-hidden={sidebarExpanded}
+                    inert={sidebarExpanded}
+                    className={`absolute inset-0 overflow-x-hidden overflow-y-auto transition-opacity duration-150 ${sidebarExpanded ? "pointer-events-none opacity-0" : "opacity-100"}`}
+                  >
+                    <div className="flex flex-col items-center gap-2">
+                      <Button
+                        variant={page === "home" ? "secondary" : "ghost"}
+                        size="icon"
+                        data-nav-page="home"
+                        data-nav-label="Home"
+                        aria-label="Home"
+                        title="Home"
+                        onClick={() => navigate("home")}
+                      >
+                        <Mdl2Icon name="home" />
+                      </Button>
+                      {navigationGroups.map((group) => {
+                        if (group.title === "Reports") {
+                          return permittedNav.some(
+                            ({ id }) => id === "reports",
+                          ) ? (
+                            <Button
+                              key={group.title}
+                              data-nav-page="reports"
+                              data-nav-label="Reports"
+                              variant={
+                                page === "reports" ? "secondary" : "ghost"
+                              }
+                              size="icon"
+                              aria-label="Reports"
+                              title="Reports"
+                              onClick={() => navigate("reports")}
+                            >
+                              <Mdl2Icon name="report" />
+                            </Button>
+                          ) : null;
+                        }
+                        const hasVisiblePages = permittedNav.some(({ id }) =>
+                          group.pages.includes(id),
+                        );
+                        if (!hasVisiblePages) return null;
+                        return (
+                          <Button
+                            key={group.title}
+                            variant={
+                              group.pages.includes(page) ? "secondary" : "ghost"
+                            }
+                            size="icon"
+                            aria-label={group.title}
+                            title={group.title}
+                            onClick={() => {
+                              setSidebarPinned(true);
+                              setOpenNavGroup(group.title);
+                            }}
+                          >
+                            <Mdl2Icon name={group.icon} />
+                          </Button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <div
+                    data-sidebar-hover-panel
+                    aria-hidden={!sidebarExpanded}
+                    inert={!sidebarExpanded}
+                    style={sidebarPinned ? undefined : { width: sidebarWidth - 20 }}
+                    className={`absolute inset-y-0 left-0 z-10 overflow-x-hidden overflow-y-auto bg-sidebar transition-opacity duration-150 ${sidebarPinned || sidebarHovered ? "w-full" : ""} ${sidebarExpanded ? "opacity-100" : "pointer-events-none opacity-0"}`}
+                  >
+                    <>
+                      <div className="mb-1">
+                        <Button
+                          variant="ghost"
+                          data-nav-page="home"
+                          data-nav-label="Home"
+                          aria-current={page === "home" ? "page" : undefined}
+                          className={`${sidebarHeadingClassName} flex w-full items-center justify-start gap-3`}
+                          onClick={() => navigate("home")}
+                        >
+                          <Mdl2Icon name="home" />
+                          Home
+                        </Button>
+                      </div>
+                      <Accordion
+                        value={openNavGroup ? [openNavGroup] : []}
+                        onValueChange={(value) =>
+                          setOpenNavGroup(value[0] ?? "")
+                        }
+                        className="space-y-0.5"
+                      >
+                        {navigationGroups.map((group) => {
+                          const entries = permittedNav.filter(({ id }) =>
+                            group.pages.includes(id),
+                          );
+                          if (!entries.length) return null;
+                          const isReports = group.title === "Reports";
+                          return (
+                            <AccordionItem
+                              key={group.title}
+                              value={group.title}
+                              className="border-b-0"
+                            >
+                              <AccordionTrigger
+                                className={`${sidebarHeadingClassName} flex items-center gap-3 ${(isReports && page === "reports") || entries.some(({ id }) => page === id) ? "text-foreground" : "text-muted-foreground"}`}
+                              >
+                                <Mdl2Icon name={group.icon} data-icon="inline-start" />
+                                {group.title}
+                              </AccordionTrigger>
+                              <AccordionContent className="pb-1.5 pt-0.5">
+                                <div className="flex flex-col gap-0.5 pl-2">
+                                  {isReports ? [...reportNavigationItems].sort((a, b) => a.label.localeCompare(b.label)).map(({ name, label, icon }) => (
+                                    <Button key={name} data-nav-page="reports" data-nav-report={name} data-nav-label={label} variant={page === "reports" && selectedReport === name ? "secondary" : "ghost"} aria-current={page === "reports" && selectedReport === name ? "page" : undefined} className="h-9 justify-start gap-3 rounded-md px-3 text-sm" onClick={() => { setSelectedReport(name); setOpenNavGroup(group.title); navigate("reports"); }}><Mdl2Icon name={icon} data-icon="inline-start" />{label}</Button>
+                                  )) : entries.map(
+                                        ({ id, label, icon }) => (
+                                          <Button
+                                            key={id}
+                                            data-nav-page={id}
+                                            data-nav-label={label}
+                                            variant={
+                                              page === id
+                                                ? "secondary"
+                                                : "ghost"
+                                            }
+                                            aria-current={
+                                              page === id ? "page" : undefined
+                                            }
+                                            className="h-9 justify-start gap-3 rounded-md px-3 text-sm"
+                                            onClick={() => {
+                                              setOpenNavGroup(group.title);
+                                              navigate(id);
+                                            }}
+                                          >
+                                            <Mdl2Icon name={icon} data-icon="inline-start" />
+                                            {label}
+                                          </Button>
+                                        ),
+                                      )}
+                                </div>
+                              </AccordionContent>
+                            </AccordionItem>
+                          );
+                        })}
+                      </Accordion>
+                    </>
+                  </div>
+                </div>
+                <div className="mt-auto flex shrink-0 flex-col gap-0.5 border-t border-border/60 pt-2">
+                  {permittedNav.some(({ id }) => id === "settings") && (
+                    <Button
+                      variant={page === "settings" ? "secondary" : "ghost"}
+                      size={sidebarExpanded ? "default" : "icon"}
+                      aria-current={page === "settings" ? "page" : undefined}
+                      aria-label="Settings"
+                      title="Settings"
+                      className={
+                        sidebarExpanded
+                          ? "h-9 w-full justify-start gap-3 rounded-md px-3 text-sm"
+                          : "mx-auto"
+                      }
+                      onClick={() => navigate("settings")}
+                    >
+                      <Mdl2Icon name="settings" />
+                      {sidebarExpanded && <span>Settings</span>}
+                    </Button>
+                  )}
+                  <Button
+                    variant="ghost"
+                    size={sidebarExpanded ? "default" : "icon"}
+                    aria-label={`Sign out (${session.username})`}
+                    title={`Sign out (${session.username})`}
+                    className={
+                      sidebarExpanded
+                        ? "h-10 w-full justify-start gap-3 rounded-md px-3 text-sm text-muted-foreground hover:text-foreground"
+                        : "mx-auto text-muted-foreground hover:text-foreground"
+                    }
+                    onClick={() => setConfirmAction("logout")}
+                  >
+                    <Mdl2Icon name="signOut" />
+                    {sidebarExpanded && (
+                      <span className="truncate">{session.username} · Sign out</span>
+                    )}
+                  </Button>
+                </div>
+              </div>
+              {(sidebarPinned || sidebarHovered) && (
+                <div
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label="Resize navigation pane"
+                  aria-valuemin={MIN_SIDEBAR_WIDTH}
+                  aria-valuemax={MAX_SIDEBAR_WIDTH}
+                  aria-valuenow={sidebarWidth}
+                  tabIndex={0}
+                  onDoubleClick={() => setSidebarWidth(DEFAULT_SIDEBAR_WIDTH)}
+                  onPointerDown={(event) => {
+                    sidebarResizeStart.current = { pointerX: event.clientX, width: sidebarWidth };
+                    document.body.style.cursor = "col-resize";
+                    document.body.style.userSelect = "none";
+                    event.preventDefault();
+                  }}
+                  onKeyDown={(event) => {
+                    const delta = event.key === "ArrowLeft" ? -12 : event.key === "ArrowRight" ? 12 : 0;
+                    if (delta) {
+                      event.preventDefault();
+                      setSidebarWidth((width) => Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, width + (direction === "rtl" ? -delta : delta))));
+                    }
+                  }}
+                  style={sidebarPinned ? undefined : { left: sidebarWidth - 4, right: "auto" }}
+                  className={`absolute inset-y-0 z-20 w-2 cursor-col-resize touch-none focus-visible:outline focus-visible:outline-1 focus-visible:outline-sidebar-ring ${sidebarPinned ? "-right-1" : ""}`}
+                />
+              )}
+            </aside>
+            <main className="app-workspace mx-auto flex min-h-0 w-full max-w-[1600px] flex-1 flex-col overflow-y-auto border-t border-border/80 bg-background shadow-xs min-[641px]:rounded-tl-xl min-[641px]:border-l">
+              <div key={page} className="uwp-content-enter flex flex-1 flex-col p-4 sm:p-6 lg:p-8">
+                {renderPageContent(page)}
               </div>
             </main>
           </div>
@@ -2553,102 +3774,322 @@ export function App() {
             username={session.username}
             busy={busy}
           />
+            </>
+          )}
+          <RecordInspectorDialog
+            target={inspectTarget}
+            canGoBack={inspectHistory.length > 1}
+            onBack={popInspectRecord}
+            onOpenChange={(open, eventDetails) => {
+              if (!open) {
+                setInspectHistory([]);
+                if (
+                  reopenPaletteAfterInspect &&
+                  eventDetails?.reason === "escape-key"
+                ) {
+                  setReopenPaletteAfterInspect(false);
+                  setPaletteOpen(true);
+                } else {
+                  setReopenPaletteAfterInspect(false);
+                }
+              }
+            }}
+            onInspect={pushInspectRecord}
+            onNavigate={navigate}
+            allowedPages={permittedNav.map(({ id }) => id)}
+            accounts={accounts}
+            items={items}
+            challans={challans}
+            cheques={cheques}
+            vouchers={vouchers}
+          />
           <CommandDialog
-            open={paletteOpen}
-            onOpenChange={setPaletteOpen}
-            title="Command Palette"
-            description="Search pages, reports, and actions. Use arrow keys and Enter to run a command."
+            open={pageSwitcherOpen}
+            onOpenChange={setPageSwitcherOpen}
+            title="Switch Page"
+            description="Quickly switch to any page you have access to."
           >
             <Command value={undefined} shouldFilter={false}>
               <CommandInput
-                placeholder="Type a page, report, or action..."
-                value={paletteQuery}
-                onValueChange={setPaletteQuery}
+                placeholder="Switch to page…"
+                value={pageSwitcherQuery}
+                onValueChange={setPageSwitcherQuery}
               />
               <CommandList>
-                <CommandEmpty>No matching commands. Try a page, report, or action name.</CommandEmpty>
-                {paletteActions.filter(({ label, keywords }) => paletteMatches(label, keywords)).length > 0 && (
-                  <CommandGroup heading="Actions">
-                    {paletteActions.filter(({ label, keywords }) => paletteMatches(label, keywords)).map(({ label, icon, shortcut, run }) => (
-                      <CommandItem key={label} value={`action ${label}`} onSelect={run}>
-                        <Mdl2Icon name={icon} />{label}{shortcut && <CommandShortcut>{shortcut}</CommandShortcut>}
+                <CommandEmpty>No matching page.</CommandEmpty>
+                {switcherPages.length > 0 && (
+                  <CommandGroup
+                    heading={pageSwitcherQuery.trim() ? "Matching Pages" : "Pages"}
+                  >
+                    {switcherPages.map(({ id, label, icon }) => (
+                      <CommandItem
+                        key={id}
+                        value={`switcher ${id} ${label}`}
+                        onSelect={() => navigate(id)}
+                      >
+                        <Mdl2Icon name={icon} />
+                        <span className="min-w-0 flex-1 truncate">{label}</span>
+                        <CommandShortcut>
+                          {id === page ? "Current" : "Open"}
+                        </CommandShortcut>
                       </CommandItem>
                     ))}
                   </CommandGroup>
                 )}
-                {permittedNav.filter(
-                  ({ label }) => paletteMatches(label, "page navigation"),
-                ).length > 0 && (
-                  <CommandGroup heading="Pages">
-                    {permittedNav
-                      .filter(
-                        ({ label }) =>
-                          paletteMatches(label, "page navigation"),
-                      )
-                      .map(({ id, label, icon }) => (
-                        <CommandItem
-                          key={id}
-                          value={`page ${label}`}
-                          onSelect={() => navigate(id)}
-                        >
-                          <Mdl2Icon name={icon} />
-                          {label}
-                          <CommandShortcut>Open</CommandShortcut>
-                        </CommandItem>
-                      ))}
+              </CommandList>
+            </Command>
+          </CommandDialog>
+          <CommandDialog
+            open={paletteOpen}
+            onOpenChange={setPaletteOpen}
+            initialFocus={paletteInputRef}
+            className="sm:max-w-2xl"
+            title="Command Palette"
+            description="Run actions, inspect records, switch pages, open reports, or calculate."
+          >
+            <Command value={undefined} shouldFilter={false}>
+              <div className="flex flex-wrap items-center gap-1 border-b border-border/60 px-2.5 py-1.5 text-[11px] text-muted-foreground">
+                {[
+                  { prefix: "", label: "All", active: paletteMode === "all" },
+                  { prefix: ">", label: "> Actions", active: paletteMode === "actions" },
+                  { prefix: "@", label: "@ Accounts", active: paletteMode === "accounts" },
+                  { prefix: "#", label: "# Items", active: paletteMode === "items" },
+                  { prefix: "/", label: "/ Pages", active: paletteMode === "pages" },
+                  { prefix: "=", label: "= Calc", active: paletteMode === "calc" },
+                ].map((chip) => (
+                  <button
+                    key={chip.label}
+                    type="button"
+                    onClick={() => {
+                      setPaletteQuery(chip.prefix ? `${chip.prefix} ` : "");
+                      paletteInputRef.current?.focus();
+                    }}
+                    className={`rounded px-1.5 py-0.5 font-medium transition-colors ${
+                      chip.active
+                        ? "bg-primary/15 text-primary"
+                        : "hover:bg-muted hover:text-foreground"
+                    }`}
+                  >
+                    {chip.label}
+                  </button>
+                ))}
+              </div>
+              <CommandInput
+                ref={paletteInputRef}
+                placeholder="Type a command, record, page, or =1250*18…"
+                value={paletteQuery}
+                onValueChange={setPaletteQuery}
+              />
+              <CommandList className="max-h-96">
+                <CommandEmpty>
+                  {paletteMode === "calc"
+                    ? "Type a math expression like 1,250 * 18 or 15% of 84,000."
+                    : "No matching commands, records, or pages."}
+                </CommandEmpty>
+                {paletteMath && (
+                  <CommandGroup heading="Calculator">
+                    <CommandItem
+                      value={`calc-formatted-${paletteMath.compact}`}
+                      onSelect={() =>
+                        copyToClipboard(paletteMath.formatted, "calculated result")
+                      }
+                    >
+                      <Mdl2Icon name="calculator" />
+                      <span className="font-mono text-base font-semibold">
+                        = {paletteMath.formatted}
+                      </span>
+                      <CommandShortcut>Copy</CommandShortcut>
+                    </CommandItem>
+                    {paletteMath.formatted !== paletteMath.compact && (
+                      <CommandItem
+                        value={`calc-raw-${paletteMath.compact}`}
+                        onSelect={() =>
+                          copyToClipboard(paletteMath.compact, "raw number")
+                        }
+                      >
+                        <Mdl2Icon name="copy" />
+                        <span>Copy unformatted: {paletteMath.compact}</span>
+                        <CommandShortcut>Raw</CommandShortcut>
+                      </CommandItem>
+                    )}
                   </CommandGroup>
                 )}
-                {session?.isAdministrator && adminToolsPasswordConfigured && (
-                  <>
-                    <CommandSeparator />
-                    <CommandGroup heading="Admin Tools">
+                {recentPaletteActions.length > 0 && (
+                  <CommandGroup heading="Recent">
+                    {recentPaletteActions.map((action) => (
                       <CommandItem
-                        value="lock admin tools"
-                        disabled={!adminToolsUnlocked}
+                        key={`recent-${action.id}`}
+                        value={`recent ${action.id}`}
                         onSelect={() => {
-                          void officeBridge.security.lockAdminTools().then(() => {
-                            setAdminToolsUnlockedUntil(null);
-                            if (page === "users" || page === "database") setPage("home");
-                            setPaletteOpen(false);
-                            toast.info("Admin Tools locked");
-                          }).catch((error) => toast.error(error instanceof Error ? error.message : "Could not lock Admin Tools"));
+                          recordRecentPaletteCommand(action.id);
+                          action.run();
                         }}
                       >
-                        <Mdl2Icon name="lock" />
-                        Lock Admin Tools
-                        <CommandShortcut>{adminToolsUnlocked ? "Lock" : "Locked"}</CommandShortcut>
+                        <Mdl2Icon name={action.icon} />
+                        <span className="min-w-0 flex-1 truncate">{action.label}</span>
+                        {action.shortcut ? (
+                          <CommandShortcut>{action.shortcut}</CommandShortcut>
+                        ) : action.badge ? (
+                          <CommandShortcut>{action.badge}</CommandShortcut>
+                        ) : null}
                       </CommandItem>
-                    </CommandGroup>
-                  </>
+                    ))}
+                  </CommandGroup>
                 )}
-                {isAllowed("reports") &&
-                  REPORT_NAMES.filter(
-                    (name) => paletteMatches(name, "report"),
-                  ).length > 0 && (
+                {paletteRecords.length > 0 && (
+                  <CommandGroup
+                    heading={
+                      paletteMode === "accounts"
+                        ? "Accounts"
+                        : paletteMode === "items"
+                          ? "Items"
+                          : "Instant Record Inspector"
+                    }
+                  >
+                    {paletteRecords.map((record) => (
+                      <CommandItem
+                        key={`record-${record.kind}-${record.title}`}
+                        value={`record ${record.kind} ${record.title}`}
+                        onSelect={() => {
+                          setPaletteOpen(false);
+                          inspectSearchRecord(record, true);
+                        }}
+                      >
+                        <Mdl2Icon name="search" />
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate font-medium">
+                            {record.title}
+                          </span>
+                          <span className="block truncate text-xs text-muted-foreground">
+                            {record.detail}
+                          </span>
+                        </span>
+                        <CommandShortcut>Inspect</CommandShortcut>
+                      </CommandItem>
+                    ))}
+                  </CommandGroup>
+                )}
+                {filteredPaletteActions.length > 0 && (
+                  <CommandGroup heading="Actions & Workflows">
+                    {filteredPaletteActions.map((action) => (
+                      <CommandItem
+                        key={action.id}
+                        value={action.id}
+                        onSelect={() => {
+                          recordRecentPaletteCommand(action.id);
+                          action.run();
+                        }}
+                      >
+                        <Mdl2Icon name={action.icon} />
+                        <span className="min-w-0 flex-1 truncate">{action.label}</span>
+                        {action.shortcut ? (
+                          <CommandShortcut>{action.shortcut}</CommandShortcut>
+                        ) : action.badge ? (
+                          <CommandShortcut>{action.badge}</CommandShortcut>
+                        ) : null}
+                      </CommandItem>
+                    ))}
+                  </CommandGroup>
+                )}
+                {filteredPalettePages.length > 0 && (
+                  <CommandGroup heading="Pages">
+                    {filteredPalettePages.map(({ id, label, icon }) => (
+                      <CommandItem
+                        key={`page-${id}`}
+                        value={`page ${id} ${label}`}
+                        onSelect={() => navigate(id)}
+                      >
+                        <Mdl2Icon name={icon} />
+                        <span className="min-w-0 flex-1 truncate">{label}</span>
+                        <CommandShortcut>{id === page ? "Current" : "Page"}</CommandShortcut>
+                      </CommandItem>
+                    ))}
+                  </CommandGroup>
+                )}
+                {session?.isAdministrator &&
+                  adminToolsPasswordConfigured &&
+                  (paletteMode === "all" || paletteMode === "actions") && (
                     <>
                       <CommandSeparator />
-                      <CommandGroup heading="Reports">
-                        {REPORT_NAMES.filter(
-                          (name) =>
-                            paletteMatches(name, "report"),
-                        ).map((name) => (
-                          <CommandItem
-                            key={`report-${name}`}
-                            value={`report ${name}`}
-                            onSelect={() => {
-                              setSelectedReport(name);
-                              navigate("reports");
-                            }}
-                          >
-                            <Mdl2Icon name="history" />
-                            {reportNavigationItems.find((report) => report.name === name)?.label ?? name}
-                            <CommandShortcut>Report</CommandShortcut>
-                          </CommandItem>
-                        ))}
+                      <CommandGroup heading="Admin Tools">
+                        <CommandItem
+                          value="lock admin tools"
+                          disabled={!adminToolsUnlocked}
+                          onSelect={() => {
+                            void officeBridge.security
+                              .lockAdminTools()
+                              .then(() => {
+                                setAdminToolsUnlockedUntil(null);
+                                if (page === "users" || page === "database")
+                                  setPage("home");
+                                setPaletteOpen(false);
+                                toast.info("Admin Tools locked");
+                              })
+                              .catch((error) =>
+                                toast.error(
+                                  error instanceof Error
+                                    ? error.message
+                                    : "Could not lock Admin Tools",
+                                ),
+                              );
+                          }}
+                        >
+                          <Mdl2Icon name="lock" />
+                          Lock Admin Tools
+                          <CommandShortcut>
+                            {adminToolsUnlocked ? "Lock" : "Locked"}
+                          </CommandShortcut>
+                        </CommandItem>
                       </CommandGroup>
                     </>
                   )}
+                {filteredPaletteReports.length > 0 && (
+                  <>
+                    <CommandSeparator />
+                    <CommandGroup heading="Reports">
+                      {filteredPaletteReports.map(({ name, label }) => (
+                        <CommandItem
+                          key={`report-${name}`}
+                          value={`report ${name}`}
+                          onSelect={() => {
+                            setSelectedReport(name);
+                            navigate("reports");
+                          }}
+                        >
+                          <Mdl2Icon name="history" />
+                          <span className="min-w-0 flex-1 truncate">{label}</span>
+                          <CommandShortcut>Report</CommandShortcut>
+                        </CommandItem>
+                      ))}
+                    </CommandGroup>
+                  </>
+                )}
               </CommandList>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 bg-muted/30 px-3 py-1.5 text-[11px] text-muted-foreground">
+                <span className="inline-flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1">
+                    <KbdGroup>
+                      <Kbd>↑</Kbd>
+                      <Kbd>↓</Kbd>
+                    </KbdGroup>
+                    <span>Navigate</span>
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1">
+                    <Kbd>Enter</Kbd>
+                    <span>Run</span>
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1">
+                    <Kbd>Esc</Kbd>
+                    <span>Close</span>
+                  </span>
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <Kbd>Ctrl+P</Kbd>
+                  <span>for Pages only</span>
+                </span>
+              </div>
             </Command>
           </CommandDialog>
           <Dialog
@@ -2781,6 +4222,8 @@ export function App() {
       <CursorContextMenu
         point={contextMenu?.point ?? null}
         label={contextMenuView?.label}
+        headerIcon={contextMenuView?.headerIcon}
+        subtitle={contextMenuView?.subtitle}
         actions={contextMenuView?.actions ?? []}
         onClose={() => setContextMenu(null)}
       />

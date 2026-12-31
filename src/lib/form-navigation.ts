@@ -1,5 +1,5 @@
 const FORM_CONTROL_SELECTOR = [
-  'input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="file"])',
+  'input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="reset"])',
   "textarea",
   "select",
   '[role="combobox"]',

@@ -26,6 +26,8 @@ test("every listed shortcut is unique and the list includes global actions and z
   const shortcuts = APP_KEYBINDINGS.map(({ keys }) => keys);
   assert.equal(new Set(shortcuts).size, shortcuts.length);
   for (const action of [
+    "switchPage",
+    "commandPalette",
     "globalSearch",
     "closeDialog",
     "refresh",
@@ -51,7 +53,10 @@ test("reload and zoom shortcuts distinguish the intended combinations", () => {
 });
 
 test("navigation, command, and editing shortcuts resolve to actions", () => {
-  assert.equal(key("k", { metaKey: true }), "search");
+  assert.equal(key("p", { ctrlKey: true }), "switchPage");
+  assert.equal(key("p", { metaKey: true }), "switchPage");
+  assert.equal(key("P", { ctrlKey: true, shiftKey: true }), "commandPalette");
+  assert.equal(key("k", { ctrlKey: true }), null);
   assert.equal(key("f", { ctrlKey: true, shiftKey: true }), "globalSearch");
   assert.equal(key("f", { ctrlKey: true }), "focusSearch");
   assert.equal(key("F5"), "refresh");

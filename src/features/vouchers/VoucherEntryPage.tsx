@@ -558,13 +558,13 @@ export function VoucherEntryPage({
           }]
         : [];
     return (
-    <div className="overflow-x-auto rounded-[2px] border" onKeyDown={(event) => {
+    <div className="overflow-x-auto rounded-md border" onKeyDown={(event) => {
       if (event.key === "Enter" && event.target instanceof HTMLInputElement)
         event.preventDefault();
     }}>
           <Table
             managed={false}
-            className={`${method === "CHEQUE" ? "voucher-cheque-lines-table" : "min-w-[68rem]"} table-fixed`}
+            className={`${method === "CHEQUE" ? "voucher-cheque-lines-table" : "w-full"} table-fixed`}
           >
         <TableHeader>
           <TableRow>
@@ -1059,15 +1059,15 @@ export function VoucherEntryPage({
             </div>
           </div>
           <div className="overflow-x-auto">
-            <Table filterable={false} className="w-full min-w-[78rem] table-fixed">
+            <Table filterable={false} className="w-full table-fixed">
               <TableHeader>
                 <TableRow>
                   <TableHead className="w-10"><Checkbox aria-label="Select all vouchers" checked={visible.length > 0 && selectedIds.length === visible.length} indeterminate={selectedIds.length > 0 && selectedIds.length < visible.length} onCheckedChange={(checked) => toggleAll(checked === true)} /></TableHead>
                   <TableHead className="w-28">Date</TableHead>
-                  <TableHead className="w-48">Number</TableHead>
-                  <TableHead className="w-[28rem]">Cash / Cheque lines</TableHead>
-                  <TableHead className="w-40 text-right">Amount</TableHead>
-                  <TableHead className="w-32 text-right">Actions</TableHead>
+                  <TableHead className="w-44">Number</TableHead>
+                  <TableHead>Cash / Cheque lines</TableHead>
+                  <TableHead className="w-32 text-right">Amount</TableHead>
+                  <TableHead className="w-40 text-right">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -1117,13 +1117,13 @@ export function VoucherEntryPage({
                           </Button>
                           {voucher.number}
                           {voucher.isAuto && (
-                            <span className="ml-1 rounded-[2px] border border-border px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-muted-foreground">
+                            <span className="ml-1 rounded-md border border-border px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-muted-foreground">
                               AUTO
                             </span>
                           )}
                         </div>
                       </TableCell>
-                      <TableCell className="w-[28rem] min-w-0 py-2">
+                      <TableCell className="min-w-0 py-2">
                         {methodSummary.length ? (
                           <div className="flex flex-wrap items-center gap-2 text-xs">
                             {methodSummary.map((summary) => (
@@ -1140,7 +1140,7 @@ export function VoucherEntryPage({
                       <TableCell className="text-right tabular-nums">
                         {money(total)}
                       </TableCell>
-                      <TableCell className="min-w-32">
+                      <TableCell className="whitespace-nowrap">
                         <div className="flex items-center justify-end gap-1">
                           <Button
                             size="icon-sm"
@@ -1204,7 +1204,7 @@ export function VoucherEntryPage({
                             <TableCell />
                             <TableCell />
                             <TableCell />
-                            <TableCell className="w-[28rem]">
+                            <TableCell className="min-w-0">
                               <div className="flex items-center gap-2 pl-2 font-medium">
                                 <Button
                                   type="button"
@@ -1238,7 +1238,7 @@ export function VoucherEntryPage({
                                 <TableCell />
                                 <TableCell />
                                 <TableCell />
-                                <TableCell className="w-[28rem]">
+                                <TableCell className="min-w-0">
                                   <div className="flex min-w-0 items-center gap-1 pl-10 text-sm">
                                     <span className="min-w-0 truncate">{account?.description ?? line.accountCode}</span>
                                     {method === "CHEQUE" && line.chequeNumber && <span className="shrink-0 text-muted-foreground">· {line.chequeNumber}</span>}

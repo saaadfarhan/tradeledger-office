@@ -132,7 +132,7 @@ export function ChallanCostUtility({
         <div className="grid min-h-0 flex-1 gap-5 overflow-y-auto px-6 py-5">
           <div className="grid gap-4">
             {lines.map((line, index) => (
-              <section key={index} className="grid gap-3 rounded-[2px] border border-border p-4">
+              <section key={index} className="grid gap-3 rounded-md border border-border p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <strong className="text-sm">Line {index + 1}</strong>
                   <div className="flex gap-2">
@@ -180,11 +180,11 @@ export function ChallanCostUtility({
                   </Field>
                   <UiField>
                     <FieldLabel>Rate list</FieldLabel>
-                    <div className="flex h-10 items-center rounded-[2px] border border-input bg-muted/40 px-3 text-base font-medium tabular-nums">{money(line.rate)}</div>
+                    <div className="flex h-10 items-center rounded-md border border-input bg-muted/40 px-3 text-base font-medium tabular-nums">{money(line.rate)}</div>
                   </UiField>
                   <UiField>
                     <FieldLabel>Discount</FieldLabel>
-                    <div className="flex h-10 items-center rounded-[2px] border border-input bg-muted/40 px-3 text-base font-medium tabular-nums">{money(line.discountAmount)}</div>
+                    <div className="flex h-10 items-center rounded-md border border-input bg-muted/40 px-3 text-base font-medium tabular-nums">{money(line.discountAmount)}</div>
                   </UiField>
                   <Field label="Discount %" id={`cost-discount-${index}`}>
                     <Input id={`cost-discount-${index}`} type="number" min="0" max="100" step="any" value={line.discountPercent} onChange={(event) => updateLine(index, { discountPercent: event.target.value })} />
@@ -194,7 +194,7 @@ export function ChallanCostUtility({
                   </Field>
                   <UiField>
                     <FieldLabel>Total</FieldLabel>
-                    <div className="flex h-10 items-center rounded-[2px] border border-input bg-muted/40 px-3 text-base font-medium tabular-nums">{money(lineAmounts[index])}</div>
+                    <div className="flex h-10 items-center rounded-md border border-input bg-muted/40 px-3 text-base font-medium tabular-nums">{money(lineAmounts[index])}</div>
                   </UiField>
                 </div>
                 </div>

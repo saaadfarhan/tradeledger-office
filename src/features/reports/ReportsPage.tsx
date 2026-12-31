@@ -41,6 +41,7 @@ import {
   type HierarchicalAccount,
 } from "@/lib/account-hierarchy";
 import { Mdl2Icon } from "@/components/ui/mdl2-icon";
+import type { InspectRecordTarget } from "@/components/RecordInspectorDialog";
 import {
   PrintDocument,
   PrintPreviewDialog,
@@ -1181,6 +1182,7 @@ export function ReportsPage({
   onOpenRecord,
   canOpenItems,
   canOpenAccounts,
+  onInspectRecord,
   onExit,
 }: {
   reportName: string;
@@ -1198,8 +1200,159 @@ export function ReportsPage({
   onOpenRecord: (page: ReportDestination, code: string) => void;
   canOpenItems: boolean;
   canOpenAccounts: boolean;
+  onInspectRecord?: (target: InspectRecordTarget) => void;
   onExit: () => void;
 }) {
+  const inspectChallanMap = new Map(challans.map((row) => [row.number, row]));
+  const inspectVoucherMap = new Map(vouchers.map((row) => [row.number, row]));
+  const inspectChequeMap = new Map(cheques.map((row) => [row.number, row]));
+  const inspectChequeByCheckNo = new Map(
+    cheques
+      .filter((row) => row.checkNumber.trim())
+      .map((row) => [row.checkNumber.trim(), row]),
+  );
+  const inspectAccountMap = new Map(accounts.map((row) => [row.code, row]));
+  const inspectAccountByName = new Map(
+    accounts.map((row) => [row.description.trim().toLowerCase(), row]),
+  );
+  const inspectItemMap = new Map(items.map((row) => [row.code, row]));
+  const inspectItemByName = new Map(
+    items.map((row) => [row.description.trim().toLowerCase(), row]),
+  );
+
+  const resolveReportCellTarget = (
+    column: string,
+    value: unknown,
+    row?: ReportRow,
+  ): InspectRecordTarget | null => {
+    if (typeof value !== "string") return null;
+    const raw = value.trim();
+    if (
+      !raw ||
+      raw === "—" ||
+      raw === "Total" ||
+      row?.__isTotalRow ||
+      row?.__isTrialBalanceParentTotal ||
+      row?.__isPartyTypeTotal ||
+      row?.__isRunningBalanceRow ||
+      row?.__isAgingOpeningRow
+    ) {
+      return null;
+    }
+    const col = column.trim().toLowerCase();
+
+    if (
+      col === "bill #" ||
+      col === "sale bill #" ||
+      col === "s/p #" ||
+      col === "challan" ||
+      col === "challan #" ||
+      col === "challan no" ||
+      col === "document" ||
+      col === "document no." ||
+      col === "document no" ||
+      col === "voucher" ||
+      col === "voucher #" ||
+      col === "voucher no" ||
+      col === "reference" ||
+      col === "ref" ||
+      col === "ref #" ||
+      col === "last sale/purchase ref #" ||
+      col === "doc #"
+    ) {
+      if (inspectChallanMap.has(raw)) return { kind: "challan", number: raw };
+      if (inspectVoucherMap.has(raw)) return { kind: "voucher", number: raw };
+      if (inspectChequeMap.has(raw)) return { kind: "cheque", number: raw };
+    }
+
+    if (
+      col === "number" ||
+      col === "chq" ||
+      col === "cheque" ||
+      col === "cheque #" ||
+      col === "cheque id" ||
+      col === "cheque no" ||
+      col === "cheque number"
+    ) {
+      const byId = inspectChequeMap.get(raw);
+      if (byId) return { kind: "cheque", number: byId.number };
+      const byCheck = inspectChequeByCheckNo.get(raw);
+      if (byCheck) return { kind: "cheque", number: byCheck.number };
+    }
+
+    if (
+      col === "account" ||
+      col === "a/c code" ||
+      col === "party" ||
+      col === "party name" ||
+      col === "bank" ||
+      col === "account name" ||
+      ((isAccountActivityReport || reportName === "Parchi Statement") && col === "description")
+    ) {
+      if (!canOpenAccounts) return null;
+      const rowAccountCode =
+        row && typeof row["A/C Code"] === "string"
+          ? inspectAccountMap.get(row["A/C Code"].trim())
+          : undefined;
+      const byCode = inspectAccountMap.get(raw);
+      const parenMatch = /\(([^)]+)\)$/.exec(raw);
+      const byParen = parenMatch ? inspectAccountMap.get(parenMatch[1]) : undefined;
+      const account =
+        (isAccountActivityReport && col === "description" ? rowAccountCode : undefined) ??
+        byCode ??
+        byParen ??
+        inspectAccountByName.get(raw.toLowerCase());
+      if (!account) return null;
+      return { kind: "account", code: account.code };
+    }
+
+    if (
+      col === "item" ||
+      col === "item code" ||
+      col === "code" ||
+      ((isStockLedgerReport || isPurchaseChallanProfitability) && col === "description")
+    ) {
+      if (!canOpenItems) return null;
+      const rowCodeItem =
+        row && typeof row["Item Code"] === "string"
+          ? inspectItemMap.get(row["Item Code"].trim())
+          : row && typeof row.__itemCode === "string"
+            ? inspectItemMap.get(row.__itemCode.trim())
+            : undefined;
+      const byCode = inspectItemMap.get(raw);
+      const parenMatch = /\(([^)]+)\)$/.exec(raw);
+      const byParen = parenMatch ? inspectItemMap.get(parenMatch[1]) : undefined;
+      const byName = inspectItemByName.get(raw.toLowerCase());
+      const item = rowCodeItem ?? byCode ?? byParen ?? byName;
+      if (!item) return null;
+      return { kind: "item", code: item.code };
+    }
+
+    return null;
+  };
+
+  const renderInspectLink = (
+    label: string,
+    target: InspectRecordTarget,
+    extraClassName = "",
+  ) => (
+    <button
+      type="button"
+      className={`inline cursor-pointer text-left text-inherit underline decoration-dotted decoration-foreground/50 underline-offset-4 hover:decoration-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring ${extraClassName}`}
+      onClick={(event) => {
+        event.stopPropagation();
+        if (onInspectRecord) {
+          onInspectRecord(target);
+        } else if (target.kind === "account") {
+          onOpenRecord("accounts", target.code);
+        } else if (target.kind === "item") {
+          onOpenRecord("items", target.code);
+        }
+      }}
+    >
+      {label}
+    </button>
+  );
   const isYearlyReport = reportName === "Yearly Report";
   const [filterDialogOpen, setFilterDialogOpen] = useState(!isYearlyReport);
   const [from, setFrom] = useState("");
@@ -1358,13 +1511,6 @@ export function ReportsPage({
   const [printPreviewOpen, setPrintPreviewOpen] = useState(false);
   const [printVariant, setPrintVariant] = useState<"standard" | "quantity-only">("standard");
   const [pdfExporting, setPdfExporting] = useState(false);
-  const [screenRowOrder, setScreenRowOrder] = useState<string[] | null>(null);
-  const [agingRowOrder, setAgingRowOrder] = useState<string[] | null>(null);
-  const [purchaseProfitRowOrder, setPurchaseProfitRowOrder] = useState<string[] | null>(null);
-  const [saleProfitRowOrder, setSaleProfitRowOrder] = useState<string[] | null>(null);
-  const [yearlyMonthRowOrder, setYearlyMonthRowOrder] = useState<string[] | null>(null);
-  const [yearlyBrandRowOrder, setYearlyBrandRowOrder] = useState<string[] | null>(null);
-  const [yearlyProfitabilityRowOrder, setYearlyProfitabilityRowOrder] = useState<string[] | null>(null);
   const isAsOfReport = AS_OF_REPORTS.includes(reportName);
   const isChallanRegister = reportName === "Party Wise Item Detail";
   const isPurchaseChallanProfitability = reportName === "Purchase Challan Profitability";
@@ -1967,19 +2113,6 @@ export function ReportsPage({
           return result;
         })()
       : trialBalanceScreenRows ?? rows;
-  const orderedScreenRows = (() => {
-    if (!screenRowOrder?.length || !screenRows.length) return screenRows;
-    const byKey = new Map(screenRows.map((row, index) => [String(index), row]));
-    const ordered: ReportRow[] = [];
-    for (const key of screenRowOrder) {
-      const row = byKey.get(key);
-      if (!row) continue;
-      ordered.push(row);
-      byKey.delete(key);
-    }
-    for (const row of byKey.values()) ordered.push(row);
-    return ordered;
-  })();
   const secondTrialBalanceMainParentIndex = (() => {
     if (reportName !== "Trial Balance") return -1;
     let mainParents = 0;
@@ -2022,19 +2155,7 @@ export function ReportsPage({
   const printSourceRows =
     reportName === "Trial Balance" && trialBalanceDisplayTreeRows
       ? trialBalanceDisplayTreeRows
-      : orderedScreenRows;
-  const orderRowsByKeys = (sourceRows: ReportRow[], keys: string[] | null) => {
-    if (!keys?.length) return sourceRows;
-    const byKey = new Map(sourceRows.map((row, index) => [String(index), row]));
-    const ordered: ReportRow[] = [];
-    for (const key of keys) {
-      const row = byKey.get(key);
-      if (!row) continue;
-      ordered.push(row);
-      byKey.delete(key);
-    }
-    return [...ordered, ...byKey.values()];
-  };
+      : screenRows;
   const yearlySelectedRow = isYearlyReport
     ? rows.find((row) => String(row.__month ?? "") === yearlySelectedMonth) ??
       rows.find((row) => String(row.Month ?? "") === formatReportMonth(yearlySelectedMonth))
@@ -2124,19 +2245,9 @@ export function ReportsPage({
     (totals, entry) => ({ quantity: totals.quantity + Number(entry.quantity || 0), amount: totals.amount + Number(entry.amount || 0) }),
     { quantity: 0, amount: 0 },
   );
-  const orderedYearlyMonthlyRows = orderRowsByKeys(yearlyMonthlyRows, yearlyMonthRowOrder);
-  const orderedYearlyBrandStock = orderRowsByKeys(yearlyBrandStock.map((entry) => ({
-    Brand: entry.brand || "Unspecified",
-    Quantity: entry.quantity,
-    "Stock Value": entry.amount,
-  })), yearlyBrandRowOrder);
-  const orderedYearlyProfitabilityRows = orderRowsByKeys(
-    yearlyProfitabilityRows.map(({ measure, amount, percent }) => ({ measure, amount, percent })),
-    yearlyProfitabilityRowOrder,
-  );
   const yearlyMonthlyPrintRows = isYearlyReport
     ? [
-        ...orderedYearlyMonthlyRows.map((row) => [
+        ...yearlyMonthlyRows.map((row) => [
           String(row.Month ?? ""),
           typeof row.Total === "number" ? formatValue("Total", row.Total) : "",
           typeof row.Monthly === "number" ? formatValue("Monthly", row.Monthly) : "",
@@ -2146,8 +2257,8 @@ export function ReportsPage({
     : [];
   const yearlyBrandPrintRows = isYearlyReport
     ? [
-        ...(orderedYearlyBrandStock.length
-          ? orderedYearlyBrandStock.map((entry) => [String(entry.Brand ?? ""), formatQuantity(Number(entry.Quantity ?? 0)), formatValue("Total", Number(entry["Stock Value"] ?? 0))])
+        ...(yearlyBrandStock.length
+          ? yearlyBrandStock.map((entry) => [String(entry.brand || "Unspecified"), formatQuantity(Number(entry.quantity ?? 0)), formatValue("Total", Number(entry.amount ?? 0))])
           : [["No stock", "", ""]]),
         ["Total", formatQuantity(yearlyBrandStockTotals.quantity), formatValue("Total", yearlyBrandStockTotals.amount)],
       ]
@@ -2160,10 +2271,10 @@ export function ReportsPage({
           title: "Selected Month Profitability",
           headingRight: `Sales: ${money(yearlySales)}`,
           columns: ["Measure", "Amount", "% of Sales"],
-          rows: orderedYearlyProfitabilityRows.map((row) => [
-            String(row.measure ?? ""),
-            money(Number(row.amount ?? 0)),
-            formatPercent(Number(row.percent ?? 0)),
+          rows: yearlyProfitabilityRows.map(({ measure, amount, percent }) => [
+            String(measure ?? ""),
+            money(Number(amount ?? 0)),
+            formatPercent(Number(percent ?? 0)),
           ]),
         },
       ]
@@ -2172,8 +2283,8 @@ export function ReportsPage({
     ? [...yearlyMonthlyPrintRows, ...yearlyBrandPrintRows]
     : isPurchaseChallanProfitability && rows.length
     ? (() => {
-        const purchaseRows = orderRowsByKeys(rows.filter((row) => !row["Sale Bill #"]), purchaseProfitRowOrder);
-        const saleRows = orderRowsByKeys(rows.filter((row) => row["Sale Bill #"]), saleProfitRowOrder);
+        const purchaseRows = rows.filter((row) => !row["Sale Bill #"]);
+        const saleRows = rows.filter((row) => row["Sale Bill #"]);
         const descriptionFor = (row: ReportRow) =>
           [row.Brand, row.Category, row.Item ?? row.Description]
             .map((part) => String(part ?? "").trim())
@@ -2205,10 +2316,10 @@ export function ReportsPage({
           ["Total:", "", "", "", formatValue("Qty", purchaseReportTotals.soldQty), "", formatValue("Amount", purchaseReportTotals.sold)],
         ];
       })()
-    : reportName === "Stock Valuation Summary" && orderedScreenRows.length
+    : reportName === "Stock Valuation Summary" && screenRows.length
     ? (() => {
         const printRows: string[][] = [];
-        for (const row of orderedScreenRows) {
+        for (const row of screenRows) {
           if (row.__isTotalRow) {
             printRows.push(printableColumns.map((column, index) => {
               if (index === 0) return "Item Total:";
@@ -2317,7 +2428,7 @@ export function ReportsPage({
         })()
       : null;
   const printRows = isAgingReport && agingReportData
-    ? orderRowsByKeys(agingReportData.agingRows, agingRowOrder).map((row) =>
+    ? agingReportData.agingRows.map((row) =>
           printableColumns.map((column) => {
             const value = row[column];
             if (typeof value === "number") return formatValue(column, value);
@@ -2328,7 +2439,7 @@ export function ReportsPage({
       ? trialBalancePrint.rows
       : basePrintRows;
   const printRowClassNames = isAgingReport && agingReportData
-    ? orderRowsByKeys(agingReportData.agingRows, agingRowOrder).map((row) =>
+    ? agingReportData.agingRows.map((row) =>
           [
             row.__isAgingPartyHeader ? "aging-print-party-header" : "",
             row.__isAgingBillRow ? "aging-print-bill-row" : "",
@@ -3190,7 +3301,7 @@ export function ReportsPage({
           <CardContent className="flex flex-col gap-4 px-4 pb-4 pt-0">
             {isYearlyReport ? (
               <div className="yearly-report-layout grid gap-4">
-                <div className="yearly-report-month-bar flex flex-wrap items-center gap-3 rounded-[2px] border border-primary/40 bg-primary/10 px-3 py-2">
+                <div className="yearly-report-month-bar flex flex-wrap items-center gap-3 rounded-md border border-primary/40 bg-primary/10 px-3 py-2">
                   <span className="text-sm font-semibold text-primary">Report month</span>
                   <FormSelect
                     id="yearly-report-month-number"
@@ -3228,7 +3339,7 @@ export function ReportsPage({
                       <h3>Selected Month Profitability</h3>
                       <span className="yearly-report-metrics-sales">Sales: {money(yearlySales)}</span>
                     </div>
-                    <Table managed={false} className="purchase-profit-screen-table yearly-report-screen-table" onOrderedRowKeysChange={(keys) => setYearlyProfitabilityRowOrder((current) => current?.length === keys.length && current.every((key, index) => key === keys[index]) ? current : keys)}>
+                    <Table managed={false} className="purchase-profit-screen-table yearly-report-screen-table">
                       <TableHeader><TableRow><TableHead>Measure</TableHead><TableHead>Amount</TableHead><TableHead>% of Sales</TableHead></TableRow></TableHeader>
                       <TableBody>
                         {yearlyProfitabilityRows.map(({ measure, amount, percent }, index) => (
@@ -3244,7 +3355,7 @@ export function ReportsPage({
                 </div>
                 <div className="yearly-report-month-table overflow-x-auto">
                   <h3 className="mb-2 text-sm font-semibold text-foreground">Monthly</h3>
-                  <Table managed={false} className="purchase-profit-screen-table yearly-report-screen-table" onOrderedRowKeysChange={(keys) => setYearlyMonthRowOrder((current) => current?.length === keys.length && current.every((key, index) => key === keys[index]) ? current : keys)}>
+                  <Table managed={false} className="purchase-profit-screen-table yearly-report-screen-table">
                     <colgroup>
                       <col style={{ width: "34%" }} />
                       <col style={{ width: "33%" }} />
@@ -3282,7 +3393,7 @@ export function ReportsPage({
                 <section className="yearly-report-brand-table grid gap-2" aria-label="Stock by brand">
                   <h3 className="text-sm font-semibold text-foreground">Stock by Brand</h3>
                   <div className="overflow-x-auto">
-                    <Table managed={false} className="purchase-profit-screen-table yearly-report-screen-table" onOrderedRowKeysChange={(keys) => setYearlyBrandRowOrder((current) => current?.length === keys.length && current.every((key, index) => key === keys[index]) ? current : keys)}>
+                    <Table managed={false} className="purchase-profit-screen-table yearly-report-screen-table">
                       <TableHeader><TableRow><TableHead>Brand</TableHead><TableHead>Quantity</TableHead><TableHead>Stock Value</TableHead></TableRow></TableHeader>
                       <TableBody>
                         {yearlyBrandStock.length ? yearlyBrandStock.map((entry, index) => <TableRow key={String(index)}><TableCell>{entry.brand || "Unspecified"}</TableCell><TableCell className="text-right tabular-nums">{formatQuantity(entry.quantity)}</TableCell><TableCell className="text-right tabular-nums">{formatValue("Total", entry.amount)}</TableCell></TableRow>) : <TableRow><TableCell colSpan={3} className="text-center text-muted-foreground">No stock</TableCell></TableRow>}
@@ -3302,7 +3413,7 @@ export function ReportsPage({
                 <section className="grid gap-2" aria-label={sectionTitle}>
                   <h3 className="text-sm font-semibold text-foreground">{sectionTitle}</h3>
                   <div className="overflow-x-auto border border-border">
-                    <Table managed={false} className="w-full" onOrderedRowKeysChange={(keys) => setAgingRowOrder((current) => current?.length === keys.length && current.every((key, index) => key === keys[index]) ? current : keys)}>
+                    <Table managed={false} className="w-full">
                       <TableHeader>
                         <TableRow>
                           {agingColumns.map((column) => (
@@ -3325,10 +3436,12 @@ export function ReportsPage({
                         ) : (
                           sectionRows.map((row, rowIndex) => {
                             if (row.__isAgingPartyHeader) {
+                              const partyLabel = String(row.Date ?? "");
+                              const partyTarget = resolveReportCellTarget("Party", partyLabel, row);
                               return (
                                 <TableRow key={rowIndex} className="bg-muted/50 font-semibold">
                                   <TableCell colSpan={agingColumns.length} className="px-3 py-2 text-left">
-                                    {String(row.Date ?? "")}
+                                    {partyTarget ? renderInspectLink(partyLabel, partyTarget) : partyLabel}
                                   </TableCell>
                                 </TableRow>
                               );
@@ -3346,6 +3459,7 @@ export function ReportsPage({
                                   const val = row[column];
                                   const isMoney = ["Dr", "Cr", "Balance"].includes(column);
                                   const isDateCol = column === "Date" || column === "Chq Dt";
+                                  const cellTarget = resolveReportCellTarget(column, val, row);
                                   return (
                                     <TableCell
                                       key={column}
@@ -3357,7 +3471,9 @@ export function ReportsPage({
                                           : formatValue(column, val)
                                         : isDateCol && typeof val === "string" && /^\d{4}-\d{2}-\d{2}/.test(val)
                                           ? formatDate(val)
-                                          : String(val ?? "")}
+                                          : cellTarget
+                                            ? renderInspectLink(String(val ?? ""), cellTarget)
+                                            : String(val ?? "")}
                                     </TableCell>
                                   );
                                 })}
@@ -3408,9 +3524,10 @@ export function ReportsPage({
               const columnWidths = { "Item Code": "8.5%", Description: "24.5%", Qty: "7%", "Cost Price": "11.5%", Amount: "17%", "Bal. Qty": "12.5%", "Balance Amount": "19%", "Sale Bill #": "8.5%", Party: "20.5%", "Sale Price": "14%" };
               const renderRows = (sectionRows: ReportRow[], sectionColumns: string[]) => sectionRows.map((row, index) => <TableRow key={String(index)}>{sectionColumns.map((column) => {
           const value = column === "Bal. Qty" ? row["Balance Qty"] : column === "Description" ? [row.Brand, row.Category, row.Item ?? row.Description].filter((part) => String(part ?? "").trim()).join(" ") : row[column];
-                return <TableCell key={column} className={`${column === "Qty" || column === "Bal. Qty" ? "text-center tabular-nums" : isNumericColumn(column) ? "text-right tabular-nums" : "text-center"}`}>{typeof value === "number" ? formatValue(column, value) : String(value ?? "")}</TableCell>;
+                const cellTarget = resolveReportCellTarget(column, value, row);
+                return <TableCell key={column} className={`${column === "Qty" || column === "Bal. Qty" ? "text-center tabular-nums" : isNumericColumn(column) ? "text-right tabular-nums" : "text-center"}`}>{typeof value === "number" ? formatValue(column, value) : cellTarget ? renderInspectLink(String(value ?? ""), cellTarget) : String(value ?? "")}</TableCell>;
               })}</TableRow>);
-              const table = (sectionColumns: string[], body: React.ReactNode, onOrderedRowKeysChange: (keys: string[]) => void) => <Table managed={false} className="purchase-profit-screen-table" onOrderedRowKeysChange={onOrderedRowKeysChange}><colgroup>{sectionColumns.map((column) => <col key={column} style={{ width: columnWidths[column as keyof typeof columnWidths] ?? "20.5%" }} />)}</colgroup><TableHeader><TableRow>{sectionColumns.map((column) => <TableHead key={column}>{column}</TableHead>)}</TableRow></TableHeader><TableBody>{body}</TableBody></Table>;
+              const table = (sectionColumns: string[], body: React.ReactNode) => <Table managed={false} className="purchase-profit-screen-table"><colgroup>{sectionColumns.map((column) => <col key={column} style={{ width: columnWidths[column as keyof typeof columnWidths] ?? "20.5%" }} />)}</colgroup><TableHeader><TableRow>{sectionColumns.map((column) => <TableHead key={column}>{column}</TableHead>)}</TableRow></TableHeader><TableBody>{body}</TableBody></Table>;
               const totalCellClass = "text-right tabular-nums";
               const totalQtyCellClass = "text-center tabular-nums";
               const purchaseTotalCells = <TableRow className="purchase-profit-total"><TableCell>Total:</TableCell><TableCell /><TableCell className={totalQtyCellClass}>{formatValue("Qty", purchaseReportTotals.purchaseQty)}</TableCell><TableCell /><TableCell className={totalCellClass}>{formatValue("Amount", purchaseReportTotals.purchase)}</TableCell><TableCell /><TableCell className={totalCellClass}>{formatValue("Balance Amount", purchaseReportTotals.balance)}</TableCell></TableRow>;
@@ -3425,15 +3542,19 @@ export function ReportsPage({
                       return (
                         <span key={appliedFilter} className="inline-flex max-w-full items-center gap-1.5 border border-primary/30 bg-primary/10 px-2 py-1 text-xs text-foreground">
                           {label ? <span className="font-bold text-primary">{label}</span> : null}
-                          <span className="break-words">{value}</span>
+                          <span className="break-words">
+                            {label === "Challan" && inspectChallanMap.has(appliedChallanNumber)
+                              ? renderInspectLink(value, { kind: "challan", number: appliedChallanNumber })
+                              : value}
+                          </span>
                         </span>
                       );
                     })}
                   </div>
                 )}
                 <div className="grid gap-5">
-                  {table(purchaseColumns, <>{renderRows(purchaseRows, purchaseColumns)}{purchaseTotalCells}</>, (keys) => setPurchaseProfitRowOrder((current) => current?.length === keys.length && current.every((key, index) => key === keys[index]) ? current : keys))}
-                  {table(saleColumns, <>{saleRows.length ? renderRows(saleRows, saleColumns) : <TableRow><TableCell colSpan={saleColumns.length} className="py-5 text-center text-muted-foreground">No sale challans contain these items.</TableCell></TableRow>}{saleTotalCells}</>, (keys) => setSaleProfitRowOrder((current) => current?.length === keys.length && current.every((key, index) => key === keys[index]) ? current : keys))}
+                  {table(purchaseColumns, <>{renderRows(purchaseRows, purchaseColumns)}{purchaseTotalCells}</>)}
+                  {table(saleColumns, <>{saleRows.length ? renderRows(saleRows, saleColumns) : <TableRow><TableCell colSpan={saleColumns.length} className="py-5 text-center text-muted-foreground">No sale challans contain these items.</TableCell></TableRow>}{saleTotalCells}</>)}
                 </div>
                 <dl className="purchase-profit-summary">{printSummaryFigures.map((figure) => <div key={figure.label}><dt>{figure.label}</dt><dd>{figure.value}</dd></div>)}</dl>
               </div>;
@@ -3442,23 +3563,12 @@ export function ReportsPage({
                 className={`min-w-3xl ${reportName === "Party Wise Item Detail" ? "party-item-detail-table" : reportName === "Parchi Statement" ? "parchi-statement-table" : ""} ${isStockLedgerReport ? "[&_th]:font-bold [&_th]:uppercase [&_th]:tracking-wide" : ""}`}
                 filterable={false}
                 sorting={reportName !== "Trial Balance" && !isAccountActivityReport}
-                groupStartIndices={reportName === "Party Ledger"
-                  ? rows.flatMap((row, index) => row.__isOpeningBalanceRow || index === 0 ? [index] : [])
-                  : reportName === "Stock Ledger" || reportName === "Parchi Statement"
-                  ? rows.flatMap((row, index) => row.__isOpeningBalanceRow ? [index] : [])
+                groupStartIndices={reportName === "Party Ledger" || reportName === "Stock Ledger"
+                  ? screenRows.flatMap((row, index) => row.__isOpeningBalanceRow || index === 0 ? [index] : [])
                   : []}
                 sortWithinSingleGroup={reportName === "Stock Ledger Item Wise" || reportName === "Party Ledger"}
                 sortGroupsByColumn={reportName === "Party Ledger" ? "Party" : undefined}
                 preserveOrder={reportName === "Party Wise Item Detail" || reportName === "Parchi Statement"}
-                onOrderedRowKeysChange={(keys) => {
-                  setScreenRowOrder((current) =>
-                    current &&
-                    current.length === keys.length &&
-                    current.every((key, index) => key === keys[index])
-                      ? current
-                      : keys,
-                  );
-                }}
                 suppressRepeatedColumns={reportName === "Stock Ledger"
                     ? ["Brand", "Category", "Item"]
                     : reportName === "Stock Ledger Item Wise"
@@ -3478,7 +3588,11 @@ export function ReportsPage({
                       return (
                         <span key={appliedFilter} className="inline-flex max-w-full items-center gap-1.5 border border-primary/30 bg-primary/10 px-2 py-1 text-xs text-foreground">
                           {label ? <span className="font-bold text-primary">{label}</span> : null}
-                          <span className="break-words">{value}</span>
+                          <span className="break-words">
+                            {label === "Challan" && inspectChallanMap.has(appliedChallanNumber)
+                              ? renderInspectLink(value, { kind: "challan", number: appliedChallanNumber })
+                              : value}
+                          </span>
                         </span>
                       );
                     })}
@@ -3636,17 +3750,13 @@ export function ReportsPage({
                                   >
                                     <Mdl2Icon name={collapsed ? "chevronRight" : "chevronDown"} />
                                   </Button>
-                                ) : (
-                                  <span className="inline-block size-7 shrink-0" aria-hidden="true" />
-                                )}
-                                {record && canOpenAccounts && reportName !== "Trial Balance" ? (
-                                  <Button
-                                    variant="link"
-                                    className="h-auto p-0 text-left font-medium"
-                                    onClick={() => onOpenRecord("accounts", record.code)}
-                                  >
-                                    {label}
-                                  </Button>
+                                ) : null}
+                                {record && canOpenAccounts ? (
+                                  renderInspectLink(
+                                    label,
+                                    { kind: "account", code: record.code },
+                                    hasChildren ? "min-w-0 font-semibold" : "min-w-0",
+                                  )
                                 ) : (
                                   <span className={hasChildren ? "min-w-0 font-semibold" : "min-w-0"}>
                                     {label}
@@ -3676,7 +3786,7 @@ export function ReportsPage({
                                         ? record.description
                                         : `${record.description} · ${record.unit}`,
                                       destination: "items" as const,
-                                      enabled: canOpenItems && !isStockLedgerReport,
+                                      enabled: canOpenItems,
                                       showCode: !isStockLedgerReport,
                                     }
                                   : null;
@@ -3722,13 +3832,11 @@ export function ReportsPage({
                                 {partyItemReferences.map((itemReference, itemIndex) => (
                                   <div key={`${itemReference.code}-${itemIndex}`} className="flex flex-col items-start gap-0.5">
                                     {canOpenItems && itemReference.code ? (
-                                      <Button
-                                        variant="link"
-                                        className="h-auto p-0 text-left font-medium"
-                                        onClick={() => onOpenRecord("items", itemReference.code)}
-                                      >
-                                        {itemReference.label}{itemReference.unit ? ` · ${itemReference.unit}` : ""}
-                                      </Button>
+                                      renderInspectLink(
+                                        `${itemReference.label}${itemReference.unit ? ` · ${itemReference.unit}` : ""}`,
+                                        { kind: "item", code: itemReference.code },
+                                        "font-medium",
+                                      )
                                     ) : <span className="font-medium">{itemReference.label}{itemReference.unit ? ` · ${itemReference.unit}` : ""}</span>}
                                     {itemReference.code && <span className="text-xs leading-relaxed text-muted-foreground">Code: {itemReference.code}</span>}
                                   </div>
@@ -3737,18 +3845,13 @@ export function ReportsPage({
                             ) : reference ? (
                               <div className="flex min-w-32 flex-col items-start gap-0.5">
                                 {reference.enabled ? (
-                                  <Button
-                                    variant="link"
-                                    className="h-auto p-0 text-left font-medium"
-                                    onClick={() =>
-                                      onOpenRecord(
-                                        reference.destination,
-                                        reference.code,
-                                      )
-                                    }
-                                  >
-                                    {reference.description}
-                                  </Button>
+                                  renderInspectLink(
+                                    reference.description,
+                                    reference.destination === "items"
+                                      ? { kind: "item", code: reference.code }
+                                      : { kind: "account", code: reference.code },
+                                    "font-medium",
+                                  )
                                 ) : (
                                   <span className="font-medium">{reference.description}</span>
                                 )}
@@ -3774,7 +3877,10 @@ export function ReportsPage({
                             ) : (
                               typeof value === "string" && /date/i.test(column) && /^\d{4}-\d{2}-\d{2}/.test(value)
                                 ? formatDate(value)
-                                : value
+                                : (() => {
+                                    const cellTarget = resolveReportCellTarget(column, value, row);
+                                    return cellTarget ? renderInspectLink(String(value), cellTarget) : value;
+                                  })()
                             )}
                           </TableCell>
                         );

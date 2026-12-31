@@ -45,7 +45,7 @@ export function DatabaseToolsPage({
 
   if (!isAdministrator)
     return (
-      <section className="rounded-[2px] border bg-card p-6">
+      <section className="rounded-md border bg-card p-6">
         <h1 className="text-xl font-semibold">Administrator access required</h1>
         <p className="mt-1 text-sm text-muted-foreground">
           Only an administrator can use database tools.
@@ -152,7 +152,7 @@ export function DatabaseToolsPage({
               outside-office access needs a private VPN.
             </p>
             {server ? (
-              <div className="grid gap-3 rounded-[2px] border bg-muted/30 p-4 text-sm">
+              <div className="grid gap-3 rounded-md border bg-muted/30 p-4 text-sm">
                 <div>
                   <p className="font-medium">
                     Give one HTTPS address to each client
@@ -236,7 +236,7 @@ export function DatabaseToolsPage({
               </Button>
             )}
             {isAdministrator && (
-              <label className="flex items-start gap-3 rounded-[2px] border p-3 text-sm">
+              <label className="flex items-start gap-3 rounded-md border p-3 text-sm">
                 <input
                   className="mt-1 size-4 accent-primary"
                   type="checkbox"
@@ -284,7 +284,7 @@ export function DatabaseToolsPage({
             </CardDescription>
           </CardHeader>
           <CardContent className="flex h-full flex-col gap-3">
-            <p className="break-all rounded-[2px] bg-muted px-3 py-2 text-sm text-muted-foreground">
+            <p className="break-all rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">
               {backupDirectory || "Loading backup folder…"}
             </p>
             <p className="text-xs text-muted-foreground">
@@ -403,7 +403,7 @@ export function DatabaseToolsPage({
                 Restore pauses shared access and creates a safety backup of the
                 current database first. Only run this on the office host.
               </p>
-              <p className="rounded-[2px] border border-destructive/20 bg-destructive/5 p-3 text-xs text-muted-foreground">
+              <p className="rounded-md border border-destructive/20 bg-destructive/5 p-3 text-xs text-muted-foreground">
                 The selected file replaces the current database. A safety backup is created before replacement.
               </p>
               <Button
@@ -523,7 +523,7 @@ export function DatabaseToolsPage({
                 <p className="mb-2 text-sm font-medium text-destructive">
                   Foreign-key violations
                 </p>
-                <pre className="overflow-x-auto rounded-[2px] bg-muted p-3 text-xs">
+                <pre className="overflow-x-auto rounded-md bg-muted p-3 text-xs">
                   {JSON.stringify(verification.foreignKeyViolations, null, 2)}
                 </pre>
               </div>

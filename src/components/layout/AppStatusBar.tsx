@@ -22,13 +22,13 @@ export function AppStatusBar({
   return (
     <footer
       aria-label="Application status"
-      className="flex min-h-8 shrink-0 items-center justify-between gap-3 border-t border-border bg-card px-3 py-1 text-xs text-muted-foreground"
+      className="flex min-h-8 shrink-0 items-center justify-between gap-3 border-t border-border/60 bg-canvas px-3 py-1 text-xs text-muted-foreground"
     >
       <div className="flex min-w-0 items-center gap-3">
-        <span className="inline-flex shrink-0 items-center gap-1.5 font-medium text-foreground" aria-live="polite">
+        <span className="inline-flex shrink-0 items-center gap-1.5" aria-live="polite">
           <span
             aria-hidden="true"
-            className={`size-2 shrink-0 rounded-full ring-2 forced-colors:bg-[CanvasText] ${busy ? "animate-pulse bg-chart-4 ring-chart-4/20" : "bg-chart-3 ring-chart-3/20"}`}
+            className={`size-1.5 shrink-0 rounded-full forced-colors:bg-[CanvasText] ${busy ? "bg-chart-4/75" : "bg-muted-foreground/50"}`}
           />
           {busy ? "Refreshing…" : "Up to date"}
         </span>

@@ -196,6 +196,19 @@ export function CompanyProfilePage({
                     id="company-logo"
                     type="file"
                     accept="image/png,image/jpeg,image/webp"
+                    onKeyDown={(event) => {
+                      if (
+                        event.key === "Enter" &&
+                        !event.nativeEvent.isComposing &&
+                        !event.shiftKey &&
+                        !event.altKey &&
+                        !event.ctrlKey &&
+                        !event.metaKey
+                      ) {
+                        event.preventDefault();
+                        event.currentTarget.click();
+                      }
+                    }}
                     onChange={(event) => {
                       const file = event.target.files?.[0];
                       if (!file) return;

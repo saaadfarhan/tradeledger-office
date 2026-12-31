@@ -364,6 +364,7 @@ export function AccountsTable({
           key: "openingBalanceSide",
           label: "Balance side",
           type: "select",
+          searchable: true,
           saveOnLast: true,
           defaultValue: "DEBIT",
           options: [
@@ -815,7 +816,6 @@ export function PendingGoodsTable({
   onDelete: (id: number) => Promise<void>;
 }) {
   const [printPreviewOpen, setPrintPreviewOpen] = useState(false);
-  const [pendingTableOrder, setPendingTableOrder] = useState<string[]>([]);
   const brandOptions = useMemo(
     () =>
       [...new Set(
@@ -870,22 +870,7 @@ export function PendingGoodsTable({
     row.itemName || row.itemCode,
     formatQuantity(row.quantity),
   ]);
-  const pendingOrderIndex = new Map(pendingTableOrder.map((key, index) => [key, index]));
-  const orderedPendingRows = [...rows].sort((left, right) => {
-    const leftIndex = pendingOrderIndex.get(String(left.id));
-    const rightIndex = pendingOrderIndex.get(String(right.id));
-    if (leftIndex !== undefined && rightIndex !== undefined) return leftIndex - rightIndex;
-    if (leftIndex !== undefined) return -1;
-    if (rightIndex !== undefined) return 1;
-    return 0;
-  });
-  const pendingPrintRows = orderedPendingRows.map((row) => [
-    row.partyName,
-    row.brand,
-    row.category,
-    row.itemName || row.itemCode,
-    formatQuantity(row.quantity),
-  ]);
+  const pendingPrintRows = pendingRows;
   const printColumns = ["Party name", "Brand", "Category", "Item", "Qty"];
   const printFilters = query.trim() ? [`Search: ${query.trim()}`] : [];
   const totalQuantity = rows.reduce((total, row) => total + Number(row.quantity || 0), 0);
@@ -948,7 +933,6 @@ export function PendingGoodsTable({
       rows={pendingRows}
       records={pendingRecords}
       rowKeys={pendingRecords.map((record) => record.code)}
-      onOrderedRowKeysChange={(keys) => setPendingTableOrder((current) => current.length === keys.length && current.every((key, index) => key === keys[index]) ? current : keys)}
       baselineRecords={rows as unknown as Array<Record<string, unknown>>}
       fields={[
         {
@@ -1396,11 +1380,14 @@ export function MasterTable({
     window.addEventListener("keydown", handleRowShortcut);
     return () => window.removeEventListener("keydown", handleRowShortcut);
   }, [selectedCodes, records, fields, idKind, accountCodeRecords]);
+  const rowCodeAt = (row: string[], index: number) =>
+    treeRows?.[index]?.code ?? rowKeys?.[index] ?? String(row[0]);
   const selectableRowCodes = rows
-    .filter((row) => treeRows?.find((control) => control.code === row[0])?.kind !== "group")
-    .map((row) => row[0]);
+    .map((row, index) => ({ row, code: rowCodeAt(row, index) }))
+    .filter(({ row }) => treeRows?.find((control) => control.code === row[0])?.kind !== "group")
+    .map(({ code }) => code);
   const selectedRecord =
-    selectedCodes.length === 1
+    idKind !== "account" && selectedCodes.length === 1
       ? records.find((record) => record.code === selectedCodes[0])
       : undefined;
   return (
@@ -1413,7 +1400,7 @@ export function MasterTable({
           </div>
           <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
             {selectedCodes.length > 0 ? (
-              <div className="flex h-10 items-center gap-1.5 rounded-[2px] border border-primary/25 bg-accent/70 px-2.5 text-accent-foreground">
+              <div className="flex h-10 items-center gap-1.5 rounded-md border border-primary/25 bg-accent/70 px-2.5 text-accent-foreground">
                 <span className="px-1 text-sm font-semibold tabular-nums" aria-live="polite">
                   {selectedCodes.length} selected
                 </span>
@@ -1454,8 +1441,8 @@ export function MasterTable({
           </div>
         </CardHeader>
         <CardContent>
-          <div className="flex flex-col gap-4 lg:flex-row lg:items-start">
-          <div className="min-w-0 flex-1 overflow-x-auto">
+          <div className={selectedRecord ? "flex flex-col gap-4 lg:flex-row lg:items-start" : undefined}>
+          <div className={selectedRecord ? "min-w-0 flex-1 overflow-x-auto" : "overflow-x-auto"}>
             <Table
               className={
                 treeRows
@@ -1524,14 +1511,16 @@ export function MasterTable({
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {rows.map((row, index) => (
+                {rows.map((row, index) => {
+                  const rowCode = rowCodeAt(row, index);
+                  return (
                   <TableRow
-                    key={treeRows?.[index]?.code ?? rowKeys?.[index] ?? row[0]}
-                    data-record-code={idKind === "item" ? row[0] : undefined}
+                    key={rowCode}
+                    data-record-code={idKind === "item" ? rowCode : undefined}
                     data-state={
-                      selectedCodes.includes(row[0]) ? "selected" : undefined
+                      selectedCodes.includes(rowCode) ? "selected" : undefined
                     }
-                    aria-selected={selectedCodes.includes(row[0])}
+                    aria-selected={selectedCodes.includes(rowCode)}
                     data-tree-group={treeRows?.find((control) => control.code === row[0])?.kind === "group" || undefined}
                     onClick={(event) => {
                       if (treeRows?.find((control) => control.code === row[0])?.kind === "group") return;
@@ -1542,9 +1531,9 @@ export function MasterTable({
                       )
                         return;
                       setSelectedCodes((current) =>
-                        current.includes(row[0])
-                          ? current.filter((code) => code !== row[0])
-                          : [...current, row[0]],
+                        current.includes(rowCode)
+                          ? current.filter((code) => code !== rowCode)
+                          : [...current, rowCode],
                       );
                     }}
                     className={[
@@ -1567,12 +1556,12 @@ export function MasterTable({
                         ? null
                         : <Checkbox
                             aria-label={`Select ${row[0]}`}
-                            checked={selectedCodes.includes(row[0])}
+                            checked={selectedCodes.includes(rowCode)}
                             onCheckedChange={() =>
                               setSelectedCodes((current) =>
-                                current.includes(row[0])
-                                  ? current.filter((code) => code !== row[0])
-                                  : [...current, row[0]],
+                                current.includes(rowCode)
+                                  ? current.filter((code) => code !== rowCode)
+                                  : [...current, rowCode],
                               )
                             }
                           />}
@@ -1675,7 +1664,7 @@ export function MasterTable({
                           size="icon-sm"
                           title={`Edit ${row[0]}`}
                           aria-label={`Edit ${row[0]}`}
-                          onClick={() => startEdit(String(row[0]))}
+                          onClick={() => startEdit(rowCode)}
                         >
                           <Mdl2Icon name="edit" />
                         </Button>}
@@ -1684,14 +1673,15 @@ export function MasterTable({
                           size="icon-sm"
                           title={`Delete ${row[0]}`}
                           aria-label={`Delete ${row[0]}`}
-                          onClick={() => setDeleteCodes([String(row[0])])}
+                          onClick={() => setDeleteCodes([rowCode])}
                         >
                           <Mdl2Icon name="delete" />
                         </Button>}
                       </div>
                     </TableCell>
                   </TableRow>
-                ))}
+                  );
+                })}
                 {rows.length === 0 && (
                   <TableRow>
                     <TableCell
@@ -1708,7 +1698,7 @@ export function MasterTable({
           {selectedRecord && (
             <aside
               aria-label="Selected record details"
-              className="uwp-content-enter w-full shrink-0 rounded-[2px] border border-border bg-muted/20 p-4 lg:w-80"
+              className="uwp-content-enter w-full shrink-0 rounded-md border border-border bg-muted/20 p-4 lg:w-80"
             >
               <div className="flex items-start justify-between gap-2 border-b border-border pb-3">
                 <div className="min-w-0">
@@ -2128,11 +2118,13 @@ export function MasterTable({
               `${deleted} ${recordName}${deleted === 1 ? "" : "s"} deleted`,
             );
           } catch (error) {
-            toast.error(
+            const detail =
               error instanceof Error
-                ? `${deleted} deleted; ${error.message}`
-                : `${deleted} deleted; could not delete remaining records`,
-            );
+                ? error.message
+                : typeof error === "string" && error.trim()
+                  ? error
+                  : "could not delete remaining records";
+            toast.error(`${deleted} deleted; ${detail}`);
           } finally {
             setDeleting(false);
           }

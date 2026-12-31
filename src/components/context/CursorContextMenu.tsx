@@ -2,12 +2,16 @@ import * as React from "react";
 import { Mdl2Icon, type Mdl2GlyphName } from "@/components/ui/mdl2-icon";
 import {
   ContextMenu,
+  ContextMenuCheckboxItem,
   ContextMenuContent,
   ContextMenuGroup,
   ContextMenuLabel,
   ContextMenuSeparator,
   ContextMenuItem,
   ContextMenuShortcut,
+  ContextMenuSub,
+  ContextMenuSubContent,
+  ContextMenuSubTrigger,
 } from "@/components/ui/context-menu";
 
 export type ContextMenuPoint = { x: number; y: number };
@@ -19,9 +23,22 @@ export type ContextMenuAction = {
   shortcut?: string;
   variant?: "default" | "destructive";
   disabled?: boolean;
+  /** When defined, renders as a checkbox item with a check indicator. */
+  checked?: boolean;
   /** Draw a separator above this item. */
   separatorBefore?: boolean;
-  onSelect: () => void;
+  /** Optional section heading rendered above this item. */
+  groupLabel?: string;
+  /** Nested submenu items. */
+  children?: ContextMenuAction[];
+  onSelect?: () => void;
+};
+
+export type ContextMenuDefinition = {
+  label?: string;
+  headerIcon?: Mdl2GlyphName;
+  subtitle?: string;
+  actions: ContextMenuAction[];
 };
 
 function ContextMenuTooltipGuard({ children }: { children: React.ReactNode }) {
@@ -33,7 +50,9 @@ function ContextMenuTooltipGuard({ children }: { children: React.ReactNode }) {
         event.button !== 0 ||
         (event.target instanceof Element &&
           event.target.closest('[data-slot="context-menu-content"]'))
-      ) return;
+      ) {
+        return;
+      }
 
       document.documentElement.dataset.contextMenuDismissed = "true";
       clearOnPointerMove = () => {
@@ -65,14 +84,85 @@ function pointAnchor(point: ContextMenuPoint) {
   };
 }
 
+function renderActionList(
+  actions: ContextMenuAction[],
+  onClose: () => void,
+) {
+  return actions.map((action, index) => {
+    const showSeparator = action.separatorBefore && (index > 0 || Boolean(action.groupLabel));
+
+    const itemContent = (
+      <>
+        {action.icon ? (
+          <Mdl2Icon name={action.icon} className="shrink-0" />
+        ) : null}
+        <span className="min-w-0 flex-1 truncate">{action.label}</span>
+        {action.shortcut ? (
+          <ContextMenuShortcut>{action.shortcut}</ContextMenuShortcut>
+        ) : null}
+      </>
+    );
+
+    return (
+      <React.Fragment key={action.id}>
+        {showSeparator ? <ContextMenuSeparator /> : null}
+        {action.groupLabel ? (
+          <ContextMenuLabel>{action.groupLabel}</ContextMenuLabel>
+        ) : null}
+        {action.children?.length ? (
+          <ContextMenuSub>
+            <ContextMenuSubTrigger disabled={action.disabled}>
+              {action.icon ? (
+                <Mdl2Icon name={action.icon} className="shrink-0" />
+              ) : null}
+              <span className="min-w-0 flex-1 truncate">{action.label}</span>
+            </ContextMenuSubTrigger>
+            <ContextMenuSubContent className="min-w-48 max-w-72">
+              {renderActionList(action.children, onClose)}
+            </ContextMenuSubContent>
+          </ContextMenuSub>
+        ) : action.checked !== undefined ? (
+          <ContextMenuCheckboxItem
+            checked={action.checked}
+            disabled={action.disabled}
+            onClick={(event) => {
+              event.stopPropagation();
+              onClose();
+              action.onSelect?.();
+            }}
+          >
+            {itemContent}
+          </ContextMenuCheckboxItem>
+        ) : (
+          <ContextMenuItem
+            variant={action.variant}
+            disabled={action.disabled}
+            onClick={(event) => {
+              event.stopPropagation();
+              onClose();
+              action.onSelect?.();
+            }}
+          >
+            {itemContent}
+          </ContextMenuItem>
+        )}
+      </React.Fragment>
+    );
+  });
+}
+
 export function CursorContextMenu({
   point,
   label,
+  headerIcon,
+  subtitle,
   actions,
   onClose,
 }: {
   point: ContextMenuPoint | null;
   label?: string;
+  headerIcon?: Mdl2GlyphName;
+  subtitle?: string;
   actions: ContextMenuAction[];
   onClose: () => void;
 }) {
@@ -81,7 +171,7 @@ export function CursorContextMenu({
     [point],
   );
 
-  if (!point) return null;
+  if (!point || !actions.length) return null;
 
   return (
     <ContextMenuTooltipGuard>
@@ -91,40 +181,39 @@ export function CursorContextMenu({
           if (!open) onClose();
         }}
       >
-      <ContextMenuContent
-        anchor={anchor}
-        side="bottom"
-        align="start"
-        sideOffset={2}
-        alignOffset={0}
-        className="w-60"
-      >
-        {label ? (
-          <ContextMenuGroup>
-            <ContextMenuLabel>{label}</ContextMenuLabel>
-          </ContextMenuGroup>
-        ) : null}
-        {actions.map((action) => (
-          <React.Fragment key={action.id}>
-            {action.separatorBefore ? <ContextMenuSeparator /> : null}
-            <ContextMenuItem
-              variant={action.variant}
-              disabled={action.disabled}
-              onClick={(event) => {
-                event.stopPropagation();
-                onClose();
-                action.onSelect();
-              }}
-            >
-              {action.icon ? <Mdl2Icon name={action.icon} /> : null}
-              {action.label}
-              {action.shortcut ? (
-                <ContextMenuShortcut>{action.shortcut}</ContextMenuShortcut>
-              ) : null}
-            </ContextMenuItem>
-          </React.Fragment>
-        ))}
-      </ContextMenuContent>
+        <ContextMenuContent
+          anchor={anchor}
+          side="bottom"
+          align="start"
+          sideOffset={2}
+          alignOffset={0}
+          className="min-w-52 max-w-80 w-auto"
+        >
+          {label ? (
+            <>
+              <ContextMenuGroup>
+                <ContextMenuLabel className="flex items-center gap-2 py-1.5 text-foreground/90">
+                  {headerIcon ? (
+                    <Mdl2Icon
+                      name={headerIcon}
+                      className="size-3.5 shrink-0 text-muted-foreground"
+                    />
+                  ) : null}
+                  <span className="min-w-0 flex-1 truncate font-semibold">
+                    {label}
+                  </span>
+                  {subtitle ? (
+                    <span className="shrink-0 text-[11px] font-normal text-muted-foreground">
+                      {subtitle}
+                    </span>
+                  ) : null}
+                </ContextMenuLabel>
+              </ContextMenuGroup>
+              <ContextMenuSeparator />
+            </>
+          ) : null}
+          {renderActionList(actions, onClose)}
+        </ContextMenuContent>
       </ContextMenu>
     </ContextMenuTooltipGuard>
   );

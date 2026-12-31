@@ -269,7 +269,7 @@ export function UserRightsPage({
   }
   if (!isAdministrator)
     return (
-      <section className="rounded-[2px] border bg-card p-6">
+      <section className="rounded-md border bg-card p-6">
         <h1 className="text-xl font-semibold">Administrator access required</h1>
         <p className="mt-1 text-sm text-muted-foreground">
           Only an administrator can manage office users.
@@ -318,7 +318,7 @@ export function UserRightsPage({
                 {users.map((user) => (
                   <div
                     key={user.username}
-                    className="flex min-w-0 items-center justify-between gap-3 rounded-[2px] border p-3"
+                    className="flex min-w-0 items-center justify-between gap-3 rounded-md border p-3"
                   >
                     <div className="min-w-0">
                       <p className="truncate font-medium">
@@ -354,7 +354,7 @@ export function UserRightsPage({
                   </div>
                 ))}
                 {!users.length && (
-                  <p className="rounded-[2px] border p-4 text-center text-sm text-muted-foreground">
+                  <p className="rounded-md border p-4 text-center text-sm text-muted-foreground">
                     No users.
                   </p>
                 )}
@@ -435,7 +435,7 @@ export function UserRightsPage({
               {presets.map((preset) => (
                 <div
                   key={preset.name}
-                  className="flex min-w-0 items-center justify-between gap-3 rounded-[2px] border p-3"
+                  className="flex min-w-0 items-center justify-between gap-3 rounded-md border p-3"
                 >
                   <div className="min-w-0">
                     <p className="font-medium">{preset.name}</p>
@@ -484,12 +484,12 @@ export function UserRightsPage({
             <CardContent className="grid min-w-0 gap-4 p-4 pt-0 sm:p-6 sm:pt-0">
               <form
                 onSubmit={(event) => void issueDevice(event)}
-                className="grid min-w-0 gap-3 rounded-[2px] border p-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-end"
+                className="grid min-w-0 gap-3 rounded-md border p-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-end"
               >
                 <Field label="User account" id="device-user">
                   <select
                     id="device-user"
-                    className="h-10 w-full min-w-0 rounded-[2px] border bg-background px-4 text-base"
+                    className="h-10 w-full min-w-0 rounded-md border bg-background px-4 text-base"
                     required
                     value={deviceUser}
                     onChange={(event) => {
@@ -525,7 +525,7 @@ export function UserRightsPage({
                 </Button>
               </form>
               {issuedPassphrase && (
-                <div className="rounded-[2px] border border-primary/30 bg-primary/5 p-3 text-sm">
+                <div className="rounded-md border border-primary/30 bg-primary/5 p-3 text-sm">
                   <p className="font-medium">
                     One-time passphrase for the downloaded file
                   </p>
@@ -550,7 +550,7 @@ export function UserRightsPage({
                 {devices.map((device) => (
                   <article
                     key={device.deviceId}
-                    className="grid min-w-0 gap-3 rounded-[2px] border p-3"
+                    className="grid min-w-0 gap-3 rounded-md border p-3"
                   >
                     <div className="flex min-w-0 items-start justify-between gap-3">
                       <div className="min-w-0">
@@ -585,7 +585,7 @@ export function UserRightsPage({
                   </article>
                 ))}
                 {!devices.length && (
-                  <p className="rounded-[2px] border p-4 text-center text-sm text-muted-foreground">
+                  <p className="rounded-md border p-4 text-center text-sm text-muted-foreground">
                     No device credentials have been issued.
                   </p>
                 )}
@@ -791,7 +791,7 @@ export function UserRightsPage({
                   {permissionPages.map((key) => (
                     <label
                       key={key}
-                      className="flex min-h-9 items-center gap-2 rounded-[2px] border px-3 text-sm"
+                      className="flex min-h-9 items-center gap-2 rounded-md border px-3 text-sm"
                     >
                       <input
                         className="size-4 accent-primary"
@@ -924,7 +924,7 @@ export function UserRightsPage({
                   .map((key) => (
                     <label
                       key={key}
-                      className="flex min-h-9 items-center gap-2 rounded-[2px] border px-3 text-sm"
+                      className="flex min-h-9 items-center gap-2 rounded-md border px-3 text-sm"
                     >
                       <input
                         className="size-4 accent-primary"
@@ -1000,17 +1000,11 @@ export function AuditLogPage({
   events: AuditEvent[];
   onRefresh: () => void;
 }) {
-  const [filter, setFilter] = useState("");
   const [dependencies, setDependencies] = useState<DataDependency[]>([]);
   const refreshDependencies = () => void officeBridge.audit.dependencies().then(setDependencies).catch((error) => toast.error(error instanceof Error ? error.message : "Could not load data dependencies"));
   useEffect(() => {
     refreshDependencies();
   }, []);
-  const visible = events.filter((event) =>
-    `${event.eventTime} ${event.username} ${event.action} ${event.details}`
-      .toLowerCase()
-      .includes(filter.toLowerCase()),
-  );
   return (
     <section className="space-y-5">
       <PageHeader
@@ -1037,9 +1031,6 @@ export function AuditLogPage({
         <TabsTrigger value="dependencies">Data dependencies</TabsTrigger>
       </TabsList>
       <TabsContent value="changes" className="mt-0">
-      <div className="mb-3 flex justify-end">
-        <Input className="w-56" placeholder="Filter audit entries" value={filter} onChange={(event) => setFilter(event.target.value)} />
-      </div>
       <Card>
         <CardContent className="p-4 sm:p-5">
           <div className="overflow-x-auto">
@@ -1053,7 +1044,7 @@ export function AuditLogPage({
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {visible.map((event, index) => (
+                {events.map((event, index) => (
                   <TableRow key={`${event.eventTime}-${event.action}-${index}`}>
                     <TableCell className="whitespace-nowrap tabular-nums">
                       {formatDateTime(event.eventTime)}
@@ -1065,15 +1056,13 @@ export function AuditLogPage({
                     <TableCell>{event.details || "—"}</TableCell>
                   </TableRow>
                 ))}
-                {!visible.length && (
+                {!events.length && (
                   <TableRow>
                     <TableCell
                       colSpan={4}
                       className="h-24 text-center text-muted-foreground"
                     >
-                      {filter
-                        ? "No audit entries match that filter."
-                        : "No audit events have been recorded."}
+                      No audit events have been recorded.
                     </TableCell>
                   </TableRow>
                 )}
@@ -1084,9 +1073,6 @@ export function AuditLogPage({
       </Card>
       </TabsContent>
       <TabsContent value="dependencies" className="mt-0">
-        <div className="mb-3 flex justify-end">
-          <Input className="w-56" placeholder="Filter dependencies" value={filter} onChange={(event) => setFilter(event.target.value)} />
-        </div>
         <Card>
           <CardHeader>
             <CardTitle>Data dependency audit</CardTitle>
@@ -1097,7 +1083,7 @@ export function AuditLogPage({
               <Table>
                 <TableHeader><TableRow><TableHead>Dependent data</TableHead><TableHead>References</TableHead><TableHead>Relationship</TableHead><TableHead>Current behavior</TableHead><TableHead className="text-right">Rows</TableHead><TableHead className="text-right">Resolved</TableHead></TableRow></TableHeader>
                 <TableBody>
-                  {dependencies.filter((dependency) => `${dependency.sourceTable} ${dependency.sourceField} ${dependency.targetTable} ${dependency.targetField} ${dependency.kind} ${dependency.behavior}`.toLowerCase().includes(filter.toLowerCase())).map((dependency, index) => <TableRow key={`${dependency.sourceTable}.${dependency.sourceField}-${dependency.targetTable}-${index}`}>
+                  {dependencies.map((dependency, index) => <TableRow key={`${dependency.sourceTable}.${dependency.sourceField}-${dependency.targetTable}-${index}`}>
                     <TableCell className="font-medium">{dependency.sourceTable}.{dependency.sourceField}</TableCell>
                     <TableCell>{dependency.targetTable}.{dependency.targetField}</TableCell>
                     <TableCell><Badge variant="secondary">{dependency.kind}</Badge></TableCell>
@@ -1105,7 +1091,7 @@ export function AuditLogPage({
                     <TableCell className="text-right tabular-nums">{dependency.count}</TableCell>
                     <TableCell className="text-right tabular-nums">{dependency.resolvedCount}</TableCell>
                   </TableRow>)}
-                  {!dependencies.filter((dependency) => `${dependency.sourceTable} ${dependency.sourceField} ${dependency.targetTable} ${dependency.targetField} ${dependency.kind} ${dependency.behavior}`.toLowerCase().includes(filter.toLowerCase())).length && <TableRow><TableCell colSpan={6} className="h-24 text-center text-muted-foreground">{filter ? "No dependencies match that filter." : "No data relationships found."}</TableCell></TableRow>}
+                  {!dependencies.length && <TableRow><TableCell colSpan={6} className="h-24 text-center text-muted-foreground">No data relationships found.</TableCell></TableRow>}
                 </TableBody>
               </Table>
             </div>

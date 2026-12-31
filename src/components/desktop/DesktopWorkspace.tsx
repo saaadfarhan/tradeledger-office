@@ -1,0 +1,1740 @@
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { Mdl2Icon, type Mdl2GlyphName } from "@/components/ui/mdl2-icon";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuShortcut,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import {
+  CursorContextMenu,
+  type ContextMenuAction,
+  type ContextMenuPoint,
+} from "@/components/context/CursorContextMenu";
+import {
+  DesktopWidgetLayer,
+  DesktopWidgetLibraryDialog,
+} from "@/components/desktop/DesktopWidgets";
+import { cn } from "@/lib/utils";
+import type { Page } from "@/app/navigation";
+import type { Cheque, Dashboard, OfficeConnection, PendingGood } from "@/types";
+import {
+  createDefaultDesktopWidgets,
+  type DesktopWidgetId,
+  type DesktopWidgetPlacement,
+} from "@/lib/desktop-widgets";
+import {
+  DESKTOP_DISPLAY_METRICS,
+  DESKTOP_ICON_METRICS,
+  MIN_DESKTOP_WINDOW_HEIGHT,
+  MIN_DESKTOP_WINDOW_WIDTH,
+  clampWindowBounds,
+  computeSnapBounds,
+  iconGridToPixel,
+  moveIconInGrid,
+  pixelToIconGrid,
+  resolveIconGridPositions,
+  type DesktopDisplaySize,
+  type DesktopIconLayout,
+  type DesktopIconPosition,
+  type DesktopWindowBounds,
+  type SnapZone,
+  type StageSize,
+} from "@/lib/desktop-windows";
+import {
+  readDesktopIconLayout,
+  readDesktopIconSize,
+  readDesktopWidgets,
+  saveDesktopIconLayout,
+  saveDesktopIconSize,
+  saveDesktopWidgets,
+} from "@/lib/preferences";
+
+export interface DesktopWindow {
+  id: string;
+  page: Page;
+  title: string;
+  icon: Mdl2GlyphName;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  minimized: boolean;
+  maximized: boolean;
+  zIndex: number;
+}
+
+export interface DesktopNavEntry {
+  id: Page;
+  label: string;
+  icon: Mdl2GlyphName;
+}
+
+type ResizeDirection = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
+
+type DesktopContextState =
+  | { kind: "desktop"; point: ContextMenuPoint }
+  | { kind: "shortcut"; point: ContextMenuPoint; entry: DesktopNavEntry }
+  | { kind: "window"; point: ContextMenuPoint; win: DesktopWindow }
+  | null;
+
+const SHORTCUT_ORDER: Page[] = [
+  "home",
+  "purchase",
+  "sale",
+  "payment",
+  "cheques",
+  "transfer",
+  "pendingGoods",
+  "accounts",
+  "items",
+  "rateList",
+  "reports",
+  "settings",
+  "manual",
+];
+
+function WindowCaptionGlyph({
+  kind,
+}: {
+  kind: "minimize" | "maximize" | "restore" | "close";
+}) {
+  if (kind === "minimize") {
+    return (
+      <svg aria-hidden="true" width="10" height="10" viewBox="0 0 10 10" fill="none">
+        <path d="M0 5h10" stroke="currentColor" strokeWidth="1" />
+      </svg>
+    );
+  }
+  if (kind === "restore") {
+    return (
+      <svg aria-hidden="true" width="10" height="10" viewBox="0 0 10 10" fill="none">
+        <path d="M2.5 2.5V0.5H9.5V7.5H7.5" stroke="currentColor" strokeWidth="1" />
+        <rect x="0.5" y="2.5" width="7" height="7" stroke="currentColor" strokeWidth="1" />
+      </svg>
+    );
+  }
+  if (kind === "maximize") {
+    return (
+      <svg aria-hidden="true" width="10" height="10" viewBox="0 0 10 10" fill="none">
+        <rect x="0.5" y="0.5" width="9" height="9" stroke="currentColor" strokeWidth="1" />
+      </svg>
+    );
+  }
+  return (
+    <svg aria-hidden="true" width="10" height="10" viewBox="0 0 10 10" fill="none">
+      <path d="M1 1l8 8M9 1l-8 8" stroke="currentColor" strokeWidth="1.1" />
+    </svg>
+  );
+}
+
+function DesktopWindowFrame({
+  win,
+  active,
+  displaySize,
+  stageRef,
+  onFocus,
+  onClose,
+  onMinimize,
+  onToggleMaximize,
+  onRestoreAndMove,
+  onUpdateBounds,
+  onSnap,
+  onSnapPreview,
+  onTitleBarContextMenu,
+  children,
+}: {
+  win: DesktopWindow;
+  active: boolean;
+  displaySize: DesktopDisplaySize;
+  stageRef: React.RefObject<HTMLDivElement | null>;
+  onFocus: () => void;
+  onClose: () => void;
+  onMinimize: () => void;
+  onToggleMaximize: () => void;
+  onRestoreAndMove: (bounds: DesktopWindowBounds) => void;
+  onUpdateBounds: (bounds: DesktopWindowBounds) => void;
+  onSnap: (zone: Exclude<SnapZone, null>) => void;
+  onSnapPreview: (zone: SnapZone) => void;
+  onTitleBarContextMenu: (point: ContextMenuPoint) => void;
+  children: ReactNode;
+}) {
+  const dragState = useRef<{
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+    fromMaximized: boolean;
+    restored: boolean;
+  } | null>(null);
+
+  const resizeState = useRef<{
+    dir: ResizeDirection;
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+    originW: number;
+    originH: number;
+  } | null>(null);
+
+  const activeSnapRef = useRef<SnapZone>(null);
+  const winRef = useRef(win);
+  winRef.current = win;
+
+  const callbacksRef = useRef({
+    onRestoreAndMove,
+    onUpdateBounds,
+    onSnap,
+    onSnapPreview,
+  });
+  callbacksRef.current = {
+    onRestoreAndMove,
+    onUpdateBounds,
+    onSnap,
+    onSnapPreview,
+  };
+
+  useEffect(() => {
+    const getStageSize = (): StageSize => ({
+      width: stageRef.current?.clientWidth ?? 1280,
+      height: stageRef.current?.clientHeight ?? 720,
+    });
+
+    const handlePointerMove = (event: PointerEvent) => {
+      const stage = stageRef.current;
+      const stageRect = stage?.getBoundingClientRect();
+      const stageSize = getStageSize();
+
+      if (dragState.current) {
+        const drag = dragState.current;
+        const dx = event.clientX - drag.startX;
+        const dy = event.clientY - drag.startY;
+
+        if (drag.fromMaximized && !drag.restored) {
+          if (Math.hypot(dx, dy) < 6) return;
+          drag.restored = true;
+          const cur = winRef.current;
+          const ratio = stageRect && stageRect.width > 0
+            ? (event.clientX - stageRect.left) / stageRect.width
+            : 0.5;
+          const restoredX = Math.round(
+            (stageRect ? event.clientX - stageRect.left : event.clientX) - cur.width * ratio,
+          );
+          const restoredY = Math.max(0, Math.round(dy));
+          drag.originX = restoredX;
+          drag.originY = restoredY;
+          drag.startX = event.clientX;
+          drag.startY = event.clientY;
+          const clamped = clampWindowBounds(
+            { x: restoredX, y: restoredY, width: cur.width, height: cur.height },
+            stageSize,
+          );
+          callbacksRef.current.onRestoreAndMove(clamped);
+          return;
+        }
+
+        const cur = winRef.current;
+        const clamped = clampWindowBounds(
+          {
+            x: drag.originX + dx,
+            y: drag.originY + dy,
+            width: cur.width,
+            height: cur.height,
+          },
+          stageSize,
+        );
+        callbacksRef.current.onUpdateBounds(clamped);
+
+        if (stageRect) {
+          const relX = event.clientX - stageRect.left;
+          const relY = event.clientY - stageRect.top;
+          let nextSnap: SnapZone = null;
+          if (relY <= 10) {
+            nextSnap = "maximize";
+          } else if (relX <= 14) {
+            nextSnap = "left";
+          } else if (relX >= stageRect.width - 14) {
+            nextSnap = "right";
+          }
+          if (activeSnapRef.current !== nextSnap) {
+            activeSnapRef.current = nextSnap;
+            callbacksRef.current.onSnapPreview(nextSnap);
+          }
+        }
+      } else if (resizeState.current) {
+        const r = resizeState.current;
+        const dx = event.clientX - r.startX;
+        const dy = event.clientY - r.startY;
+
+        let nextX = r.originX;
+        let nextY = r.originY;
+        let nextW = r.originW;
+        let nextH = r.originH;
+
+        if (r.dir.includes("e")) {
+          const maxW = stageSize.width - r.originX;
+          nextW = Math.max(MIN_DESKTOP_WINDOW_WIDTH, Math.min(maxW, r.originW + dx));
+        }
+        if (r.dir.includes("s")) {
+          const maxH = stageSize.height - r.originY;
+          nextH = Math.max(MIN_DESKTOP_WINDOW_HEIGHT, Math.min(maxH, r.originH + dy));
+        }
+        if (r.dir.includes("w")) {
+          const rightEdge = r.originX + r.originW;
+          const desiredW = r.originW - dx;
+          nextW = Math.max(MIN_DESKTOP_WINDOW_WIDTH, Math.min(rightEdge, desiredW));
+          nextX = rightEdge - nextW;
+        }
+        if (r.dir.includes("n")) {
+          const bottomEdge = r.originY + r.originH;
+          const desiredH = r.originH - dy;
+          nextH = Math.max(MIN_DESKTOP_WINDOW_HEIGHT, Math.min(bottomEdge, desiredH));
+          nextY = Math.max(0, bottomEdge - nextH);
+          nextH = bottomEdge - nextY;
+        }
+
+        callbacksRef.current.onUpdateBounds({
+          x: Math.round(nextX),
+          y: Math.round(nextY),
+          width: Math.round(nextW),
+          height: Math.round(nextH),
+        });
+      }
+    };
+
+    const handlePointerUp = () => {
+      if (dragState.current || resizeState.current) {
+        const pendingSnap = activeSnapRef.current;
+        dragState.current = null;
+        resizeState.current = null;
+        activeSnapRef.current = null;
+        callbacksRef.current.onSnapPreview(null);
+        document.body.style.cursor = "";
+        document.body.style.userSelect = "";
+        if (pendingSnap) {
+          callbacksRef.current.onSnap(pendingSnap);
+        }
+      }
+    };
+
+    window.addEventListener("pointermove", handlePointerMove);
+    window.addEventListener("pointerup", handlePointerUp);
+    window.addEventListener("pointercancel", handlePointerUp);
+    return () => {
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerup", handlePointerUp);
+      window.removeEventListener("pointercancel", handlePointerUp);
+    };
+  }, [stageRef]);
+
+  const startDrag = (event: React.PointerEvent) => {
+    if (event.button !== 0) return;
+    onFocus();
+    dragState.current = {
+      startX: event.clientX,
+      startY: event.clientY,
+      originX: win.x,
+      originY: win.y,
+      fromMaximized: win.maximized,
+      restored: false,
+    };
+    document.body.style.cursor = win.maximized ? "default" : "grabbing";
+    document.body.style.userSelect = "none";
+    event.preventDefault();
+  };
+
+  const startResize = (
+    dir: ResizeDirection,
+    cursor: string,
+    event: React.PointerEvent,
+  ) => {
+    if (event.button !== 0 || win.maximized) return;
+    onFocus();
+    resizeState.current = {
+      dir,
+      startX: event.clientX,
+      startY: event.clientY,
+      originX: win.x,
+      originY: win.y,
+      originW: win.width,
+      originH: win.height,
+    };
+    document.body.style.cursor = cursor;
+    document.body.style.userSelect = "none";
+    event.preventDefault();
+    event.stopPropagation();
+  };
+
+  return (
+    <section
+      aria-label={win.title}
+      data-desktop-window={win.page}
+      onPointerDown={() => {
+        if (!active) onFocus();
+      }}
+      style={
+        win.maximized
+          ? { zIndex: win.zIndex }
+          : {
+              left: win.x,
+              top: win.y,
+              width: win.width,
+              height: win.height,
+              zIndex: win.zIndex,
+            }
+      }
+      className={cn(
+        "absolute flex flex-col overflow-hidden bg-background text-foreground transition-shadow duration-150",
+        win.minimized && "hidden",
+        win.maximized ? "inset-0 rounded-none border-0" : "rounded-lg border",
+        active
+          ? "border-primary/45 shadow-2xl ring-1 ring-primary/15"
+          : "border-border/80 shadow-lg",
+      )}
+    >
+      {/* Window Title Bar */}
+      <header
+        data-desktop-window-titlebar
+        onPointerDown={startDrag}
+        onDoubleClick={onToggleMaximize}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          onFocus();
+          onTitleBarContextMenu({ x: event.clientX, y: event.clientY });
+        }}
+        className={cn(
+          "flex shrink-0 items-center justify-between gap-2 border-b px-2.5 select-none",
+          displaySize === "small"
+            ? "h-8"
+            : displaySize === "large"
+              ? "h-10"
+              : "h-9",
+          win.maximized ? "cursor-default" : "cursor-grab active:cursor-grabbing",
+          active
+            ? "border-border/80 bg-canvas text-foreground"
+            : "border-border/60 bg-muted/60 text-muted-foreground",
+        )}
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          <Mdl2Icon
+            name={win.icon}
+            className={cn("size-4 shrink-0", active ? "text-primary" : "text-muted-foreground")}
+          />
+          <span
+            className={cn(
+              "truncate font-semibold tracking-tight",
+              displaySize === "large" ? "text-sm" : "text-xs",
+            )}
+          >
+            {win.title}
+          </span>
+        </div>
+        <div
+          className="flex h-full shrink-0 items-stretch -mr-2.5"
+          onPointerDown={(event) => event.stopPropagation()}
+        >
+          <button
+            type="button"
+            aria-label={`Minimize ${win.title}`}
+            title="Minimize"
+            onClick={onMinimize}
+            className="grid w-10 place-items-center text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
+          >
+            <WindowCaptionGlyph kind="minimize" />
+          </button>
+          <button
+            type="button"
+            aria-label={
+              win.maximized ? `Restore ${win.title}` : `Maximize ${win.title}`
+            }
+            title={win.maximized ? "Restore" : "Maximize"}
+            onClick={onToggleMaximize}
+            className="grid w-10 place-items-center text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
+          >
+            <WindowCaptionGlyph kind={win.maximized ? "restore" : "maximize"} />
+          </button>
+          <button
+            type="button"
+            aria-label={`Close ${win.title}`}
+            title="Close"
+            onClick={onClose}
+            className="grid w-10 place-items-center text-muted-foreground transition-colors hover:bg-[#c42b1c] hover:text-white"
+          >
+            <WindowCaptionGlyph kind="close" />
+          </button>
+        </div>
+      </header>
+
+      {/* Window Body */}
+      <div
+        className={cn(
+          "min-h-0 flex-1 overflow-y-auto bg-background",
+          displaySize === "small"
+            ? "p-3 sm:p-4"
+            : displaySize === "large"
+              ? "p-5 sm:p-6"
+              : "p-4 sm:p-5",
+        )}
+        style={{ zoom: DESKTOP_DISPLAY_METRICS[displaySize].contentZoom }}
+      >
+        {children}
+      </div>
+
+      {/* 8-Way Resize Handles */}
+      {!win.maximized && (
+        <>
+          <div
+            aria-hidden="true"
+            onPointerDown={(e) => startResize("n", "ns-resize", e)}
+            className="absolute inset-x-2 top-0 h-1 cursor-ns-resize touch-none"
+          />
+          <div
+            aria-hidden="true"
+            onPointerDown={(e) => startResize("s", "ns-resize", e)}
+            className="absolute inset-x-2 bottom-0 h-1.5 cursor-ns-resize touch-none"
+          />
+          <div
+            aria-hidden="true"
+            onPointerDown={(e) => startResize("w", "ew-resize", e)}
+            className="absolute inset-y-2 left-0 w-1.5 cursor-ew-resize touch-none"
+          />
+          <div
+            aria-hidden="true"
+            onPointerDown={(e) => startResize("e", "ew-resize", e)}
+            className="absolute inset-y-2 right-0 w-1.5 cursor-ew-resize touch-none"
+          />
+          <div
+            aria-hidden="true"
+            onPointerDown={(e) => startResize("nw", "nwse-resize", e)}
+            className="absolute top-0 left-0 size-3 cursor-nwse-resize touch-none"
+          />
+          <div
+            aria-hidden="true"
+            onPointerDown={(e) => startResize("ne", "nesw-resize", e)}
+            className="absolute top-0 right-0 size-3 cursor-nesw-resize touch-none"
+          />
+          <div
+            aria-hidden="true"
+            onPointerDown={(e) => startResize("sw", "nesw-resize", e)}
+            className="absolute bottom-0 left-0 size-3.5 cursor-nesw-resize touch-none"
+          />
+          <div
+            aria-hidden="true"
+            onPointerDown={(e) => startResize("se", "nwse-resize", e)}
+            className="absolute right-0 bottom-0 size-3.5 cursor-nwse-resize touch-none"
+          />
+        </>
+      )}
+    </section>
+  );
+}
+
+export function DesktopWorkspace({
+  windows,
+  activeWindowId,
+  onFocusWindow,
+  onCloseWindow,
+  onCloseOtherWindows,
+  onCloseAllWindows,
+  onMinimizeWindow,
+  onToggleMaximizeWindow,
+  onUpdateWindowBounds,
+  onRestoreAndMoveWindow,
+  onSnapWindow,
+  onOpenPage,
+  onMinimizeAll,
+  onRestoreAll,
+  onCascadeWindows,
+  onTileWindows,
+  onStageResize,
+  onRefresh,
+  onExitDesktopMode,
+  isFullscreen = false,
+  onToggleFullscreen,
+  onOpenPageSwitcher,
+  onOpenCommandPalette,
+  onOpenGlobalSearch,
+  onReloadApp,
+  onToggleTheme,
+  resolvedTheme = "light",
+  onOpenAbout,
+  onSignOut,
+  username,
+  renderWindowContent,
+  permittedNav,
+  companyName,
+  companyLogo,
+  connection,
+  dashboard,
+  cheques,
+  pendingGoods,
+  busy,
+}: {
+  windows: DesktopWindow[];
+  activeWindowId: string | null;
+  onFocusWindow: (id: string) => void;
+  onCloseWindow: (id: string) => void;
+  onCloseOtherWindows: (id: string) => void;
+  onCloseAllWindows: () => void;
+  onMinimizeWindow: (id: string) => void;
+  onToggleMaximizeWindow: (id: string) => void;
+  onUpdateWindowBounds: (id: string, bounds: DesktopWindowBounds) => void;
+  onRestoreAndMoveWindow: (id: string, bounds: DesktopWindowBounds) => void;
+  onSnapWindow: (id: string, zone: Exclude<SnapZone, null>, stage: StageSize) => void;
+  onOpenPage: (page: Page, options?: { maximize?: boolean }) => void;
+  onMinimizeAll: () => void;
+  onRestoreAll: () => void;
+  onCascadeWindows: (stage: StageSize) => void;
+  onTileWindows: (stage: StageSize) => void;
+  onStageResize: (stage: StageSize) => void;
+  onRefresh: () => void;
+  onExitDesktopMode: () => void;
+  isFullscreen?: boolean;
+  onToggleFullscreen?: () => void;
+  onOpenPageSwitcher?: () => void;
+  onOpenCommandPalette?: () => void;
+  onOpenGlobalSearch?: () => void;
+  onReloadApp?: () => void;
+  onToggleTheme?: () => void;
+  resolvedTheme?: "light" | "dark";
+  onOpenAbout?: () => void;
+  onSignOut?: () => void;
+  username?: string;
+  renderWindowContent: (page: Page) => ReactNode;
+  permittedNav: DesktopNavEntry[];
+  companyName: string;
+  companyLogo?: string | null;
+  connection: OfficeConnection;
+  dashboard: Dashboard | null;
+  cheques: Cheque[];
+  pendingGoods: PendingGood[];
+  busy: boolean;
+}) {
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const [stageSize, setStageSize] = useState<StageSize>({ width: 1280, height: 720 });
+  const [selectedShortcut, setSelectedShortcut] = useState<Page | null>(null);
+  const [snapPreview, setSnapPreview] = useState<SnapZone>(null);
+  const [contextMenu, setContextMenu] = useState<DesktopContextState>(null);
+  const [iconLayout, setIconLayout] = useState<DesktopIconLayout>(readDesktopIconLayout);
+  const [iconSize, setIconSize] = useState<DesktopDisplaySize>(readDesktopIconSize);
+  const [widgets, setWidgets] = useState<DesktopWidgetPlacement[]>(readDesktopWidgets);
+  const [widgetLibraryOpen, setWidgetLibraryOpen] = useState(false);
+  const [draggedIcon, setDraggedIcon] = useState<{
+    page: Page;
+    x: number;
+    y: number;
+    targetCell: DesktopIconPosition;
+  } | null>(null);
+  const iconDragRef = useRef<{
+    page: Page;
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+    moved: boolean;
+  } | null>(null);
+  const [clock, setClock] = useState(() => new Date());
+
+  const onStageResizeRef = useRef(onStageResize);
+  onStageResizeRef.current = onStageResize;
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setClock(new Date()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const updateSize = () => {
+      const next = {
+        width: el.clientWidth,
+        height: el.clientHeight,
+      };
+      if (next.width > 0 && next.height > 0) {
+        setStageSize(next);
+        onStageResizeRef.current(next);
+      }
+    };
+    updateSize();
+    const observer = new ResizeObserver(updateSize);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  const iconMetrics = DESKTOP_ICON_METRICS[iconSize];
+
+  const desktopShortcuts = useMemo(() => {
+    const byId = new Map(permittedNav.map((entry) => [entry.id, entry]));
+    return SHORTCUT_ORDER.map((id) => byId.get(id)).filter(
+      (entry): entry is DesktopNavEntry => Boolean(entry),
+    );
+  }, [permittedNav]);
+
+  const shortcutPages = useMemo(
+    () => desktopShortcuts.map((s) => s.id),
+    [desktopShortcuts],
+  );
+
+  const resolvedIconPositions = useMemo(
+    () => resolveIconGridPositions(shortcutPages, iconLayout, stageSize, iconSize),
+    [shortcutPages, iconLayout, stageSize, iconSize],
+  );
+
+  const stageSizeRef = useRef(stageSize);
+  stageSizeRef.current = stageSize;
+  const shortcutPagesRef = useRef(shortcutPages);
+  shortcutPagesRef.current = shortcutPages;
+  const iconLayoutRef = useRef(iconLayout);
+  iconLayoutRef.current = iconLayout;
+  const iconSizeRef = useRef(iconSize);
+  iconSizeRef.current = iconSize;
+
+  useEffect(() => {
+    const handlePointerMove = (event: PointerEvent) => {
+      const drag = iconDragRef.current;
+      if (!drag) return;
+      const dx = event.clientX - drag.startX;
+      const dy = event.clientY - drag.startY;
+      if (!drag.moved && Math.hypot(dx, dy) < 6) return;
+      drag.moved = true;
+      const stage = stageSizeRef.current;
+      const currentSize = iconSizeRef.current;
+      const metrics = DESKTOP_ICON_METRICS[currentSize];
+      const nextX = Math.max(
+        4,
+        Math.min(stage.width - metrics.cellW - 4, drag.originX + dx),
+      );
+      const nextY = Math.max(
+        4,
+        Math.min(stage.height - metrics.cellH - 4, drag.originY + dy),
+      );
+      const targetCell = pixelToIconGrid(nextX, nextY, stage, currentSize);
+      setDraggedIcon({
+        page: drag.page,
+        x: Math.round(nextX),
+        y: Math.round(nextY),
+        targetCell,
+      });
+      document.body.style.cursor = "grabbing";
+      document.body.style.userSelect = "none";
+    };
+
+    const handlePointerUp = () => {
+      const drag = iconDragRef.current;
+      if (!drag) return;
+      iconDragRef.current = null;
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+      if (drag.moved) {
+        setDraggedIcon((current) => {
+          if (current) {
+            const nextLayout = moveIconInGrid(
+              shortcutPagesRef.current,
+              iconLayoutRef.current,
+              current.page,
+              current.targetCell,
+              stageSizeRef.current,
+              iconSizeRef.current,
+            );
+            setIconLayout(nextLayout);
+            saveDesktopIconLayout(nextLayout);
+          }
+          return null;
+        });
+      }
+    };
+
+    window.addEventListener("pointermove", handlePointerMove);
+    window.addEventListener("pointerup", handlePointerUp);
+    window.addEventListener("pointercancel", handlePointerUp);
+    return () => {
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerup", handlePointerUp);
+      window.removeEventListener("pointercancel", handlePointerUp);
+    };
+  }, []);
+
+  const resetIconLayout = () => {
+    setIconLayout({});
+    saveDesktopIconLayout({});
+  };
+
+  const updateIconSize = (nextSize: DesktopDisplaySize) => {
+    setIconSize(nextSize);
+    saveDesktopIconSize(nextSize);
+  };
+
+  const toggleWidget = (id: DesktopWidgetId) => {
+    setWidgets((current) => {
+      const next = current.map((w) =>
+        w.id === id ? { ...w, enabled: !w.enabled } : w,
+      );
+      saveDesktopWidgets(next);
+      return next;
+    });
+  };
+
+  const removeWidget = (id: DesktopWidgetId) => {
+    setWidgets((current) => {
+      const next = current.map((w) =>
+        w.id === id ? { ...w, enabled: false } : w,
+      );
+      saveDesktopWidgets(next);
+      return next;
+    });
+  };
+
+  const updateWidgetPosition = (id: DesktopWidgetId, x: number, y: number) => {
+    setWidgets((current) => {
+      const next = current.map((w) => (w.id === id ? { ...w, x, y } : w));
+      saveDesktopWidgets(next);
+      return next;
+    });
+  };
+
+  const resetWidgets = () => {
+    const next = createDefaultDesktopWidgets();
+    setWidgets(next);
+    saveDesktopWidgets(next);
+  };
+
+  const permittedPagesSet = useMemo(
+    () => new Set(permittedNav.map((n) => n.id)),
+    [permittedNav],
+  );
+
+  const timeString = clock.toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  const dateString = clock.toLocaleDateString([], {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+  });
+
+  const remote = connection.mode === "remote";
+  const allMinimized = windows.length > 0 && windows.every((w) => w.minimized);
+  const anyMinimized = windows.some((w) => w.minimized);
+  const anyVisible = windows.some((w) => !w.minimized);
+  const canSettings = permittedNav.some((entry) => entry.id === "settings");
+
+  const snapPreviewBounds = useMemo(() => {
+    if (!snapPreview) return null;
+    return computeSnapBounds(snapPreview, stageSize);
+  }, [snapPreview, stageSize]);
+
+  const resolvedContextMenu = useMemo<{
+    point: ContextMenuPoint;
+    label: string;
+    headerIcon: Mdl2GlyphName;
+    subtitle?: string;
+    actions: ContextMenuAction[];
+  } | null>(() => {
+    if (!contextMenu) return null;
+    if (contextMenu.kind === "desktop") {
+      return {
+        point: contextMenu.point,
+        label: "Desktop",
+        headerIcon: "desktop",
+        subtitle: `${windows.length} open ${windows.length === 1 ? "window" : "windows"}`,
+        actions: [
+          {
+            id: "desktop-run",
+            label: "Run workspace…",
+            icon: "command",
+            shortcut: "Ctrl+P",
+            onSelect: () => onOpenPageSwitcher?.(),
+          },
+          {
+            id: "desktop-display-size",
+            label: "Display size",
+            icon: "grid",
+            separatorBefore: true,
+            children: [
+              {
+                id: "desktop-display-small",
+                label: "Small",
+                checked: iconSize === "small",
+                onSelect: () => updateIconSize("small"),
+              },
+              {
+                id: "desktop-display-medium",
+                label: "Medium",
+                checked: iconSize === "medium",
+                onSelect: () => updateIconSize("medium"),
+              },
+              {
+                id: "desktop-display-large",
+                label: "Large",
+                checked: iconSize === "large",
+                onSelect: () => updateIconSize("large"),
+              },
+            ],
+          },
+          {
+            id: "desktop-auto-arrange",
+            label: "Auto-arrange icons",
+            icon: "grid",
+            onSelect: resetIconLayout,
+          },
+          {
+            id: "desktop-widgets",
+            label: "Widgets…",
+            icon: "dashboard",
+            separatorBefore: true,
+            onSelect: () => setWidgetLibraryOpen(true),
+          },
+          {
+            id: "desktop-tile",
+            label: "Tile windows",
+            icon: "grid",
+            disabled: windows.length === 0,
+            separatorBefore: true,
+            onSelect: () => onTileWindows(stageSize),
+          },
+          {
+            id: "desktop-cascade",
+            label: "Cascade windows",
+            icon: "copy",
+            disabled: windows.length === 0,
+            onSelect: () => onCascadeWindows(stageSize),
+          },
+          {
+            id: "desktop-minimize-all",
+            label: "Show desktop (minimize all)",
+            icon: "remove",
+            disabled: !anyVisible,
+            onSelect: onMinimizeAll,
+          },
+          ...(anyMinimized
+            ? [
+                {
+                  id: "desktop-restore-all",
+                  label: "Restore minimized windows",
+                  icon: "paneDockLeft" as Mdl2GlyphName,
+                  onSelect: onRestoreAll,
+                },
+              ]
+            : []),
+          {
+            id: "desktop-close-all",
+            label: "Close all windows",
+            icon: "cancel",
+            variant: "destructive" as const,
+            disabled: windows.length === 0,
+            onSelect: onCloseAllWindows,
+          },
+          {
+            id: "desktop-refresh",
+            label: "Refresh office data",
+            icon: "refresh",
+            shortcut: "F5",
+            separatorBefore: true,
+            onSelect: onRefresh,
+          },
+          ...(canSettings
+            ? [
+                {
+                  id: "desktop-settings",
+                  label: "Personalize & settings",
+                  icon: "settings" as Mdl2GlyphName,
+                  onSelect: () => onOpenPage("settings"),
+                },
+              ]
+            : []),
+          ...(onToggleFullscreen
+            ? [
+                {
+                  id: "desktop-fullscreen",
+                  label: isFullscreen ? "Exit fullscreen" : "Enter fullscreen",
+                  icon: (isFullscreen ? "paneClose" : "paneOpen") as Mdl2GlyphName,
+                  shortcut: "F11",
+                  separatorBefore: true,
+                  onSelect: onToggleFullscreen,
+                },
+              ]
+            : []),
+          {
+            id: "desktop-exit",
+            label: "Switch to standard mode",
+            icon: "paneDockLeft",
+            separatorBefore: !onToggleFullscreen,
+            onSelect: onExitDesktopMode,
+          },
+        ],
+      };
+    }
+    if (contextMenu.kind === "shortcut") {
+      const { entry } = contextMenu;
+      const existing = windows.find((w) => w.page === entry.id);
+      return {
+        point: contextMenu.point,
+        label: entry.label,
+        headerIcon: entry.icon,
+        subtitle: existing
+          ? existing.minimized
+            ? "Minimized"
+            : "Open"
+          : "Desktop shortcut",
+        actions: [
+          {
+            id: "shortcut-open",
+            label: existing ? "Focus window" : "Open",
+            icon: entry.icon,
+            onSelect: () => onOpenPage(entry.id),
+          },
+          {
+            id: "shortcut-open-max",
+            label: "Open maximized",
+            icon: "paneOpen",
+            onSelect: () => onOpenPage(entry.id, { maximize: true }),
+          },
+          ...(existing
+            ? [
+                {
+                  id: "shortcut-min",
+                  label: existing.minimized ? "Restore" : "Minimize",
+                  icon: "remove" as Mdl2GlyphName,
+                  separatorBefore: true,
+                  onSelect: () =>
+                    existing.minimized
+                      ? onFocusWindow(existing.id)
+                      : onMinimizeWindow(existing.id),
+                },
+                {
+                  id: "shortcut-close",
+                  label: "Close window",
+                  icon: "cancel" as Mdl2GlyphName,
+                  variant: "destructive" as const,
+                  onSelect: () => onCloseWindow(existing.id),
+                },
+              ]
+            : []),
+          {
+            id: "shortcut-auto-arrange",
+            label: "Auto-arrange icons",
+            icon: "grid",
+            separatorBefore: true,
+            onSelect: resetIconLayout,
+          },
+        ],
+      };
+    }
+    const { win } = contextMenu;
+    return {
+      point: contextMenu.point,
+      label: win.title,
+      headerIcon: win.icon,
+      subtitle: win.maximized
+        ? "Maximized"
+        : win.minimized
+          ? "Minimized"
+          : "Floating window",
+      actions: [
+        {
+          id: "win-restore",
+          label: win.minimized ? "Restore" : win.maximized ? "Restore" : "Maximize",
+          icon: win.minimized || win.maximized ? "paneDockLeft" : "paneOpen",
+          onSelect: () => {
+            if (win.minimized) onFocusWindow(win.id);
+            else onToggleMaximizeWindow(win.id);
+          },
+        },
+        {
+          id: "win-minimize",
+          label: "Minimize",
+          icon: "remove",
+          disabled: win.minimized,
+          onSelect: () => onMinimizeWindow(win.id),
+        },
+        {
+          id: "win-snap-left",
+          label: "Snap left",
+          icon: "arrowLeft",
+          separatorBefore: true,
+          onSelect: () => onSnapWindow(win.id, "left", stageSize),
+        },
+        {
+          id: "win-snap-right",
+          label: "Snap right",
+          icon: "arrowRight",
+          onSelect: () => onSnapWindow(win.id, "right", stageSize),
+        },
+        {
+          id: "win-close",
+          label: "Close",
+          icon: "cancel",
+          variant: "destructive",
+          separatorBefore: true,
+          onSelect: () => onCloseWindow(win.id),
+        },
+        ...(windows.length > 1
+          ? [
+              {
+                id: "win-close-others",
+                label: "Close other windows",
+                icon: "cancel" as Mdl2GlyphName,
+                onSelect: () => onCloseOtherWindows(win.id),
+              },
+            ]
+          : []),
+      ],
+    };
+  }, [
+    anyMinimized,
+    anyVisible,
+    canSettings,
+    contextMenu,
+    iconSize,
+    isFullscreen,
+    onCascadeWindows,
+    onCloseAllWindows,
+    onCloseOtherWindows,
+    onCloseWindow,
+    onExitDesktopMode,
+    onFocusWindow,
+    onMinimizeAll,
+    onMinimizeWindow,
+    onOpenPage,
+    onOpenPageSwitcher,
+    onRefresh,
+    onRestoreAll,
+    onSnapWindow,
+    onTileWindows,
+    onToggleFullscreen,
+    onToggleMaximizeWindow,
+    stageSize,
+    windows,
+  ]);
+
+  return (
+    <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden select-none">
+      {/* Desktop Stage */}
+      <div
+        ref={stageRef}
+        data-desktop-stage
+        onPointerDown={(event) => {
+          if (event.target === event.currentTarget) {
+            setSelectedShortcut(null);
+          }
+        }}
+        onContextMenu={(event) => {
+          if (event.target !== event.currentTarget) return;
+          event.preventDefault();
+          event.stopPropagation();
+          setContextMenu({
+            kind: "desktop",
+            point: { x: event.clientX, y: event.clientY },
+          });
+        }}
+        className="desktop-wallpaper relative min-h-0 flex-1 overflow-hidden"
+      >
+        {/* Icon Drop Target Preview */}
+        {draggedIcon && (
+          <div
+            aria-hidden="true"
+            style={{
+              left: iconGridToPixel(draggedIcon.targetCell, iconSize).x,
+              top: iconGridToPixel(draggedIcon.targetCell, iconSize).y,
+              width: iconMetrics.cellW,
+              height: iconMetrics.cellH,
+              zIndex: 1,
+            }}
+            className="pointer-events-none absolute rounded-lg border-2 border-dashed border-primary/60 bg-primary/10 transition-all duration-75"
+          />
+        )}
+
+        {/* Desktop Shortcut Icons (Clear Grid + Draggable) */}
+        {desktopShortcuts.map((shortcut) => {
+          const selected = selectedShortcut === shortcut.id;
+          const openWin = windows.find((w) => w.page === shortcut.id);
+          const isActive = openWin && openWin.id === activeWindowId && !openWin.minimized;
+          const isDragging = draggedIcon?.page === shortcut.id;
+          const gridPos = resolvedIconPositions[shortcut.id] ?? { col: 0, row: 0 };
+          const px = isDragging
+            ? { x: draggedIcon.x, y: draggedIcon.y }
+            : iconGridToPixel(gridPos, iconSize);
+
+          return (
+            <button
+              key={shortcut.id}
+              type="button"
+              data-desktop-shortcut={shortcut.id}
+              onPointerDown={(event) => {
+                if (event.button !== 0) return;
+                event.stopPropagation();
+                setSelectedShortcut(shortcut.id);
+                const base = iconGridToPixel(gridPos, iconSize);
+                iconDragRef.current = {
+                  page: shortcut.id,
+                  startX: event.clientX,
+                  startY: event.clientY,
+                  originX: base.x,
+                  originY: base.y,
+                  moved: false,
+                };
+              }}
+              onDoubleClick={(event) => {
+                event.stopPropagation();
+                onOpenPage(shortcut.id);
+              }}
+              onContextMenu={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                setSelectedShortcut(shortcut.id);
+                setContextMenu({
+                  kind: "shortcut",
+                  point: { x: event.clientX, y: event.clientY },
+                  entry: shortcut,
+                });
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  onOpenPage(shortcut.id);
+                }
+              }}
+              style={{
+                left: px.x,
+                top: px.y,
+                width: iconMetrics.cellW,
+                height: iconMetrics.cellH,
+                zIndex: isDragging ? 5 : 1,
+              }}
+              title={`${shortcut.label} (Double-click to open, drag to move)`}
+              className={cn(
+                "group absolute flex flex-col items-center justify-start gap-1.5 rounded-lg border px-1.5 pt-2.5 pb-2 text-center outline-none focus-visible:border-ring",
+                isDragging
+                  ? "border-primary/70 bg-card/85 shadow-xl backdrop-blur-md scale-105 opacity-95"
+                  : selected
+                    ? "border-primary/60 bg-primary/15 text-foreground shadow-xs backdrop-blur-xs transition-colors"
+                    : "border-transparent bg-transparent text-foreground transition-colors hover:border-border/50 hover:bg-background/45 hover:backdrop-blur-xs",
+              )}
+            >
+              <span
+                className={cn(
+                  "relative grid shrink-0 place-items-center rounded-lg border border-border/60 bg-card/85 text-primary shadow-xs backdrop-blur-xs transition-transform group-hover:scale-105",
+                  iconSize === "small"
+                    ? "size-8"
+                    : iconSize === "large"
+                      ? "size-12"
+                      : "size-10",
+                )}
+              >
+                <Mdl2Icon
+                  name={shortcut.icon}
+                  className={
+                    iconSize === "small"
+                      ? "size-4"
+                      : iconSize === "large"
+                        ? "size-6"
+                        : "size-5"
+                  }
+                />
+                {openWin && (
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "absolute -right-0.5 -bottom-0.5 size-2 rounded-full border border-background",
+                      isActive
+                        ? "bg-primary"
+                        : openWin.minimized
+                          ? "bg-muted-foreground/70"
+                          : "bg-primary/70",
+                    )}
+                  />
+                )}
+              </span>
+              <span
+                className={cn(
+                  "line-clamp-2 min-h-8 w-full pb-0.5 font-medium drop-shadow-[0_1px_1px_rgba(0,0,0,0.08)]",
+                  iconSize === "small"
+                    ? "text-[10.5px] leading-[13px]"
+                    : iconSize === "large"
+                      ? "text-[13px] leading-[17px]"
+                      : "text-[11px] leading-[14px]",
+                )}
+              >
+                {shortcut.label}
+              </span>
+            </button>
+          );
+        })}
+
+        {/* Desktop Widgets */}
+        <DesktopWidgetLayer
+          widgets={widgets}
+          stageSize={stageSize}
+          displaySize={iconSize}
+          data={{
+            dashboard,
+            cheques,
+            pendingGoods,
+            connection,
+            clock,
+            permittedPages: permittedPagesSet,
+          }}
+          onOpenPage={(targetPage) => onOpenPage(targetPage)}
+          onUpdateWidgetPosition={updateWidgetPosition}
+          onRemoveWidget={removeWidget}
+        />
+
+        {/* Subtle Company Watermark */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute right-5 bottom-4 flex items-center gap-2 rounded-lg border border-border/40 bg-background/50 px-3 py-1.5 text-xs text-muted-foreground backdrop-blur-xs"
+        >
+          {companyLogo && (
+            <img
+              src={companyLogo}
+              alt=""
+              className="size-4 rounded-[3px] object-contain"
+            />
+          )}
+          <span className="font-medium text-foreground/80">{companyName}</span>
+          <span>·</span>
+          <span>Desktop Mode</span>
+        </div>
+
+        {/* Aero Snap Preview */}
+        {snapPreviewBounds && (
+          <div
+            aria-hidden="true"
+            style={{
+              left: snapPreviewBounds.x + 6,
+              top: snapPreviewBounds.y + 6,
+              width: Math.max(0, snapPreviewBounds.width - 12),
+              height: Math.max(0, snapPreviewBounds.height - 12),
+              zIndex: 9999,
+            }}
+            className="pointer-events-none absolute rounded-lg border-2 border-primary/65 bg-primary/12 backdrop-blur-[2px] transition-all duration-100"
+          />
+        )}
+
+        {/* Open Windows */}
+        {windows.map((win) => (
+          <DesktopWindowFrame
+            key={win.id}
+            win={win}
+            active={win.id === activeWindowId && !win.minimized}
+            displaySize={iconSize}
+            stageRef={stageRef}
+            onFocus={() => onFocusWindow(win.id)}
+            onClose={() => onCloseWindow(win.id)}
+            onMinimize={() => onMinimizeWindow(win.id)}
+            onToggleMaximize={() => onToggleMaximizeWindow(win.id)}
+            onRestoreAndMove={(bounds) => onRestoreAndMoveWindow(win.id, bounds)}
+            onUpdateBounds={(bounds) => onUpdateWindowBounds(win.id, bounds)}
+            onSnap={(zone) => onSnapWindow(win.id, zone, stageSize)}
+            onSnapPreview={setSnapPreview}
+            onTitleBarContextMenu={(point) =>
+              setContextMenu({ kind: "window", point, win })
+            }
+          >
+            {renderWindowContent(win.page)}
+          </DesktopWindowFrame>
+        ))}
+      </div>
+
+      {/* Bottom Taskbar */}
+      <footer
+        data-desktop-taskbar
+        aria-label="Desktop taskbar"
+        className={cn(
+          "flex shrink-0 items-center gap-1.5 border-t border-border/80 bg-canvas/95 px-2 text-foreground backdrop-blur-md",
+          iconSize === "small"
+            ? "h-10 text-[11px]"
+            : iconSize === "large"
+              ? "h-12 text-sm"
+              : "h-11 text-xs",
+        )}
+      >
+        <button
+          type="button"
+          data-run-button
+          aria-label="Run workspace (Ctrl+P)"
+          title="Run workspace (Ctrl+P)"
+          onClick={() => onOpenPageSwitcher?.()}
+          className={cn(
+            "inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-primary/25 bg-primary/12 px-3 font-semibold text-primary shadow-2xs transition-colors hover:bg-primary/18 active:bg-primary/22",
+            iconSize === "large" ? "h-9 text-[13px]" : "h-8 text-xs",
+          )}
+        >
+          <Mdl2Icon
+            name="command"
+            className="size-3.5 shrink-0 translate-y-0"
+          />
+          <span className="hidden leading-none sm:inline">Run</span>
+        </button>
+
+        {onOpenCommandPalette && (
+          <button
+            type="button"
+            onClick={onOpenCommandPalette}
+            aria-label="Open command palette (Ctrl+Shift+P)"
+            title="Command palette, records, =calc (Ctrl+Shift+P)"
+            className="hidden h-8 w-44 shrink-0 items-center gap-2 rounded-full border border-border/65 bg-background/60 px-3 text-xs text-muted-foreground transition-colors hover:border-border hover:bg-background/90 hover:text-foreground lg:inline-flex xl:w-52"
+          >
+            <Mdl2Icon name="search" className="size-3.5 shrink-0 translate-y-0 text-muted-foreground" />
+            <span className="min-w-0 flex-1 truncate text-left">Search…</span>
+            <span className="rounded bg-muted/80 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+              ^⇧P
+            </span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          aria-label="Desktop widgets"
+          title="Widget library"
+          onClick={() => setWidgetLibraryOpen(true)}
+          className={cn(
+            "relative grid size-8 shrink-0 place-items-center rounded-lg border transition-colors",
+            widgets.some((w) => w.enabled)
+              ? "border-border/60 bg-background/60 text-foreground hover:bg-background/90"
+              : "border-transparent text-muted-foreground hover:bg-muted hover:text-foreground",
+          )}
+        >
+          <Mdl2Icon name="dashboard" className="size-4 translate-y-0" />
+          {widgets.some((w) => w.enabled) && (
+            <span
+              aria-hidden="true"
+              className="absolute right-1.5 bottom-1 size-1.5 rounded-full bg-primary"
+            />
+          )}
+        </button>
+
+        <span aria-hidden="true" className="mx-0.5 h-5 w-px shrink-0 bg-border" />
+
+        {/* Open Window Pills */}
+        <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-1">
+          {windows.length === 0 ? (
+            <span className="px-2 text-xs text-muted-foreground">
+              Double-click a desktop icon or click Run (Ctrl+P) to launch a workspace
+            </span>
+          ) : (
+            windows.map((win) => {
+              const isCurrent = win.id === activeWindowId && !win.minimized;
+              return (
+                <button
+                  key={win.id}
+                  type="button"
+                  onClick={() => {
+                    if (isCurrent) {
+                      onMinimizeWindow(win.id);
+                    } else {
+                      onFocusWindow(win.id);
+                    }
+                  }}
+                  onAuxClick={(event) => {
+                    if (event.button === 1) {
+                      event.preventDefault();
+                      onCloseWindow(win.id);
+                    }
+                  }}
+                  onContextMenu={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setContextMenu({
+                      kind: "window",
+                      point: { x: event.clientX, y: event.clientY },
+                      win,
+                    });
+                  }}
+                  title={`${win.title}${win.minimized ? " (Minimized)" : ""} · Middle-click to close`}
+                  className={cn(
+                    "relative flex max-w-48 min-w-28 shrink-0 items-center gap-2 rounded-md border px-2.5 text-left transition-colors",
+                    iconSize === "large" ? "h-9 text-[13px]" : "h-8 text-xs",
+                    isCurrent
+                      ? "border-border bg-card font-semibold text-foreground shadow-2xs"
+                      : win.minimized
+                        ? "border-transparent bg-transparent text-muted-foreground hover:bg-muted/70 hover:text-foreground"
+                        : "border-border/50 bg-muted/40 text-foreground/85 hover:bg-muted",
+                  )}
+                >
+                  <Mdl2Icon
+                    name={win.icon}
+                    className={cn(
+                      "size-3.5 shrink-0",
+                      isCurrent ? "text-primary" : "text-muted-foreground",
+                    )}
+                  />
+                  <span className="truncate">{win.title}</span>
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "absolute right-2 bottom-0.5 left-2 h-0.5 rounded-full transition-opacity",
+                      isCurrent
+                        ? "bg-primary opacity-100"
+                        : win.minimized
+                          ? "bg-muted-foreground/35 opacity-50"
+                          : "bg-muted-foreground/60 opacity-75",
+                    )}
+                  />
+                </button>
+              );
+            })
+          )}
+        </div>
+
+        {/* System Tray & Quick Desktop Controls */}
+        <div className="flex shrink-0 items-center gap-1.5 pl-1 text-muted-foreground">
+          {/* Tray Quick Toggles Pill */}
+          <div className="flex items-center gap-0.5 rounded-lg border border-border/60 bg-background/55 p-0.5">
+            {onOpenCommandPalette && (
+              <button
+                type="button"
+                onClick={onOpenCommandPalette}
+                aria-label="Command palette (Ctrl+Shift+P)"
+                title="Command palette (Ctrl+Shift+P)"
+                className="grid size-7 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground lg:hidden"
+              >
+                <Mdl2Icon name="search" className="size-3.5 translate-y-0" />
+              </button>
+            )}
+            {onOpenGlobalSearch && (
+              <button
+                type="button"
+                onClick={onOpenGlobalSearch}
+                aria-label="Global search (Ctrl+Shift+F)"
+                title="Global search (Ctrl+Shift+F)"
+                className="grid size-7 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              >
+                <Mdl2Icon name="filter" className="size-3.5 translate-y-0" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onRefresh}
+              aria-label="Refresh office data (F5)"
+              title="Refresh office data (F5)"
+              className="grid size-7 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            >
+              <Mdl2Icon name="refresh" className="size-3.5 translate-y-0" />
+            </button>
+            {onToggleTheme && (
+              <button
+                type="button"
+                onClick={onToggleTheme}
+                aria-label={
+                  resolvedTheme === "dark"
+                    ? "Switch to light mode"
+                    : "Switch to dark mode"
+                }
+                title={
+                  resolvedTheme === "dark"
+                    ? "Switch to light mode"
+                    : "Switch to dark mode"
+                }
+                className="grid size-7 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              >
+                <Mdl2Icon
+                  name={resolvedTheme === "dark" ? "sun" : "moon"}
+                  className="size-3.5 translate-y-0"
+                />
+              </button>
+            )}
+            {onToggleFullscreen && (
+              <button
+                type="button"
+                onClick={onToggleFullscreen}
+                aria-pressed={isFullscreen}
+                aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+                title={isFullscreen ? "Exit fullscreen (F11)" : "Fullscreen (F11)"}
+                className={cn(
+                  "grid size-7 place-items-center rounded-md transition-colors",
+                  isFullscreen
+                    ? "bg-primary/15 text-primary hover:bg-primary/20"
+                    : "text-muted-foreground hover:bg-muted hover:text-foreground",
+                )}
+              >
+                {isFullscreen ? (
+                  <svg
+                    aria-hidden="true"
+                    width="12"
+                    height="12"
+                    viewBox="0 0 12 12"
+                    fill="none"
+                  >
+                    <path
+                      d="M4 1v3H1M8 1v3h3M4 11V8H1M8 11V8h3"
+                      stroke="currentColor"
+                      strokeWidth="1.2"
+                      strokeLinecap="square"
+                    />
+                  </svg>
+                ) : (
+                  <svg
+                    aria-hidden="true"
+                    width="12"
+                    height="12"
+                    viewBox="0 0 12 12"
+                    fill="none"
+                  >
+                    <path
+                      d="M1 4V1h3M11 4V1H8M1 8v3h3M11 8v3H8"
+                      stroke="currentColor"
+                      strokeWidth="1.2"
+                      strokeLinecap="square"
+                    />
+                  </svg>
+                )}
+              </button>
+            )}
+          </div>
+
+          {/* Tray Flyout / Session Menu */}
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              aria-label="Desktop tray menu"
+              title="Office & session menu"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border/60 bg-background/55 px-2 text-xs font-medium text-foreground transition-colors hover:border-border hover:bg-background/90 outline-none focus-visible:border-ring"
+            >
+              <span
+                aria-hidden="true"
+                className={cn(
+                  "size-1.5 shrink-0 rounded-full",
+                  busy ? "bg-chart-4/85" : "bg-emerald-500/80",
+                )}
+              />
+              <Mdl2Icon
+                name={remote ? "wifi" : "desktop"}
+                className="size-3.5 shrink-0 translate-y-0 text-muted-foreground"
+              />
+              {username && (
+                <span className="hidden max-w-20 truncate text-[11px] font-medium md:inline">
+                  {username}
+                </span>
+              )}
+              <Mdl2Icon
+                name="chevronUp"
+                className="size-3 shrink-0 translate-y-0 text-muted-foreground"
+              />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent side="top" align="end" sideOffset={8} className="w-56">
+              <DropdownMenuGroup>
+                <DropdownMenuLabel className="flex items-center justify-between gap-2">
+                  <span className="truncate font-semibold text-foreground">
+                    {username || companyName}
+                  </span>
+                  <span className="shrink-0 text-[10px] font-normal text-muted-foreground">
+                    {remote ? "Shared" : "Local"}
+                  </span>
+                </DropdownMenuLabel>
+              </DropdownMenuGroup>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onClick={onExitDesktopMode}>
+                <Mdl2Icon name="paneDockLeft" />
+                Switch to standard mode
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => setWidgetLibraryOpen(true)}>
+                <Mdl2Icon name="dashboard" />
+                Desktop widgets
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onClick={() => onOpenPage("manual")}>
+                <Mdl2Icon name="bookOpen" />
+                User manual
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => onOpenPage("keybindings")}>
+                <Mdl2Icon name="keyboard" />
+                Keybindings
+                <DropdownMenuShortcut>F1</DropdownMenuShortcut>
+              </DropdownMenuItem>
+              {onReloadApp && (
+                <DropdownMenuItem onClick={onReloadApp}>
+                  <Mdl2Icon name="refresh" />
+                  Reload app
+                  <DropdownMenuShortcut>Ctrl+R</DropdownMenuShortcut>
+                </DropdownMenuItem>
+              )}
+              {onOpenAbout && (
+                <DropdownMenuItem onClick={onOpenAbout}>
+                  <Mdl2Icon name="info" />
+                  About TradeLedger Office
+                </DropdownMenuItem>
+              )}
+              {onSignOut && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem variant="destructive" onClick={onSignOut}>
+                    <Mdl2Icon name="signOut" />
+                    Sign out
+                  </DropdownMenuItem>
+                </>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
+
+          <div className="flex h-8 flex-col items-end justify-center gap-0.5 px-1.5 leading-none tabular-nums">
+            <span
+              className={cn(
+                "font-semibold text-foreground",
+                iconSize === "large" ? "text-xs" : "text-[11px]",
+              )}
+            >
+              {timeString}
+            </span>
+            <span
+              className={cn(
+                "text-muted-foreground",
+                iconSize === "large" ? "text-[11px]" : "text-[10px]",
+              )}
+            >
+              {dateString}
+            </span>
+          </div>
+
+          <button
+            type="button"
+            onClick={allMinimized ? onRestoreAll : onMinimizeAll}
+            disabled={windows.length === 0}
+            aria-label={
+              allMinimized
+                ? "Restore minimized windows"
+                : "Show desktop (minimize all windows)"
+            }
+            title={allMinimized ? "Restore windows" : "Show desktop"}
+            className="grid h-8 w-4 shrink-0 place-items-center rounded-r-md border-l border-border/80 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40"
+          >
+            <span
+              aria-hidden="true"
+              className="h-4 w-0.5 rounded-full bg-current opacity-60"
+            />
+          </button>
+        </div>
+      </footer>
+
+      <DesktopWidgetLibraryDialog
+        open={widgetLibraryOpen}
+        onOpenChange={setWidgetLibraryOpen}
+        widgets={widgets}
+        onToggleWidget={toggleWidget}
+        onResetWidgets={resetWidgets}
+      />
+
+      <CursorContextMenu
+        point={resolvedContextMenu?.point ?? null}
+        label={resolvedContextMenu?.label}
+        headerIcon={resolvedContextMenu?.headerIcon}
+        subtitle={resolvedContextMenu?.subtitle}
+        actions={resolvedContextMenu?.actions ?? []}
+        onClose={() => setContextMenu(null)}
+      />
+    </div>
+  );
+}

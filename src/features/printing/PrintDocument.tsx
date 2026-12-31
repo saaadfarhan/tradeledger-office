@@ -3,6 +3,7 @@ import type { PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { Mdl2Icon } from "@/components/ui/mdl2-icon";
 import { Button } from "@/components/ui/button";
+import { Kbd } from "@/components/ui/kbd";
 import { formatDate } from "@/lib/formatters";
 import { getAppZoomFactor, subscribeAppZoom } from "@/lib/app-zoom";
 import {
@@ -490,7 +491,7 @@ export function PrintPreviewDialog({
             ))}
           </div>
           <p className="ml-auto hidden text-xs text-muted-foreground lg:block">
-            Drag to pan · Ctrl+scroll to zoom · Printed page stays {pageSizeLabel}.
+            Drag to pan · <Kbd>Ctrl</Kbd>+scroll to zoom · Printed page stays {pageSizeLabel}.
           </p>
         </div>
         <div

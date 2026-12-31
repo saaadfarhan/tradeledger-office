@@ -384,7 +384,7 @@ export function RateListPage({ items, company, logo }: { items: Item[]; company:
                     type="button"
                     aria-pressed={active}
                     className={cn(
-                      "flex h-9 items-center gap-2 rounded-[2px] border px-3 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      "flex h-9 items-center gap-2 rounded-md border px-3 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                       active
                         ? "border-primary bg-primary/10 text-foreground"
                         : value
@@ -606,7 +606,7 @@ export function RateListPage({ items, company, logo }: { items: Item[]; company:
             {baseNumber !== null &&
             discountNumber !== null &&
             netNumber !== null ? (
-              <p className="rounded-[2px] border border-border bg-muted/40 px-3 py-2 text-sm">
+              <p className="rounded-md border border-border bg-muted/40 px-3 py-2 text-sm">
                 <span className="tabular-nums">
                   {formatPakistaniNumber(baseNumber)}
                 </span>{" "}

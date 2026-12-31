@@ -8,7 +8,6 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { FieldGroup } from "@/components/ui/field";
 import {
   Select,
   SelectContent,
@@ -23,9 +22,8 @@ import {
   TABLE_PAGE_SIZE_OPTIONS,
 } from "@/lib/preferences";
 import { APP_KEYBINDINGS } from "@/lib/app-keybindings";
-import { Field } from "@/components/forms/Fields";
 import { PageHeader } from "@/components/layout/PageHeader";
-import { Kbd } from "@/components/ui/kbd";
+import { Kbd, KbdGroup } from "@/components/ui/kbd";
 import {
   ACCENT_PRESETS,
   TEXT_SCALE_DEFAULT,
@@ -48,6 +46,8 @@ export function SettingsPage({
   wallpaperAccent,
   textScale,
   onTextScaleChange,
+  desktopMode,
+  onDesktopModeChange,
 }: {
   themeMode: ThemeMode;
   onThemeModeChange: (mode: ThemeMode) => void;
@@ -58,6 +58,8 @@ export function SettingsPage({
   wallpaperAccent: string | null;
   textScale: TextScale;
   onTextScaleChange: (scale: TextScale) => void;
+  desktopMode: boolean;
+  onDesktopModeChange: (enabled: boolean) => void;
 }) {
   const [pageSize, setPageSize] = useState(readTablePageSize);
   const updatePageSize = (value: string) => {
@@ -82,27 +84,78 @@ export function SettingsPage({
     { value: "system", label: "System" },
   ];
   return (
-    <section className="win10-page mx-auto flex w-full max-w-5xl flex-col gap-6">
+    <section className="win10-page mx-auto flex w-full max-w-4xl flex-col gap-6">
       <PageHeader title="Settings" description="Preferences for this computer and signed-in account. These do not change office records." />
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">Appearance</CardTitle>
-          <CardDescription>
-            Follow Windows or choose a theme explicitly. Accent, contrast, and
-            text size preferences are saved on this computer.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-6">
-          <Field label="Theme" id="settings-theme">
+
+      <div className="space-y-2">
+        <h2 className="px-1 text-sm font-semibold text-foreground">Personalization</h2>
+        <div className="flex flex-col gap-1.5">
+          {/* Workspace / Desktop mode */}
+          <div className="flex flex-col justify-between gap-4 rounded-lg border border-border bg-card p-4 shadow-xs sm:flex-row sm:items-center">
+            <div className="flex min-w-0 items-start gap-3.5">
+              <span aria-hidden="true" className="grid size-9 shrink-0 place-items-center rounded-md bg-muted text-foreground">
+                <Mdl2Icon name="desktop" />
+              </span>
+              <div className="min-w-0">
+                <p id="settings-desktop-mode" className="text-sm font-semibold text-foreground">Workspace mode</p>
+                <p className="text-xs text-muted-foreground">
+                  Switch between the standard single-pane app and a windowed desktop with shortcut icons, taskbar, and Start menu.
+                </p>
+              </div>
+            </div>
             <div
               role="radiogroup"
-              aria-label="Theme"
-              className="grid w-full max-w-md grid-cols-3 gap-2"
+              aria-labelledby="settings-desktop-mode"
+              className="grid shrink-0 grid-cols-2 gap-1.5 sm:w-56"
+            >
+              <Button
+                type="button"
+                size="sm"
+                variant={!desktopMode ? "default" : "outline"}
+                className="justify-center"
+                aria-pressed={!desktopMode}
+                onClick={() => onDesktopModeChange(false)}
+              >
+                <Mdl2Icon name="paneDockLeft" data-icon="inline-start" />
+                Standard
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={desktopMode ? "default" : "outline"}
+                className="justify-center"
+                aria-pressed={desktopMode}
+                onClick={() => onDesktopModeChange(true)}
+              >
+                <Mdl2Icon name="desktop" data-icon="inline-start" />
+                Desktop
+              </Button>
+            </div>
+          </div>
+
+          {/* Theme */}
+          <div className="flex flex-col justify-between gap-4 rounded-lg border border-border bg-card p-4 shadow-xs sm:flex-row sm:items-center">
+            <div className="flex min-w-0 items-start gap-3.5">
+              <span aria-hidden="true" className="grid size-9 shrink-0 place-items-center rounded-md bg-muted text-foreground">
+                <Mdl2Icon name="sun" />
+              </span>
+              <div className="min-w-0">
+                <p id="settings-theme" className="text-sm font-semibold text-foreground">App mode</p>
+                <p className="text-xs text-muted-foreground">
+                  Follow Windows light/dark setting or choose a theme explicitly.
+                </p>
+              </div>
+            </div>
+            <div
+              role="radiogroup"
+              aria-labelledby="settings-theme"
+              className="grid shrink-0 grid-cols-3 gap-1.5 sm:w-72"
             >
               {themeOptions.map((option) => (
                 <Button
                   key={option.value}
                   type="button"
+                  size="sm"
                   variant={themeMode === option.value ? "default" : "outline"}
                   className="justify-center"
                   aria-pressed={themeMode === option.value}
@@ -113,39 +166,51 @@ export function SettingsPage({
                 </Button>
               ))}
             </div>
-            <p className="text-xs text-muted-foreground">
-              System follows the Windows light/dark setting and updates
-              automatically. You can also switch themes from the header.
-            </p>
-          </Field>
-          <Field label="Accent color" id="settings-accent">
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                type="button"
-                variant={accentColor === "default" ? "secondary" : "outline"}
-                size="sm"
-                aria-pressed={accentColor === "default"}
-                onClick={() => onAccentColorChange("default")}
-              >
-                <Mdl2Icon name="settings" data-icon="inline-start" />
-                Default
-              </Button>
-              <Button
-                type="button"
-                variant={
-                  accentColor === WALLPAPER_ACCENT ? "secondary" : "outline"
-                }
-                size="sm"
-                aria-pressed={accentColor === WALLPAPER_ACCENT}
-                onClick={() => onAccentColorChange(WALLPAPER_ACCENT)}
-              >
-                <span
-                  aria-hidden="true"
-                  className="inline-block size-4 rounded-[1px] border border-border"
-                  style={{ backgroundColor: wallpaperAccent ?? "#0078d7" }}
-                />
-                Wallpaper
-              </Button>
+          </div>
+
+          {/* Accent color */}
+          <div className="flex flex-col gap-4 rounded-lg border border-border bg-card p-4 shadow-xs">
+            <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+              <div className="flex min-w-0 items-start gap-3.5">
+                <span aria-hidden="true" className="grid size-9 shrink-0 place-items-center rounded-md bg-muted text-foreground">
+                  <Mdl2Icon name="settings" />
+                </span>
+                <div className="min-w-0">
+                  <p id="settings-accent" className="text-sm font-semibold text-foreground">Accent color</p>
+                  <p className="text-xs text-muted-foreground">
+                    Use Windows Blue, extract from your desktop wallpaper, or pick a custom swatch.
+                  </p>
+                </div>
+              </div>
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant={accentColor === "default" ? "secondary" : "outline"}
+                  size="sm"
+                  aria-pressed={accentColor === "default"}
+                  onClick={() => onAccentColorChange("default")}
+                >
+                  Default
+                </Button>
+                <Button
+                  type="button"
+                  variant={
+                    accentColor === WALLPAPER_ACCENT ? "secondary" : "outline"
+                  }
+                  size="sm"
+                  aria-pressed={accentColor === WALLPAPER_ACCENT}
+                  onClick={() => onAccentColorChange(WALLPAPER_ACCENT)}
+                >
+                  <span
+                    aria-hidden="true"
+                    className="inline-block size-3.5 rounded-sm border border-border"
+                    style={{ backgroundColor: wallpaperAccent ?? "#0067c0" }}
+                  />
+                  Wallpaper
+                </Button>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-3 sm:pl-12.5">
               {ACCENT_PRESETS.filter((preset) => preset.id !== "default").map(
                 (preset) => {
                   const selected = accentColor === preset.value;
@@ -157,7 +222,7 @@ export function SettingsPage({
                       aria-label={preset.label}
                       aria-pressed={selected}
                       onClick={() => onAccentColorChange(preset.value)}
-                      className="grid size-9 place-items-center rounded-[2px] border-2 border-border text-white outline-none focus-visible:border-ring"
+                      className="grid size-8 place-items-center rounded-md border border-border text-white shadow-xs outline-none transition-transform hover:scale-105 focus-visible:border-ring"
                       style={{ backgroundColor: preset.value }}
                     >
                       {selected && <Mdl2Icon name="accept" className="translate-y-0" />}
@@ -165,39 +230,47 @@ export function SettingsPage({
                   );
                 },
               )}
-              <label className="inline-flex h-9 items-center gap-2 rounded-[2px] border border-input px-2 text-sm">
+              <label className="inline-flex h-8 items-center gap-2 rounded-md border border-border bg-background px-2.5 text-xs font-medium">
                 <input
                   type="color"
                   aria-label="Custom accent color"
                   value={
                     accentColor === "default" ||
                     accentColor === WALLPAPER_ACCENT
-                      ? (wallpaperAccent ?? "#0078d7")
+                      ? (wallpaperAccent ?? "#0067c0")
                       : accentColor
                   }
                   onChange={(event) => onAccentColorChange(event.target.value)}
-                  className="size-6 cursor-pointer border-0 bg-transparent p-0"
+                  className="size-5 cursor-pointer border-0 bg-transparent p-0"
                 />
                 Custom
               </label>
             </div>
-            <p className="text-xs text-muted-foreground">
-              Wallpaper reads the current Windows desktop picture and picks a
-              readable accent, then updates when the wallpaper changes. High
-              contrast strengthens borders and text while keeping the chosen
-              accent; the browser forced-colors palette still takes precedence.
-            </p>
-          </Field>
-          <Field label="Contrast" id="settings-contrast">
+          </div>
+
+          {/* Contrast */}
+          <div className="flex flex-col justify-between gap-4 rounded-lg border border-border bg-card p-4 shadow-xs sm:flex-row sm:items-center">
+            <div className="flex min-w-0 items-start gap-3.5">
+              <span aria-hidden="true" className="grid size-9 shrink-0 place-items-center rounded-md bg-muted text-foreground">
+                <Mdl2Icon name="view" />
+              </span>
+              <div className="min-w-0">
+                <p id="settings-contrast" className="text-sm font-semibold text-foreground">Contrast theme</p>
+                <p className="text-xs text-muted-foreground">
+                  Strengthens text, borders, and focus outlines. Forced-colors is always honoured.
+                </p>
+              </div>
+            </div>
             <div
               role="radiogroup"
-              aria-label="Contrast"
-              className="grid w-full max-w-md grid-cols-3 gap-2"
+              aria-labelledby="settings-contrast"
+              className="grid shrink-0 grid-cols-3 gap-1.5 sm:w-72"
             >
               {contrastOptions.map((option) => (
                 <Button
                   key={option.value}
                   type="button"
+                  size="sm"
                   variant={
                     contrastMode === option.value ? "default" : "outline"
                   }
@@ -209,90 +282,94 @@ export function SettingsPage({
                 </Button>
               ))}
             </div>
-            <p className="text-xs text-muted-foreground">
-              Strengthens text, borders, and focus outlines. System follows the
-              Windows high-contrast setting; the browser forced-colors palette
-              is always honoured.
-            </p>
-          </Field>
-          <Field label="Text size" id="settings-text-scale">
-            <div className="flex w-full max-w-xs flex-col gap-1.5">
-              <input
-                id="settings-text-scale"
-                type="range"
-                data-slot="text-scale-slider"
-                min={TEXT_SCALE_MIN}
-                max={TEXT_SCALE_MAX}
-                step={1}
-                value={textScale}
-                aria-valuetext={`${textScale}% — about ${textScalePixels(textScale)}px`}
-                onChange={(event) => onTextScaleChange(Number(event.target.value))}
-              />
-              <div className="flex items-baseline justify-between text-xs text-muted-foreground tabular-nums">
-                <span>{TEXT_SCALE_MIN}%</span>
-                <span className="font-medium text-foreground">
-                  {textScale}% · {textScalePixels(textScale)}px
-                </span>
-                <span>{TEXT_SCALE_MAX}%</span>
+          </div>
+        </div>
+      </div>
+
+      <div className="space-y-2">
+        <h2 className="px-1 text-sm font-semibold text-foreground">Display &amp; Data</h2>
+        <div className="flex flex-col gap-1.5">
+          {/* Text size */}
+          <div className="flex flex-col justify-between gap-4 rounded-lg border border-border bg-card p-4 shadow-xs sm:flex-row sm:items-center">
+            <div className="flex min-w-0 items-start gap-3.5">
+              <span aria-hidden="true" className="grid size-9 shrink-0 place-items-center rounded-md bg-muted text-foreground">
+                <Mdl2Icon name="edit" />
+              </span>
+              <div className="min-w-0">
+                <label htmlFor="settings-text-scale" className="text-sm font-semibold text-foreground">Text size</label>
+                <p className="text-xs text-muted-foreground">
+                  Scales text and icons together ({textScale}% · {textScalePixels(textScale)}px).
+                </p>
               </div>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="mt-1 self-start"
-                aria-pressed={textScale === TEXT_SCALE_DEFAULT}
-                onClick={() => onTextScaleChange(TEXT_SCALE_DEFAULT)}
-              >
-                Default text size
-              </Button>
             </div>
-            <p className="text-xs text-muted-foreground">
-              Scales text and icons together from one root percentage, so the
-              Windows text-size setting still applies on top of it.
-            </p>
-          </Field>
-        </CardContent>
-      </Card>
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">Table display</CardTitle>
-          <CardDescription>
-            Preferences are saved on this computer and applied throughout the
-            app.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <FieldGroup className="gap-6">
-            <Field label="Items per table page" id="settings-page-size">
-              <Select
-                value={String(pageSize)}
-                onValueChange={(value) => {
-                  if (value) updatePageSize(value);
-                }}
-              >
-                <SelectTrigger
-                  id="settings-page-size"
-                  className="h-10 w-full max-w-xs"
+            <div className="flex w-full shrink-0 flex-col gap-1.5 sm:w-72">
+              <div className="flex items-center gap-3">
+                <span className="text-xs text-muted-foreground tabular-nums">{TEXT_SCALE_MIN}%</span>
+                <input
+                  id="settings-text-scale"
+                  type="range"
+                  data-slot="text-scale-slider"
+                  min={TEXT_SCALE_MIN}
+                  max={TEXT_SCALE_MAX}
+                  step={1}
+                  value={textScale}
+                  aria-valuetext={`${textScale}% — about ${textScalePixels(textScale)}px`}
+                  onChange={(event) => onTextScaleChange(Number(event.target.value))}
+                />
+                <span className="text-xs text-muted-foreground tabular-nums">{TEXT_SCALE_MAX}%</span>
+              </div>
+              {textScale !== TEXT_SCALE_DEFAULT && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  className="self-end text-xs"
+                  onClick={() => onTextScaleChange(TEXT_SCALE_DEFAULT)}
                 >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectGroup>
-                    {TABLE_PAGE_SIZE_OPTIONS.map((size) => (
-                      <SelectItem key={size} value={String(size)}>
-                        {size} rows
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
-              <p className="text-xs text-muted-foreground">
-                Applies to shared table search and pagination. Default: 25 rows.
-              </p>
-            </Field>
-          </FieldGroup>
-        </CardContent>
-      </Card>
+                  Reset to default ({TEXT_SCALE_DEFAULT}%)
+                </Button>
+              )}
+            </div>
+          </div>
+
+          {/* Table page size */}
+          <div className="flex flex-col justify-between gap-4 rounded-lg border border-border bg-card p-4 shadow-xs sm:flex-row sm:items-center">
+            <div className="flex min-w-0 items-start gap-3.5">
+              <span aria-hidden="true" className="grid size-9 shrink-0 place-items-center rounded-md bg-muted text-foreground">
+                <Mdl2Icon name="table" />
+              </span>
+              <div className="min-w-0">
+                <label htmlFor="settings-page-size" className="text-sm font-semibold text-foreground">Items per table page</label>
+                <p className="text-xs text-muted-foreground">
+                  Applies to shared table search and pagination. Default: 25 rows.
+                </p>
+              </div>
+            </div>
+            <Select
+              value={String(pageSize)}
+              onValueChange={(value) => {
+                if (value) updatePageSize(value);
+              }}
+            >
+              <SelectTrigger
+                id="settings-page-size"
+                className="h-9 w-full shrink-0 sm:w-40"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  {TABLE_PAGE_SIZE_OPTIONS.map((size) => (
+                    <SelectItem key={size} value={String(size)}>
+                      {size} rows
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+          </div>
+        </div>
+      </div>
     </section>
   );
 }
@@ -333,8 +410,8 @@ export function ManualPage() {
             </li>
             <li>
               Use the toolbar’s Home button to return to the overview. Press{" "}
-              <Kbd>Win+K / Ctrl+K</Kbd> to find
-              a page or command.
+              <Kbd>Ctrl+P</Kbd> to switch pages or <Kbd>Ctrl+Shift+P</Kbd> to
+              open the command palette.
             </li>
           </ol>
           <p className={note}>
@@ -582,9 +659,9 @@ export function ManualPage() {
         <CardContent className="space-y-3 text-sm">
           <ol className={steps}>
             <li>Use <strong>Settings</strong> to choose light, dark, or system theme, accent color, contrast, text size, and the number of rows shown per table page.</li>
-            <li>Use <Kbd>Ctrl+Shift+F</Kbd> for global record search and <Kbd>Ctrl+F</Kbd> for the current page search. <strong>Win+K</strong> on Windows or <strong>Ctrl+K</strong> on Linux opens navigation commands; macOS uses Command+K.</li>
+            <li>Use <Kbd>Ctrl+Shift+F</Kbd> for global record search and <Kbd>Ctrl+F</Kbd> for the current page search. <Kbd>Ctrl+P</Kbd> switches pages and <Kbd>Ctrl+Shift+P</Kbd> opens the command palette (commands, instant record inspection, reports, and calculator).</li>
             <li>Home returns to the overview. Back and Forward follow pages visited this session; <Kbd>Alt+←</Kbd> and <Kbd>Alt+→</Kbd> use the same history.</li>
-            <li>Open <strong>Keybindings</strong> for the full shortcut list. Ctrl+N starts a marked create action, Ctrl+S saves a marked form, and Esc closes a dialog when allowed.</li>
+            <li>Open <strong>Keybindings</strong> for the full shortcut list. <Kbd>Ctrl+N</Kbd> starts a marked create action, <Kbd>Ctrl+S</Kbd> saves a marked form, and <Kbd>Esc</Kbd> closes a dialog when allowed.</li>
           </ol>
         </CardContent>
       </Card>
@@ -613,28 +690,50 @@ export function KeybindingsPage() {
           </CardDescription>
         </CardHeader>
         <CardContent className="divide-y">
-          {APP_KEYBINDINGS.map(({ keys, action, description }) => (
-            <div
-              key={action}
-              className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0 last:pb-0"
-            >
-              <span className="text-sm">{description}</span>
-              <Kbd className="h-6 px-2 font-mono text-foreground">
-                {keys}
-              </Kbd>
-            </div>
-          ))}
+          {APP_KEYBINDINGS.map(({ keys, action, description }) => {
+            const alternatives = keys.split(" or ");
+            return (
+              <div
+                key={action}
+                className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0 last:pb-0"
+              >
+                <span className="text-sm">{description}</span>
+                {alternatives.length > 1 ? (
+                  <KbdGroup>
+                    {alternatives.map((combo, index) => (
+                      <span key={combo} className="inline-flex items-center gap-1">
+                        {index > 0 && (
+                          <span className="text-xs text-muted-foreground">or</span>
+                        )}
+                        <Kbd className="h-6 px-2 text-xs text-foreground">
+                          {combo}
+                        </Kbd>
+                      </span>
+                    ))}
+                  </KbdGroup>
+                ) : (
+                  <Kbd className="h-6 px-2 text-xs text-foreground">
+                    {keys}
+                  </Kbd>
+                )}
+              </div>
+            );
+          })}
           <div className="flex flex-wrap items-center justify-between gap-3 py-3">
             <span className="text-sm">Add a line from the last field in challan or Payment / Receipt editors</span>
-            <Kbd className="h-6 px-2 font-mono text-foreground">Enter</Kbd>
+            <Kbd className="h-6 px-2 text-xs text-foreground">Enter</Kbd>
           </div>
         </CardContent>
       </Card>
-      <p className="text-xs text-muted-foreground">
-        Win+K on Windows, Ctrl+K on Linux, or Command+K on macOS opens navigation commands. Ctrl+Shift+F opens global record
-        search; Ctrl+F focuses the current page’s search. Ctrl+N and Ctrl+S
-        activate marked create and save controls. Esc closes the active dialog
-        or panel when allowed. F5 refreshes office data, while Ctrl+R reloads
+      <p className="text-xs leading-relaxed text-muted-foreground">
+        <Kbd>Ctrl+P</Kbd> switches pages, and <Kbd>Ctrl+Shift+P</Kbd> opens the
+        command palette (with <code>&gt;</code> actions, <code>@</code>{" "}
+        accounts, <code>#</code> items, <code>/</code> pages, and{" "}
+        <code>=</code> calculator). <Kbd>Ctrl+Shift+F</Kbd> opens global record
+        search; <Kbd>Ctrl+F</Kbd> focuses the current page’s search.{" "}
+        <Kbd>Ctrl+N</Kbd> and <Kbd>Ctrl+S</Kbd> activate marked create and save
+        controls. <Kbd>Esc</Kbd> closes the active dialog or panel when allowed.{" "}
+        <Kbd>F5</Kbd> refreshes office data, while <Kbd>Ctrl+R</Kbd> reloads
         the application. Right-click for additional navigation actions.
       </p>
     </section>

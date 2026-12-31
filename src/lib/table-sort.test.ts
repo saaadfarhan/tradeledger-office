@@ -35,3 +35,11 @@ test("compareTableText sorts accounting negatives and currency amounts numerical
 test("compareTableText sorts document codes naturally", () => {
   assert.ok(compareTableText("INV-2", "INV-10", "asc") < 0);
 });
+
+test("compareTableText places empty and dash placeholders at the bottom", () => {
+  assert.ok(compareTableText("—", "14-12-2026", "asc") > 0);
+  assert.ok(compareTableText("—", "14-12-2026", "desc") > 0);
+  assert.ok(compareTableText("1,250", "", "asc") < 0);
+  assert.ok(compareTableText("1,250", "", "desc") < 0);
+  assert.equal(compareTableText("—", "", "asc"), 0);
+});

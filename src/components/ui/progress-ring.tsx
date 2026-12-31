@@ -59,7 +59,7 @@ export function ProgressBar({
       aria-valuemax={determinate ? 100 : undefined}
       aria-valuenow={clamped}
       className={cn(
-        "relative h-1 w-full overflow-hidden bg-muted",
+        "relative h-1 w-full overflow-hidden rounded-full bg-muted",
         !determinate && "uwp-progress-bar-indeterminate",
         className,
       )}
@@ -67,7 +67,7 @@ export function ProgressBar({
     >
       <span
         className={cn(
-          "absolute inset-y-0 left-0 bg-primary transition-[width] duration-300",
+          "absolute inset-y-0 left-0 rounded-full bg-primary transition-[width] duration-300",
           determinate ? "w-(--progress-value)" : "w-2/5",
         )}
         style={

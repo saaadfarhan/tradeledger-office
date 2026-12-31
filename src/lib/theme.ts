@@ -11,14 +11,14 @@ export const WALLPAPER_ACCENT = "wallpaper";
 export const TEXT_SCALE_KEY = "purchase-sale-text-scale";
 export const DIRECTION_KEY = "purchase-sale-direction";
 
-/** Windows 10 accent palette plus the default system blue. */
+/** Windows 11 Fluent accent palette plus the default system blue. */
 export const ACCENT_PRESETS = [
-  { id: "default", label: "Windows blue", value: "#0078d7" },
-  { id: "teal", label: "Teal", value: "#00b7c3" },
+  { id: "default", label: "Windows blue", value: "#0067c0" },
+  { id: "teal", label: "Teal", value: "#008575" },
   { id: "green", label: "Green", value: "#107c10" },
-  { id: "orange", label: "Orange", value: "#ff8c00" },
-  { id: "red", label: "Red", value: "#e81123" },
-  { id: "purple", label: "Purple", value: "#b4009e" },
+  { id: "orange", label: "Orange", value: "#ca5010" },
+  { id: "red", label: "Red", value: "#d13438" },
+  { id: "purple", label: "Purple", value: "#8764b8" },
 ] as const;
 
 /**
@@ -31,7 +31,7 @@ export const ACCENT_PRESETS = [
  */
 export const TEXT_SCALE_MIN = 100;
 export const TEXT_SCALE_MAX = 125;
-export const TEXT_SCALE_DEFAULT = 106;
+export const TEXT_SCALE_DEFAULT = 120;
 export type TextScale = number;
 
 export function clampTextScale(value: number): TextScale {
@@ -205,7 +205,7 @@ function applyAccentColor(
   }
 
   const value = toHex(color);
-  const background = theme === "dark" ? "#1f1f1f" : "#ffffff";
+  const background = theme === "dark" ? "#202020" : "#f3f3f3";
   const surface = theme === "dark" ? "#2b2b2b" : "#ffffff";
   const foreground = theme === "dark" ? "#ffffff" : "#1a1a1a";
   const isDark = theme === "dark";

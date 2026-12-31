@@ -1,0 +1,115 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  MIN_DESKTOP_WINDOW_HEIGHT,
+  MIN_DESKTOP_WINDOW_WIDTH,
+  clampWindowBounds,
+  computeCascadeBounds,
+  computeSnapBounds,
+  computeTileLayout,
+  iconGridToPixel,
+  moveIconInGrid,
+  pixelToIconGrid,
+  resolveIconGridPositions,
+  sanitizeDesktopSnapshot,
+} from "./desktop-windows.ts";
+
+test("clampWindowBounds enforces minimums and keeps title bar reachable", () => {
+  const stage = { width: 1200, height: 720 };
+  const clamped = clampWindowBounds(
+    { x: 5000, y: -40, width: 120, height: 80 },
+    stage,
+  );
+  assert.equal(clamped.width, MIN_DESKTOP_WINDOW_WIDTH);
+  assert.equal(clamped.height, MIN_DESKTOP_WINDOW_HEIGHT);
+  assert.equal(clamped.y, 0);
+  assert.equal(clamped.x, stage.width - 160);
+});
+
+test("computeSnapBounds computes left, right, and maximize zones", () => {
+  const stage = { width: 1200, height: 700 };
+  assert.deepEqual(computeSnapBounds("left", stage), {
+    x: 0,
+    y: 0,
+    width: 600,
+    height: 700,
+  });
+  assert.deepEqual(computeSnapBounds("right", stage), {
+    x: 600,
+    y: 0,
+    width: 600,
+    height: 700,
+  });
+  assert.deepEqual(computeSnapBounds("maximize", stage), {
+    x: 0,
+    y: 0,
+    width: 1200,
+    height: 700,
+  });
+});
+
+test("computeCascadeBounds steps windows diagonally within stage", () => {
+  const stage = { width: 1280, height: 760 };
+  const first = computeCascadeBounds(0, stage);
+  const second = computeCascadeBounds(1, stage);
+  assert.equal(second.x - first.x, 28);
+  assert.equal(second.y - first.y, 28);
+  assert.ok(first.width >= MIN_DESKTOP_WINDOW_WIDTH);
+  assert.ok(first.height >= MIN_DESKTOP_WINDOW_HEIGHT);
+});
+
+test("computeTileLayout arranges 3 windows in 2 columns without overlap", () => {
+  const stage = { width: 1280, height: 760 };
+  const layout = computeTileLayout(3, stage);
+  assert.equal(layout.length, 3);
+  assert.ok(layout[0].x >= 104);
+  assert.ok(layout[1].x >= layout[0].x + layout[0].width);
+  assert.ok(layout[2].y >= layout[0].y + layout[0].height);
+});
+
+test("sanitizeDesktopSnapshot drops invalid or duplicate pages and clamps bounds", () => {
+  const stage = { width: 1000, height: 640 };
+  const snapshot = sanitizeDesktopSnapshot(
+    {
+      activePage: "sale",
+      windows: [
+        { page: "sale", x: 10, y: -20, width: 200, height: 100, minimized: false, maximized: false, zIndex: 15 },
+        { page: "sale", x: 50, y: 50, width: 500, height: 400, minimized: false, maximized: false, zIndex: 16 },
+        { page: "nonexistent", x: 0, y: 0, width: 500, height: 400, minimized: false, maximized: false, zIndex: 17 },
+      ],
+    },
+    stage,
+  );
+  assert.equal(snapshot.windows.length, 1);
+  assert.equal(snapshot.windows[0].page, "sale");
+  assert.equal(snapshot.windows[0].y, 0);
+  assert.equal(snapshot.windows[0].width, MIN_DESKTOP_WINDOW_WIDTH);
+  assert.equal(snapshot.activePage, "sale");
+});
+
+test("resolveIconGridPositions places icons in clear column-major grid without collisions", () => {
+  const stage = { width: 1200, height: 440 }; // maxRows = 4
+  const resolved = resolveIconGridPositions(
+    ["home", "purchase", "sale", "payment", "cheques"],
+    { home: { col: 2, row: 1 } },
+    stage,
+  );
+  assert.deepEqual(resolved.home, { col: 2, row: 1 });
+  assert.deepEqual(resolved.purchase, { col: 0, row: 0 });
+  assert.deepEqual(resolved.cheques, { col: 0, row: 3 });
+});
+
+test("moveIconInGrid swaps icons when dropped on an occupied cell and converts pixel/grid", () => {
+  const stage = { width: 1200, height: 600 };
+  const next = moveIconInGrid(
+    ["home", "purchase", "sale"],
+    {},
+    "home",
+    { col: 0, row: 1 },
+    stage,
+  );
+  assert.deepEqual(next.home, { col: 0, row: 1 });
+  assert.deepEqual(next.purchase, { col: 0, row: 0 });
+  const px = iconGridToPixel({ col: 1, row: 2 });
+  assert.deepEqual(pixelToIconGrid(px.x, px.y, stage), { col: 1, row: 2 });
+});

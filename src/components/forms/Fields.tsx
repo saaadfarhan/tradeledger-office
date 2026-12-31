@@ -975,7 +975,7 @@ export function PersistentSelectField({
                   setPickerOpen(true);
                 }
               }}
-              className={`flex min-h-10 h-auto w-full min-w-0 items-center justify-between gap-2 rounded-[2px] border border-input bg-background px-3 py-1.5 text-base transition-colors outline-none hover:border-foreground/60 focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring ${triggerClassName ?? ""}`}
+              className={`flex min-h-10 h-auto w-full min-w-0 items-center justify-between gap-2 rounded-md border border-input bg-background px-3 py-1.5 text-base transition-colors outline-none hover:border-foreground/60 focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring ${triggerClassName ?? ""}`}
             />
           ) : (
             <Button
@@ -1002,12 +1002,12 @@ export function PersistentSelectField({
           {multiple
             ? selectedValues.length
               ? selectedValues.map((selected) => (
-                  <span key={selected} className="inline-flex max-w-full items-center gap-1 truncate rounded-[2px] border bg-secondary py-0.5 pl-1.5 pr-1 text-xs leading-4 text-secondary-foreground">
+                  <span key={selected} className="inline-flex max-w-full items-center gap-1 truncate rounded-md border bg-secondary py-0.5 pl-1.5 pr-1 text-xs leading-4 text-secondary-foreground">
                     {selected}
                     <button
                       type="button"
                       aria-label={`Remove ${selected} from ${label?.toLowerCase() || "selection"}`}
-                      className="inline-flex size-4 shrink-0 items-center justify-center rounded-[2px] text-secondary-foreground hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      className="inline-flex size-4 shrink-0 items-center justify-center rounded-md text-secondary-foreground hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       onClick={(event) => {
                         event.preventDefault();
                         event.stopPropagation();
@@ -1038,7 +1038,7 @@ export function PersistentSelectField({
               if (
                 !multiple &&
                 !value &&
-                (event.key === "Enter" || event.key === "Escape") &&
+                event.key === "Escape" &&
                 !event.nativeEvent.isComposing
               ) {
                 event.preventDefault();
@@ -1129,7 +1129,7 @@ export function PersistentSelectField({
                       type="button"
                       aria-label={`Rename ${option}`}
                       title={`Rename ${option}`}
-                      className="inline-flex size-7 items-center justify-center rounded-[2px] text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       onPointerDown={(event) => event.stopPropagation()}
                       onClick={(event) => {
                         event.preventDefault();
@@ -1148,7 +1148,7 @@ export function PersistentSelectField({
                       type="button"
                       aria-label={`Delete ${option}`}
                       title={`Delete ${option} from saved ${label?.toLowerCase() || "options"}`}
-                      className="inline-flex size-7 shrink-0 items-center justify-center rounded-[2px] text-muted-foreground hover:bg-destructive/10 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       onPointerDown={(event) => event.stopPropagation()}
                       onClick={(event) => {
                         event.preventDefault();
@@ -1170,7 +1170,7 @@ export function PersistentSelectField({
           <button
             type="button"
             disabled={saving}
-            className="mx-1 mb-1 flex min-h-10 items-center gap-2 rounded-[2px] border-t border-border px-3 text-left font-medium text-foreground hover:bg-accent hover:text-accent-foreground disabled:cursor-not-allowed disabled:opacity-50"
+            className="mx-1 mb-1 flex min-h-10 items-center gap-2 rounded-md border-t border-border px-3 text-left font-medium text-foreground hover:bg-accent hover:text-accent-foreground disabled:cursor-not-allowed disabled:opacity-50"
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => void saveOption(searchQuery, true)}
           >

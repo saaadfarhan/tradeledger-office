@@ -206,7 +206,7 @@ export function SignInPage({
   const needsLocalApproval =
     connection.mode === "local" && !installation?.authorized;
   const ownerApprovalPanel = (
-    <div className="grid min-w-0 gap-3 rounded-[2px] border p-3 sm:p-4">
+    <div className="grid min-w-0 gap-3 rounded-md border p-3 sm:p-4">
       <p className="text-sm font-medium">Company owner approval</p>
       <p className="text-sm text-muted-foreground">
         This computer needs one-time approval before anyone can sign in or
@@ -279,11 +279,11 @@ export function SignInPage({
   );
 
   return (
-    <main className={`win10-page grid min-h-svh w-full overflow-x-hidden overflow-y-auto bg-muted/30 px-3 py-4 sm:px-6 sm:py-8 ${connectionStep === 0 ? "place-items-center" : "items-start justify-items-center"}`}>
+    <main className={`win10-page grid min-h-0 flex-1 w-full overflow-x-hidden overflow-y-auto bg-canvas px-3 py-4 sm:px-6 sm:py-8 ${connectionStep === 0 ? "place-items-center" : "items-start justify-items-center"}`}>
       <div className="grid w-full max-w-5xl min-w-0 items-start gap-5 lg:grid-cols-[minmax(0,1.1fr)_minmax(19rem,0.8fr)]">
         <Card className="min-w-0 lg:col-start-1 lg:row-start-1">
           <CardHeader className="p-4 sm:p-6">
-            <div className="mb-3 grid size-12 place-items-center overflow-hidden border bg-white p-1">
+            <div className="mb-3 grid size-12 place-items-center overflow-hidden rounded-lg border bg-white p-1 shadow-xs">
               <img
                 src={appLogo}
                 alt="TradeLedger Office logo"

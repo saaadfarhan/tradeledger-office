@@ -1,5 +1,6 @@
 export type AppKeybindingAction =
-  | "search"
+  | "switchPage"
+  | "commandPalette"
   | "globalSearch"
   | "focusSearch"
   | "closeDialog"
@@ -31,9 +32,14 @@ export const APP_KEYBINDINGS: Array<{
   description: string;
 }> = [
   {
-    keys: "Win+K / Ctrl+K",
-    action: "search",
-    description: "Open navigation commands",
+    keys: "Ctrl+P",
+    action: "switchPage",
+    description: "Quickly switch between pages",
+  },
+  {
+    keys: "Ctrl+Shift+P",
+    action: "commandPalette",
+    description: "Open the command palette (commands, pages, records, calculator)",
   },
   { keys: "Ctrl+Shift+F", action: "globalSearch", description: "Open and focus global record search" },
   { keys: "Ctrl+F", action: "focusSearch", description: "Focus the current page’s search or filter, when available" },
@@ -86,8 +92,10 @@ export function matchAppKeybinding(
 
   if (!modifier && !event.altKey && !event.shiftKey && key === "escape")
     return "closeDialog";
-  if (modifier && !event.altKey && key === "k" && !event.shiftKey)
-    return "search";
+  if (modifier && !event.altKey && key === "p" && !event.shiftKey)
+    return "switchPage";
+  if (modifier && !event.altKey && key === "p" && event.shiftKey)
+    return "commandPalette";
   if (modifier && !event.altKey && key === "f" && event.shiftKey)
     return "globalSearch";
   if (modifier && !event.altKey && !event.shiftKey && key === "f") return "focusSearch";

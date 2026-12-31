@@ -71,9 +71,10 @@ function Table({
   const [filter, setFilter] = React.useState("")
   const [page, setPage] = React.useState(0)
   const [pageSize, setPageSize] = React.useState(readTablePageSize)
+  const effectiveSorting = managed && sorting && !preserveOrder
   const storageKey = sortScope ? `purchase-sale-table-sort:${sortScope}` : null
   const [sort, setSort] = React.useState<TableSort | null>(() => {
-    if (!sorting) return null
+    if (!effectiveSorting) return null
     if (!storageKey) return defaultSort ?? null
     try {
       const saved = window.sessionStorage.getItem(storageKey)
@@ -155,7 +156,7 @@ function Table({
                 headers.push({
                   key,
                   index,
-                  sortable: sorting && Boolean(key) && head.props.sortable !== false && !/^actions?$|^controls?$|^movement$/i.test(key),
+                  sortable: effectiveSorting && Boolean(key) && head.props.sortable !== false && !/^actions?$|^controls?$|^movement$/i.test(key),
                 })
                 index++
               }
@@ -168,7 +169,7 @@ function Table({
     visit(children)
     return headers
   }
-  const sortableHeaders = React.useMemo(findHeaders, [children, sorting])
+  const sortableHeaders = React.useMemo(findHeaders, [children, effectiveSorting])
   const resolveDefaultSort = (): TableSort | null => {
     if (defaultSort && sortableHeaders.some(({ key, sortable }) => sortable && key === defaultSort.key)) {
       return { ...defaultSort }
@@ -181,7 +182,7 @@ function Table({
     ? Boolean(defaultResolvedSort && defaultResolvedSort.key === sort.key && defaultResolvedSort.direction === sort.direction)
     : defaultResolvedSort === null
   React.useEffect(() => {
-    if (!sorting || !sortableHeaders.length) {
+    if (!effectiveSorting || !sortableHeaders.length) {
       if (sort) setSort(null)
       return
     }
@@ -190,9 +191,9 @@ function Table({
     // instead of silently showing unsorted rows with no active indicator.
     if (sort && sortableHeaders.some(({ key, sortable }) => sortable && key === sort.key)) return
     setSort(resolveDefaultSort())
-  }, [sortableHeaders, sort, sorting, defaultSort])
+  }, [sortableHeaders, sort, effectiveSorting, defaultSort])
   const orderedRows = React.useMemo(() => {
-    if (!sorting || preserveOrder || !sort) return dataRows
+    if (!effectiveSorting || !sort) return dataRows
     const header = sortableHeaders.find((candidate) => candidate.key === sort.key && candidate.sortable)
     if (!header) return dataRows
     if (groupStartIndices.length) {
@@ -257,14 +258,21 @@ function Table({
     }
     if (sortWithinSingleGroup && groups.length === 1 && groups[0].some(isSummaryGroupEnd)) {
       const group = groups[0]
-      const summaryRows = group.filter(isSummaryGroupEnd)
-      const sortableRows = group.filter((row) => !isSummaryGroupEnd(row))
+      const startRows: React.ReactNode[] = []
+      let startIndex = 0
+      while (startIndex < group.length && isGroupStartRow(group[startIndex])) {
+        startRows.push(group[startIndex])
+        startIndex++
+      }
+      const remaining = group.slice(startIndex)
+      const summaryRows = remaining.filter(isSummaryGroupEnd)
+      const sortableRows = remaining.filter((row) => !isSummaryGroupEnd(row))
       sortableRows.sort((aRow, bRow) => compareTableText(
         rowText(cellsForRow(aRow)[header.index]),
         rowText(cellsForRow(bRow)[header.index]),
         sort.direction,
       ))
-      return [...sortableRows, ...summaryRows]
+      return [...startRows, ...sortableRows, ...summaryRows]
     }
     groups.sort((a, b) => {
       const aRow = a.find((row) => !isSummaryGroupEnd(row)) ?? a[0]
@@ -277,7 +285,7 @@ function Table({
       )
     })
     return groups.flat()
-  }, [dataRows, preserveOrder, sorting, sort, sortableHeaders, sortWithinSingleGroup, sortGroupsByColumn, groupStartIndices])
+  }, [dataRows, effectiveSorting, sort, sortableHeaders, sortWithinSingleGroup, sortGroupsByColumn, groupStartIndices])
   const orderedRowKeys = React.useMemo(() => orderedRows.map(rowKey), [orderedRows])
   const orderedRowKeySignature = orderedRowKeys.join("\u0000")
   const onOrderedRowKeysChangeRef = React.useRef(onOrderedRowKeysChange)
@@ -393,7 +401,7 @@ function Table({
         const heads = React.Children.map(headerRow.props.children, (head) => {
           if (!React.isValidElement<Record<string, unknown>>(head) || head.type !== TableHead) return head
           const key = rowText(head.props.children as React.ReactNode).trim()
-          const sortable = sorting && Boolean(key) && head.props.sortable !== false && !/^actions?$|^controls?$|^movement$/i.test(key)
+          const sortable = effectiveSorting && Boolean(key) && head.props.sortable !== false && !/^actions?$|^controls?$|^movement$/i.test(key)
           const cloned = React.cloneElement(head, { _sortKey: key, _sortIndex: index, _sortable: sortable })
           index++
           return cloned
@@ -424,7 +432,7 @@ function Table({
         {toolbarStart ?? (filterable ? <div className="relative min-w-48 flex-1 sm:max-w-sm"><Mdl2Icon name="search" className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" /><Input data-operator-search title="Focus search (Ctrl+F)" aria-label="Filter table rows" className="h-10 min-w-0 pl-10 focus-visible:ring-0" placeholder="Filter these records…" value={filter} onChange={(event) => { setFilter(event.target.value); setPage(0) }} /></div> : <span />)}
         <div className="flex flex-wrap items-center justify-end gap-2 text-sm text-muted-foreground">
           <span>{from}–{to} of {matching.length}</span>
-          {sorting && sortableHeaders.length > 0 && (
+          {effectiveSorting && sortableHeaders.length > 0 && (
             <Button
               type="button"
               variant="outline"

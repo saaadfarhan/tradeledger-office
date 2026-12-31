@@ -1031,7 +1031,7 @@ export function ChallanPage({
                 return (
                   <div
                     key={index}
-                    className="rounded-[2px] border border-border bg-canvas p-4 text-canvas-foreground"
+                    className="rounded-md border border-border bg-canvas p-4 text-canvas-foreground"
                   >
                     <div className="mb-4 flex justify-end">
                       <Button
@@ -1254,13 +1254,13 @@ export function ChallanPage({
                         </Field>
                           <UiField className="order-4">
                             <FieldLabel>Rate list</FieldLabel>
-                            <div className="flex h-10 items-center rounded-[2px] border border-input bg-muted/40 px-3 text-base font-medium tabular-nums">
+                            <div className="flex h-10 items-center rounded-md border border-input bg-muted/40 px-3 text-base font-medium tabular-nums">
                               {formatPakistaniNumber(rate)}
                             </div>
                           </UiField>
                         <UiField className="order-6">
                           <FieldLabel>Discount</FieldLabel>
-                          <div className="flex h-10 items-center rounded-[2px] border border-input bg-muted/40 px-3 text-base font-medium tabular-nums">
+                          <div className="flex h-10 items-center rounded-md border border-input bg-muted/40 px-3 text-base font-medium tabular-nums">
                             {formatPakistaniNumber(line.discountAmount)}
                           </div>
                         </UiField>
@@ -1452,7 +1452,7 @@ export function ChallanPage({
           />
           <div className="overflow-x-auto">
             <Table
-              className="w-full table-fixed"
+              className="w-full min-w-[68rem] table-fixed"
               renderSummary={(matchingRowKeys) => {
                 const filteredTotal = matchingRowKeys.reduce(
                   (total, number) => total + (challansByNumber.get(number)?.total ?? 0),
@@ -1471,7 +1471,7 @@ export function ChallanPage({
             >
               <TableHeader>
                 <TableRow>
-                  <TableHead className="w-[5%]">
+                  <TableHead className="w-10">
                     <Checkbox
                       aria-label="Select all challans"
                       checked={
@@ -1485,13 +1485,13 @@ export function ChallanPage({
                       onCheckedChange={(checked) => toggleAll(checked)}
                     />
                   </TableHead>
-                  <TableHead className="w-[10%]">Number</TableHead>
-                  <TableHead className="w-[11%]">Date</TableHead>
-                  <TableHead className="w-[11%]">Due date</TableHead>
-                  <TableHead className="w-[20%]">Party</TableHead>
-                  <TableHead className="w-[14%]">Location</TableHead>
-                  <TableHead className="w-[14%] text-right">Total</TableHead>
-                  <TableHead className="w-[15%] text-right">Actions</TableHead>
+                  <TableHead className="w-28">Number</TableHead>
+                  <TableHead className="w-28">Date</TableHead>
+                  <TableHead className="w-28">Due date</TableHead>
+                  <TableHead>Party</TableHead>
+                  <TableHead className="w-36">Location</TableHead>
+                  <TableHead className="w-36 text-right">Total</TableHead>
+                  <TableHead className="w-48 text-right">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -1673,14 +1673,16 @@ export function ChallanPage({
         </>
       )}
       <Dialog open={passwordDialogOpen} onOpenChange={(open) => { if (!passwordBusy) setPasswordDialogOpen(open); }}>
-        <DialogContent className="p-6">
-          <form className="space-y-4" onSubmit={(event) => void unlockManagementPreview(event)}>
+        <DialogContent className="overflow-hidden p-0 sm:max-w-sm">
+          <form className="grid gap-0" onSubmit={(event) => void unlockManagementPreview(event)}>
             <DialogHeader>
               <DialogTitle>Admin Tools password</DialogTitle>
               <DialogDescription>Enter the Admin Tools password to view purchase cost and profit for this challan.</DialogDescription>
             </DialogHeader>
-            <Input autoFocus type="password" autoComplete="current-password" value={adminPassword} onChange={(event) => setAdminPassword(event.target.value)} required />
-            <DialogFooter>
+            <div className="p-5">
+              <Input autoFocus type="password" autoComplete="current-password" value={adminPassword} onChange={(event) => setAdminPassword(event.target.value)} required />
+            </div>
+            <DialogFooter className="mx-0 mb-0 px-5 py-4">
               <Button type="button" variant="outline" onClick={() => setPasswordDialogOpen(false)}>Cancel</Button>
               <Button type="submit" disabled={passwordBusy || !adminPassword}>{passwordBusy ? "Verifying…" : "Continue"}</Button>
             </DialogFooter>

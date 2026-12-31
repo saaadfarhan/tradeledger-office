@@ -36,6 +36,10 @@ export function parseTableNumber(value: string): number | null {
   return accounting ? -Math.abs(parsed) : parsed
 }
 
+function isPlaceholder(value: string): boolean {
+  return value === "" || value === "—" || value === "-"
+}
+
 export function compareTableText(
   a: string,
   b: string,
@@ -43,6 +47,11 @@ export function compareTableText(
 ): number {
   const av = a.trim()
   const bv = b.trim()
+  const aEmpty = isPlaceholder(av)
+  const bEmpty = isPlaceholder(bv)
+  if (aEmpty && bEmpty) return 0
+  if (aEmpty) return 1
+  if (bEmpty) return -1
   const ad = parseTableDate(av)
   const bd = parseTableDate(bv)
   let result = 0

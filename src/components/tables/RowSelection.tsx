@@ -71,14 +71,23 @@ export function TableSelectionToolbar({
 }) {
   if (!count) return null;
   return (
-    <div className="flex h-10 flex-wrap items-center justify-between gap-2 rounded-[2px] border bg-muted/40 px-3 py-0">
-      <p className="text-sm font-medium" aria-live="polite">
-        {count} selected <span className="font-normal text-muted-foreground">{count === 1 && "· E to edit "}· D to delete</span>
-      </p>
-      <div className="flex items-center gap-2">
-        <Button type="button" variant="ghost" size="sm" onClick={onClear}>Clear selection</Button>
-        <Button type="button" variant="destructive" size="sm" onClick={onDelete}>
-          <Mdl2Icon name="delete" data-icon="inline-start" /> Delete selected
+    <div className="flex h-10 min-w-0 items-center justify-between gap-2 rounded-md border border-primary/25 bg-accent/55 px-2.5 py-0 shadow-xs">
+      <div className="flex min-w-0 items-center gap-2 whitespace-nowrap" aria-live="polite">
+        <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-primary px-1.5 text-xs font-semibold text-primary-foreground tabular-nums">
+          {count}
+        </span>
+        <span className="text-sm font-medium text-foreground">selected</span>
+        <span className="hidden text-xs text-muted-foreground sm:inline">
+          {count === 1 ? "E to edit · " : ""}D to delete
+        </span>
+      </div>
+      <div className="flex shrink-0 items-center gap-1.5">
+        <Button type="button" variant="ghost" size="xs" className="h-7 px-2 text-xs" onClick={onClear}>
+          Clear
+        </Button>
+        <Button type="button" variant="destructive" size="xs" className="h-7 px-2.5 text-xs" onClick={onDelete}>
+          <Mdl2Icon name="delete" data-icon="inline-start" />
+          Delete
         </Button>
       </div>
     </div>
