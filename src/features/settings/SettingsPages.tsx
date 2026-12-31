@@ -31,6 +31,7 @@ import {
   TEXT_SCALE_DEFAULT,
   TEXT_SCALE_MAX,
   TEXT_SCALE_MIN,
+  WALLPAPER_ACCENT,
   textScalePixels,
   type ContrastMode,
   type TextScale,
@@ -44,6 +45,7 @@ export function SettingsPage({
   onContrastModeChange,
   accentColor,
   onAccentColorChange,
+  wallpaperAccent,
   textScale,
   onTextScaleChange,
 }: {
@@ -53,6 +55,7 @@ export function SettingsPage({
   onContrastModeChange: (mode: ContrastMode) => void;
   accentColor: string;
   onAccentColorChange: (color: string) => void;
+  wallpaperAccent: string | null;
   textScale: TextScale;
   onTextScaleChange: (scale: TextScale) => void;
 }) {
@@ -127,6 +130,22 @@ export function SettingsPage({
                 <Mdl2Icon name="settings" data-icon="inline-start" />
                 Default
               </Button>
+              <Button
+                type="button"
+                variant={
+                  accentColor === WALLPAPER_ACCENT ? "secondary" : "outline"
+                }
+                size="sm"
+                aria-pressed={accentColor === WALLPAPER_ACCENT}
+                onClick={() => onAccentColorChange(WALLPAPER_ACCENT)}
+              >
+                <span
+                  aria-hidden="true"
+                  className="inline-block size-4 rounded-[1px] border border-border"
+                  style={{ backgroundColor: wallpaperAccent ?? "#0078d7" }}
+                />
+                Wallpaper
+              </Button>
               {ACCENT_PRESETS.filter((preset) => preset.id !== "default").map(
                 (preset) => {
                   const selected = accentColor === preset.value;
@@ -150,7 +169,12 @@ export function SettingsPage({
                 <input
                   type="color"
                   aria-label="Custom accent color"
-                  value={accentColor === "default" ? "#0078d7" : accentColor}
+                  value={
+                    accentColor === "default" ||
+                    accentColor === WALLPAPER_ACCENT
+                      ? (wallpaperAccent ?? "#0078d7")
+                      : accentColor
+                  }
                   onChange={(event) => onAccentColorChange(event.target.value)}
                   className="size-6 cursor-pointer border-0 bg-transparent p-0"
                 />
@@ -158,8 +182,10 @@ export function SettingsPage({
               </label>
             </div>
             <p className="text-xs text-muted-foreground">
-              High contrast keeps the Windows system palette and ignores the
-              custom accent.
+              Wallpaper reads the current Windows desktop picture and picks a
+              readable accent, then updates when the wallpaper changes. High
+              contrast keeps the Windows system palette and ignores the custom
+              accent.
             </p>
           </Field>
           <Field label="Contrast" id="settings-contrast">

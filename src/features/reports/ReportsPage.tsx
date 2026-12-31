@@ -1,5 +1,5 @@
 import { officeBridge } from "@/api/officeBridge";
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -27,6 +27,7 @@ import type {
   CompanyProfile,
   Item,
   ItemAttributes,
+  PendingGood,
   ReportResult as OfficeReportResult,
   StockMovement,
   Voucher,
@@ -48,8 +49,8 @@ import { buildSalesProfitabilityRows } from "@/lib/sales-profitability.ts";
 import { buildPaymentExpenseBreakdown } from "@/lib/payment-expenses.ts";
 import { buildFifoCostOfSales } from "@/lib/inventory-profit.ts";
 import { PageHeader } from "@/components/layout/PageHeader";
-import { Field, FormSelect } from "@/components/forms/Fields";
-import { formatDate, formatMoney as money, formatQuantity } from "@/lib/formatters";
+import { Field, FormMultiSelect, FormSelect } from "@/components/forms/Fields";
+import { formatDate, formatMoney as money, formatPakistaniNumber, formatQuantity } from "@/lib/formatters";
 import { createXlsx } from "@/lib/xlsx";
 import { REPORT_NAMES } from "@/lib/report-names";
 import {
@@ -252,10 +253,710 @@ function buildTrialBalanceTreeRows(
   );
   return [...treeRows, ...trailingRows];
 }
+
+const TRIAL_BALANCE_TOTAL_COLUMNS = [
+  "Opening Debit",
+  "Opening Credit",
+  "Period Debit",
+  "Period Credit",
+  "Closing Debit",
+  "Closing Credit",
+] as const;
+
+function trialBalanceRowHasValues(row: ReportRow) {
+  return TRIAL_BALANCE_TOTAL_COLUMNS.some(
+    (column) => typeof row[column] === "number" && Number.isFinite(row[column]),
+  );
+}
+
+function addTrialBalanceParentTotals(
+  rows: ReportRow[],
+  includeTotals: boolean,
+): ReportRow[] {
+  const treeRows = rows.filter((row) => typeof row.__depth === "number");
+  const trailingRows = rows.filter((row) => typeof row.__depth !== "number");
+  if (!includeTotals) {
+    return [
+      ...treeRows,
+      ...trailingRows.filter(
+        (row) => !(String(row.__accountCode ?? "") === "" && row.Account === "Total"),
+      ),
+    ];
+  }
+  const totalsByInsertIndex = new Map<number, ReportRow[]>();
+  for (let rowIndex = treeRows.length - 1; rowIndex >= 0; rowIndex -= 1) {
+    const row = treeRows[rowIndex];
+    if (Number(row.__hasChildren) <= 0) continue;
+    const depth = Number(row.__depth);
+    let endIndex = rowIndex + 1;
+    while (
+      endIndex < treeRows.length &&
+      Number(treeRows[endIndex].__depth) > depth
+    ) {
+      endIndex += 1;
+    }
+    const totalRow: ReportRow = {
+      __accountCode: `__trial_balance_parent_total__:${String(row.__accountCode ?? rowIndex)}`,
+      Account: `${String(row.Account ?? "")} Total`,
+      __depth: depth,
+      __hasChildren: 0,
+      __parentAccountCode: String(row.__parentAccountCode ?? ""),
+      __isTrialBalanceParentTotal: 1,
+      __trialBalanceParentCode: String(row.__accountCode ?? ""),
+    };
+    for (const column of TRIAL_BALANCE_TOTAL_COLUMNS) {
+      let total = 0;
+      for (let index = rowIndex; index < endIndex; index += 1) {
+        const value = treeRows[index][column];
+        if (typeof value === "number" && Number.isFinite(value)) total += value;
+      }
+      totalRow[column] = total;
+    }
+    const insertRows = totalsByInsertIndex.get(endIndex) ?? [];
+    insertRows.push(totalRow);
+    totalsByInsertIndex.set(endIndex, insertRows);
+  }
+  const result: ReportRow[] = [];
+  treeRows.forEach((row, index) => {
+    result.push(row);
+    const insertRows = totalsByInsertIndex.get(index + 1);
+    if (insertRows) result.push(...insertRows);
+  });
+  result.push(...trailingRows);
+  return result;
+}
+const MULTI_FILTER_SEP = "\u001f";
+
+function parseMultiFilter(value: string): string[] {
+  return value ? value.split(MULTI_FILTER_SEP).filter(Boolean) : [];
+}
+
+function joinMultiFilter(values: string[]): string {
+  return values.filter(Boolean).join(MULTI_FILTER_SEP);
+}
+
+function resolveHierarchicalMultiSelect(
+  previousValues: string[],
+  nextValues: string[],
+  accounts: Account[],
+  availableCodes?: Set<string>,
+): string[] {
+  if (nextValues.length === 0) return [];
+  const prevSet = new Set(previousValues);
+  const nextSet = new Set(nextValues);
+  const added = nextValues.find((value) => !prevSet.has(value));
+  const removed = previousValues.find((value) => !nextSet.has(value));
+  const result = new Set(nextValues);
+  if (added) {
+    for (const descendant of accountDescendantCodes(accounts, added)) {
+      if (!availableCodes || availableCodes.has(descendant)) {
+        result.add(descendant);
+      }
+    }
+  }
+  if (removed) {
+    for (const descendant of accountDescendantCodes(accounts, removed)) {
+      result.delete(descendant);
+    }
+    const parentByCode = new Map(accounts.map((account) => [account.code, account.parentCode]));
+    let parent = parentByCode.get(removed) ?? null;
+    while (parent) {
+      result.delete(parent);
+      parent = parentByCode.get(parent) ?? null;
+    }
+  }
+  return [...result];
+}
+
+type AgingReportData = {
+  ledgerRows: ReportRow[];
+  agingRows: ReportRow[];
+  summaryFigures: Array<{ label: string; value: string }>;
+};
+
+function buildAgingReportData(
+  data: {
+    challans: Challan[];
+    accounts: Account[];
+    cheques: Cheque[];
+    vouchers: Voucher[];
+  },
+  asOfDate: string,
+  partyFilter: string,
+  selectedSalesChallans: string[],
+  selectedPurchaseChallans: string[],
+): AgingReportData {
+  const { challans, accounts, cheques, vouchers } = data;
+  const cutoff = asOfDate;
+  const onOrAfterStart = (date: string) => !cutoff || date >= cutoff;
+  const selectedPartyValues = parseMultiFilter(partyFilter);
+  const selectedPartyCodes = new Set<string>();
+  for (const code of selectedPartyValues) {
+    for (const descendant of accountDescendantCodes(accounts, code)) {
+      selectedPartyCodes.add(descendant);
+    }
+  }
+  const partyCodeSet = new Set<string>();
+  for (const code of selectedPartyCodes) partyCodeSet.add(code);
+  for (const account of accounts) {
+    if (account.openingBalance !== 0) partyCodeSet.add(account.code);
+  }
+  for (const challan of challans) {
+    if (onOrAfterStart(challan.date)) partyCodeSet.add(challan.party);
+  }
+  for (const voucher of vouchers) {
+    if (onOrAfterStart(voucher.date)) {
+      for (const line of voucher.lines) {
+        if (accounts.some((a) => a.code === line.accountCode)) {
+          partyCodeSet.add(line.accountCode);
+        }
+      }
+    }
+  }
+  const isClearedChequeEntry = (cheque: Cheque) =>
+    cheque.status === "CLEARED" &&
+    (cheque.direction === "PAYMENT" || cheque.direction === "RECEIPT") &&
+    Boolean(cheque.clearedDate);
+  for (const cheque of cheques) {
+    const activityDate = isClearedChequeEntry(cheque) ? cheque.clearedDate : cheque.date;
+    if (cheque.status !== "CLEARED" && onOrAfterStart(activityDate)) partyCodeSet.add(cheque.party);
+    if (isClearedChequeEntry(cheque) && onOrAfterStart(cheque.clearedDate)) partyCodeSet.add(cheque.party);
+  }
+  const relevantParties = [...partyCodeSet]
+    .filter((code) => {
+      if (partyFilter) return selectedPartyCodes.has(code);
+      const acct = accounts.find((a) => a.code === code);
+      return Boolean(
+        challans.some((c) => c.party === code && onOrAfterStart(c.date)) ||
+        vouchers.some((voucher) => onOrAfterStart(voucher.date) && voucher.lines.some((line) => line.accountCode === code)) ||
+        cheques.some((cheque) =>
+          cheque.party === code &&
+          (isClearedChequeEntry(cheque)
+            ? onOrAfterStart(cheque.clearedDate)
+            : cheque.status !== "CLEARED" && onOrAfterStart(cheque.date)),
+        ) ||
+        (acct && acct.openingBalance !== 0),
+      );
+    })
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+
+  const ledgerRows: ReportRow[] = [];
+  const agingRows: ReportRow[] = [];
+  const salesFilterSet = new Set(selectedSalesChallans);
+  const purchaseFilterSet = new Set(selectedPurchaseChallans);
+  const hasBillFilter = salesFilterSet.size > 0 || purchaseFilterSet.size > 0;
+
+  let totalSales = 0;
+  let totalReceipts = 0;
+  let totalPurchases = 0;
+  let totalPayments = 0;
+  let totalUnclearedCheques = 0;
+
+  const accountName = (code: string) =>
+    accounts.find((a) => a.code === code)?.description ?? code;
+
+  const chequeRefMatches = (cheque: Cheque, ref?: string) =>
+    Boolean(ref) && (cheque.number === ref || (Boolean(cheque.checkNumber) && cheque.checkNumber === ref));
+  const findCheque = (voucher: Voucher, lineChequeNumber?: string) =>
+    cheques.find(
+      (c) =>
+        c.number === voucher.number ||
+        chequeRefMatches(c, voucher.chequeNumber) ||
+        chequeRefMatches(c, lineChequeNumber),
+    );
+  const voucherUsesCheque = (voucher: Voucher, cheque: Cheque) =>
+    [voucher.chequeNumber, ...voucher.lines.map((line) => line.chequeNumber)].some((ref) =>
+      chequeRefMatches(cheque, ref),
+    );
+  const chequeHasLinkedVoucher = (cheque: Cheque, partyCode: string) =>
+    vouchers.some(
+      (voucher) =>
+        voucher.lines.some((line) => line.accountCode === partyCode) &&
+        voucherUsesCheque(voucher, cheque),
+    );
+  const isUnclearChequeVoucherLine = (voucher: Voucher, line: Voucher["lines"][number]) => {
+    if (voucher.paymentMethod !== "CHEQUE" && line.paymentMethod !== "CHEQUE") return false;
+    const cheque = findCheque(voucher, line.chequeNumber);
+    return Boolean(cheque && cheque.status !== "CLEARED");
+  };
+
+  const documentRefLabel = (label: string, reference: string) =>
+    reference ? `${label} · ${reference}` : label;
+  const billRefLabel = (challan: Challan) =>
+    documentRefLabel(challan.type === "PURCHASE" ? "Purchase bill" : "Sale bill", challan.number);
+  const chequeRefLabel = (cheque: Cheque) =>
+    documentRefLabel(
+      cheque.direction === "PAYMENT" ? "Cheque payment" : "Cheque receipt",
+      cheque.number,
+    );
+  const voucherRefLabel = (
+    voucher: Voucher,
+    line: Voucher["lines"][number] | undefined,
+    challan?: Challan,
+  ) => {
+    if (challan) return billRefLabel(challan);
+    const paymentMethod =
+      line?.paymentMethod ||
+      voucher.paymentMethod ||
+      (line?.chequeNumber || voucher.chequeNumber ? "CHEQUE" : "CASH");
+    const isCheque = paymentMethod === "CHEQUE";
+    if (voucher.type === "RECEIPT") {
+      return documentRefLabel(isCheque ? "Cheque receipt" : "Cash receipt", voucher.number);
+    }
+    if (voucher.type === "PAYMENT") {
+      return documentRefLabel(isCheque ? "Cheque payment" : "Cash payment", voucher.number);
+    }
+    if (voucher.type === "JOURNAL VOUCHER") {
+      return documentRefLabel("Journal voucher", voucher.number);
+    }
+    return documentRefLabel("Voucher", voucher.number);
+  };
+
+  for (const partyCode of relevantParties) {
+    const partyAcct = accounts.find((a) => a.code === partyCode);
+    const opening =
+      partyAcct && partyAcct.openingBalance
+        ? (partyAcct.openingBalanceSide === "CREDIT" ? -1 : 1) * partyAcct.openingBalance
+        : 0;
+    const partyChallans = challans
+      .filter((c) => c.party === partyCode && onOrAfterStart(c.date))
+      .sort((a, b) => a.date.localeCompare(b.date) || a.number.localeCompare(b.number, undefined, { numeric: true }));
+
+    // Build chronological voucher lines for this party
+    const partyVouchers = vouchers
+      .filter((v) => onOrAfterStart(v.date) && v.lines.some((l) => l.accountCode === partyCode))
+      .sort((a, b) => a.date.localeCompare(b.date) || a.number.localeCompare(b.number, undefined, { numeric: true }));
+
+    if (relevantParties.length > 1) {
+      const headerLabel = `${accountName(partyCode)} (${partyCode})`;
+      ledgerRows.push({
+        __isAgingPartyHeader: 1,
+        Date: headerLabel,
+        Ref: "",
+        Chq: "",
+        "Chq Dt": "",
+        Dr: "",
+        Cr: "",
+        Balance: "",
+      });
+      agingRows.push({
+        __isAgingPartyHeader: 1,
+        Date: headerLabel,
+        Ref: "",
+        Chq: "",
+        "Chq Dt": "",
+        Dr: "",
+        Cr: "",
+        Balance: "",
+      });
+    }
+
+    const openingVouchers = cutoff ? vouchers.filter(
+      (voucher) => voucher.date < cutoff && voucher.lines.some((line) => line.accountCode === partyCode),
+    ) : [];
+    const openingVoucherTotal = openingVouchers.reduce(
+      (total, voucher) => total + voucher.lines
+        .filter((line) => line.accountCode === partyCode && !isUnclearChequeVoucherLine(voucher, line))
+        .reduce((lineTotal, line) => lineTotal + (line.debit || 0) - (line.credit || 0), 0),
+      0,
+    );
+    const linkedChallanNumbers = new Set(
+      openingVouchers.flatMap((voucher) => [voucher.sourceChallan, voucher.reference].filter(Boolean)),
+    );
+    const openingChallanTotal = cutoff ? challans
+      .filter((challan) =>
+        challan.party === partyCode && challan.date < cutoff &&
+        !challan.voucherNumber && !linkedChallanNumbers.has(challan.number),
+      )
+      .reduce((total, challan) => total + (challan.type === "PURCHASE" ? -challan.total : challan.total), 0) : 0;
+    const openingClearedChequeTotal = cutoff ? cheques
+      .filter(
+        (cheque) =>
+          cheque.party === partyCode &&
+          isClearedChequeEntry(cheque) &&
+          cheque.clearedDate < cutoff &&
+          !chequeHasLinkedVoucher(cheque, partyCode),
+      )
+      .reduce((total, cheque) => total + (cheque.direction === "PAYMENT" ? cheque.amount : -cheque.amount), 0) : 0;
+    const agingOpening = opening + openingVoucherTotal + openingChallanTotal + openingClearedChequeTotal;
+    let runningBalance = agingOpening;
+    if (Math.abs(agingOpening) > 1e-8) {
+      const openingRow: ReportRow = {
+        __isAgingOpeningRow: 1,
+        Date: "",
+        Ref: "Opening balance",
+        Chq: "",
+        "Chq Dt": "",
+        Dr: agingOpening > 0 ? agingOpening : "",
+        Cr: agingOpening < 0 ? Math.abs(agingOpening) : "",
+        Balance: agingOpening,
+      };
+      ledgerRows.push(openingRow);
+      agingRows.push(openingRow);
+    }
+
+    type SettlementEntry = {
+      voucher?: Voucher;
+      date: string;
+      ref: string;
+      chq: string;
+      chqDt: string;
+      amount: number;
+      remaining: number;
+      explicitAllocations: Map<string, number>;
+    };
+
+    const receiptEntries: SettlementEntry[] = [];
+    const paymentEntries: SettlementEntry[] = [];
+    const unclearChequeEntries: Array<{ date: string; ref: string; chq: string; chqDt: string; amount: number; direction: "PAYMENT" | "RECEIPT" }> = [];
+    const listedUnclearCheques = new Set<string>();
+    const otherEntries: Array<{
+      date: string;
+      ref: string;
+      chq: string;
+      chqDt: string;
+      dr: number;
+      cr: number;
+    }> = [];
+
+    for (const voucher of partyVouchers) {
+      const challan = partyChallans.find(
+        (c) =>
+          c.voucherNumber === voucher.number ||
+          voucher.sourceChallan === c.number ||
+          voucher.reference === c.number,
+      );
+      for (const line of voucher.lines) {
+        if (line.accountCode !== partyCode) continue;
+        const dr = line.debit || 0;
+        const cr = line.credit || 0;
+        runningBalance += dr - cr;
+        const cheque = findCheque(voucher, line.chequeNumber);
+        const chq = cheque?.checkNumber || line.chequeNumber || voucher.chequeNumber || "";
+        const chqDt = cheque?.date ?? "";
+        const ref = voucherRefLabel(voucher, line, challan);
+        const isUnclearCheque = isUnclearChequeVoucherLine(voucher, line);
+
+        ledgerRows.push({
+          Date: voucher.date,
+          Ref: ref,
+          Chq: chq,
+          "Chq Dt": chqDt,
+          Dr: dr || "",
+          Cr: cr || "",
+          Balance: runningBalance,
+        });
+
+        if (isUnclearCheque) {
+          if (cheque) listedUnclearCheques.add(cheque.number);
+          unclearChequeEntries.push({
+            date: voucher.date,
+            ref,
+            chq,
+            chqDt,
+            amount: cheque?.amount ?? Math.max(dr, cr),
+            direction: voucher.type === "PAYMENT" ? "PAYMENT" : "RECEIPT",
+          });
+        }
+
+        if (!isUnclearCheque && !challan && voucher.type === "RECEIPT" && cr > 0) {
+          const explicit = new Map<string, number>();
+          for (const alloc of voucher.allocations ?? []) {
+            if (alloc.allocatedAmount > 0) {
+              explicit.set(alloc.challanNumber, (explicit.get(alloc.challanNumber) ?? 0) + alloc.allocatedAmount);
+            }
+          }
+          receiptEntries.push({
+            voucher,
+            date: voucher.date,
+            ref,
+            chq,
+            chqDt,
+            amount: cr,
+            remaining: cr,
+            explicitAllocations: explicit,
+          });
+          totalReceipts += cr;
+        } else if (!isUnclearCheque && !challan && voucher.type === "PAYMENT" && dr > 0) {
+          const explicit = new Map<string, number>();
+          for (const alloc of voucher.allocations ?? []) {
+            if (alloc.allocatedAmount > 0) {
+              explicit.set(alloc.challanNumber, (explicit.get(alloc.challanNumber) ?? 0) + alloc.allocatedAmount);
+            }
+          }
+          paymentEntries.push({
+            voucher,
+            date: voucher.date,
+            ref,
+            chq,
+            chqDt,
+            amount: dr,
+            remaining: dr,
+            explicitAllocations: explicit,
+          });
+          totalPayments += dr;
+        } else if (!isUnclearCheque && !challan) {
+          otherEntries.push({ date: voucher.date, ref, chq, chqDt, dr, cr });
+        }
+      }
+    }
+
+    for (const cheque of cheques) {
+      if (cheque.party !== partyCode || cheque.status === "CLEARED" || !onOrAfterStart(cheque.date)) continue;
+      if (listedUnclearCheques.has(cheque.number)) continue;
+      unclearChequeEntries.push({
+        date: cheque.date,
+        ref: chequeRefLabel(cheque),
+        chq: cheque.checkNumber,
+        chqDt: cheque.date,
+        amount: cheque.amount,
+        direction: cheque.direction === "PAYMENT" ? "PAYMENT" : "RECEIPT",
+      });
+    }
+
+    for (const cheque of cheques) {
+      if (
+        cheque.party !== partyCode ||
+        !isClearedChequeEntry(cheque) ||
+        !onOrAfterStart(cheque.clearedDate) ||
+        chequeHasLinkedVoucher(cheque, partyCode)
+      ) continue;
+      const entry: SettlementEntry = {
+        date: cheque.clearedDate,
+        ref: chequeRefLabel(cheque),
+        chq: cheque.checkNumber || cheque.number,
+        chqDt: cheque.clearedDate,
+        amount: cheque.amount,
+        remaining: cheque.amount,
+        explicitAllocations: new Map(),
+      };
+      if (cheque.direction === "RECEIPT") {
+        receiptEntries.push(entry);
+        totalReceipts += cheque.amount;
+      } else {
+        paymentEntries.push(entry);
+        totalPayments += cheque.amount;
+      }
+    }
+
+    // Build Aging allocations for Sales bills vs Receipts, and Purchase bills vs Payments
+    type BillBucket = {
+      challan: Challan;
+      remaining: number;
+      settlements: Array<{
+        date: string;
+        ref: string;
+        chq: string;
+        chqDt: string;
+        amount: number;
+        balanceAfter: number;
+      }>;
+    };
+
+    const saleBuckets: BillBucket[] = partyChallans
+      .filter((c) => c.type === "SALE")
+      .map((challan) => {
+        totalSales += challan.total;
+        return { challan, remaining: challan.total, settlements: [] };
+      });
+    const purchaseBuckets: BillBucket[] = partyChallans
+      .filter((c) => c.type === "PURCHASE")
+      .map((challan) => {
+        totalPurchases += challan.total;
+        return { challan, remaining: challan.total, settlements: [] };
+      });
+
+    const allocateSettlements = (buckets: BillBucket[], entries: SettlementEntry[]) => {
+      // 1. Honor explicit allocations first
+      for (const entry of entries) {
+        for (const bucket of buckets) {
+          if (entry.remaining <= 0 || bucket.remaining <= 0) continue;
+          const explicit = entry.explicitAllocations.get(bucket.challan.number) ?? 0;
+          if (explicit <= 0) continue;
+          const applied = Math.min(explicit, entry.remaining, bucket.remaining);
+          if (applied > 0) {
+            bucket.remaining -= applied;
+            entry.remaining -= applied;
+            bucket.settlements.push({
+              date: entry.date,
+              ref: entry.ref,
+              chq: entry.chq,
+              chqDt: entry.chqDt,
+              amount: applied,
+              balanceAfter: bucket.remaining,
+            });
+          }
+        }
+      }
+      // 2. FIFO allocation for any remaining settlement amount
+      for (const entry of entries) {
+        for (const bucket of buckets) {
+          if (entry.remaining <= 0) break;
+          if (bucket.remaining <= 0) continue;
+          const applied = Math.min(entry.remaining, bucket.remaining);
+          if (applied > 0) {
+            bucket.remaining -= applied;
+            entry.remaining -= applied;
+            bucket.settlements.push({
+              date: entry.date,
+              ref: entry.ref,
+              chq: entry.chq,
+              chqDt: entry.chqDt,
+              amount: applied,
+              balanceAfter: bucket.remaining,
+            });
+          }
+        }
+      }
+    };
+
+    allocateSettlements(saleBuckets, receiptEntries);
+    allocateSettlements(purchaseBuckets, paymentEntries);
+
+    const visibleSaleBuckets = hasBillFilter
+      ? saleBuckets.filter((b) => salesFilterSet.has(b.challan.number))
+      : saleBuckets;
+    const visiblePurchaseBuckets = hasBillFilter
+      ? purchaseBuckets.filter((b) => purchaseFilterSet.has(b.challan.number))
+      : purchaseBuckets;
+
+    let agingRunningNet = agingOpening;
+    for (const bucket of visibleSaleBuckets) {
+      agingRunningNet += bucket.challan.total;
+      agingRows.push({
+        __isAgingBillRow: 1,
+        Date: bucket.challan.date,
+        Ref: billRefLabel(bucket.challan),
+        Chq: "",
+        "Chq Dt": "",
+        Dr: bucket.challan.total,
+        Cr: "",
+        Balance: agingRunningNet,
+      });
+      for (const settlement of bucket.settlements) {
+        agingRunningNet -= settlement.amount;
+        agingRows.push({
+          __isAgingSettlementRow: 1,
+          __isCashReceipt: 1,
+          __isSettled: settlement.balanceAfter === 0 ? 1 : 0,
+          Date: settlement.date,
+          Ref: settlement.ref,
+          Chq: settlement.chq,
+          "Chq Dt": settlement.chqDt,
+          Dr: "",
+          Cr: settlement.amount,
+          Balance: agingRunningNet,
+        });
+      }
+    }
+
+    for (const bucket of visiblePurchaseBuckets) {
+      const isMixedUnallocatedPurchase =
+        visibleSaleBuckets.length > 0 && bucket.settlements.length === 0;
+      if (isMixedUnallocatedPurchase) {
+        agingRunningNet -= bucket.challan.total;
+        agingRows.push({
+          __isAgingBillRow: 1,
+          Date: bucket.challan.date,
+          Ref: billRefLabel(bucket.challan),
+          Chq: "",
+          "Chq Dt": "",
+          Dr: "",
+          Cr: bucket.challan.total,
+          Balance: agingRunningNet,
+        });
+      } else {
+        agingRows.push({
+          __isAgingBillRow: 1,
+          Date: bucket.challan.date,
+          Ref: billRefLabel(bucket.challan),
+          Chq: "",
+          "Chq Dt": "",
+          Dr: "",
+          Cr: bucket.challan.total,
+          Balance: agingRunningNet,
+        });
+        for (const settlement of bucket.settlements) {
+          agingRows.push({
+            __isAgingSettlementRow: 1,
+            __isSettled: settlement.balanceAfter === 0 ? 1 : 0,
+            Date: settlement.date,
+            Ref: settlement.ref,
+            Chq: settlement.chq,
+            "Chq Dt": settlement.chqDt,
+            Dr: settlement.amount,
+            Cr: "",
+            Balance: agingRunningNet,
+          });
+        }
+      }
+    }
+
+    if (!hasBillFilter) {
+      for (const entry of receiptEntries) {
+        if (entry.remaining > 0) {
+          agingRunningNet -= entry.remaining;
+          agingRows.push({
+            __isCashReceipt: 1,
+            Date: entry.date,
+            Ref: entry.ref,
+            Chq: entry.chq,
+            "Chq Dt": entry.chqDt,
+            Dr: "",
+            Cr: entry.remaining,
+            Balance: agingRunningNet,
+          });
+        }
+      }
+      for (const entry of paymentEntries) {
+        if (entry.remaining > 0) {
+          agingRunningNet += entry.remaining;
+          agingRows.push({
+            Date: entry.date,
+            Ref: entry.ref,
+            Chq: entry.chq,
+            "Chq Dt": entry.chqDt,
+            Dr: entry.remaining,
+            Cr: "",
+            Balance: agingRunningNet,
+          });
+        }
+      }
+      for (const entry of otherEntries) {
+        agingRunningNet += entry.dr - entry.cr;
+        agingRows.push({
+          Date: entry.date,
+          Ref: entry.ref,
+          Chq: entry.chq,
+          "Chq Dt": entry.chqDt,
+          Dr: entry.dr || "",
+          Cr: entry.cr || "",
+          Balance: agingRunningNet,
+        });
+      }
+    }
+
+    for (const entry of unclearChequeEntries) {
+      totalUnclearedCheques += entry.amount;
+    }
+  }
+
+  const summaryFigures = [
+    { label: "Total Sales", value: money(totalSales) },
+    { label: "Total Receipts", value: money(totalReceipts) },
+    { label: "Total Purchases", value: money(totalPurchases) },
+    { label: "Total Payments", value: money(totalPayments) },
+    { label: "Net Balance", value: money((totalSales - totalPayments) - (totalReceipts - totalPurchases)) },
+    { label: "Uncleared Cheques", value: money(totalUnclearedCheques) },
+  ];
+
+  return { ledgerRows, agingRows, summaryFigures };
+}
+
 const REPORT_COLUMNS: Record<string, string[]> = {
   "Purchase Challan Profitability": ["Sale Bill #", "Party", "Item Code", "Description", "Qty", "Cost Price", "Sale Price", "Amount", "Balance Qty", "Balance Amount"],
   "Yearly Report": ["Month", "Total", "Monthly"],
-  "Aging Report": ["Party", "Total", "Paid", "Remaining"],
+  "Aging Report": ["Date", "Ref", "Chq", "Chq Dt", "Dr", "Cr", "Balance"],
   "Account Activity Summary": [
     "A/C Code",
     "Description",
@@ -468,6 +1169,7 @@ export function ReportsPage({
   items,
   accounts,
   movements,
+  pendingGoods,
   cheques,
   vouchers,
   company,
@@ -483,6 +1185,7 @@ export function ReportsPage({
   items: Item[];
   accounts: Account[];
   movements: StockMovement[];
+  pendingGoods: PendingGood[];
   cheques: Cheque[];
   vouchers: Voucher[];
   company: CompanyProfile | null;
@@ -504,6 +1207,10 @@ export function ReportsPage({
   const [brandFilter, setBrandFilter] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("");
   const [challanFilter, setChallanFilter] = useState("");
+  const [salesChallansFilter, setSalesChallansFilter] = useState<string[]>([]);
+  const [purchaseChallansFilter, setPurchaseChallansFilter] = useState<string[]>([]);
+  const [appliedSalesChallans, setAppliedSalesChallans] = useState<string[]>([]);
+  const [appliedPurchaseChallans, setAppliedPurchaseChallans] = useState<string[]>([]);
   const [collapsedTrialAccounts, setCollapsedTrialAccounts] = useState<Set<string>>(
     () => new Set(),
   );
@@ -537,7 +1244,17 @@ export function ReportsPage({
   const [nativeReport, setNativeReport] = useState<{ key: string; result: OfficeReportResult } | null>(null);
   const nativeReportKey = JSON.stringify([reportName, appliedCriteria]);
   useEffect(() => {
-    if (!appliedCriteria || reportName === "Purchase Challan Profitability" || !("__TAURI_INTERNALS__" in window)) {
+    const hasMulti = appliedCriteria
+      ? [
+          appliedCriteria.party,
+          appliedCriteria.account,
+          appliedCriteria.item,
+          appliedCriteria.location,
+          appliedCriteria.brand,
+          appliedCriteria.category,
+        ].some((val) => val.includes(MULTI_FILTER_SEP))
+      : false;
+    if (!appliedCriteria || reportName === "Purchase Challan Profitability" || reportName === "Aging Report" || hasMulti || !("__TAURI_INTERNALS__" in window)) {
       setNativeReport(null);
       return;
     }
@@ -615,28 +1332,32 @@ export function ReportsPage({
       ...stockReportLines.map((line) => line.brand),
     ].filter(Boolean)),
   ].sort((a, b) => a.localeCompare(b));
+  const draftBrandSet = new Set(parseMultiFilter(brandFilter));
+  const draftCategorySet = new Set(parseMultiFilter(categoryFilter));
   const stockReportCategories = [
     ...new Set([
-      ...(!brandFilter ? itemAttributes.categories.map((category) => category.trim()) : []),
+      ...(draftBrandSet.size === 0 ? itemAttributes.categories.map((category) => category.trim()) : []),
       ...stockReportLines
-        .filter((line) => !brandFilter || line.brand === brandFilter)
+        .filter((line) => draftBrandSet.size === 0 || draftBrandSet.has(line.brand))
         .map((line) => line.category),
     ].filter(Boolean)),
   ].sort((a, b) => a.localeCompare(b));
   const stockReportItemCodes = new Set(
     stockReportLines
       .filter((line) =>
-        (!brandFilter || line.brand === brandFilter) &&
-        (!categoryFilter || line.category === categoryFilter),
+        (draftBrandSet.size === 0 || draftBrandSet.has(line.brand)) &&
+        (draftCategorySet.size === 0 || draftCategorySet.has(line.category)),
       )
       .map((line) => line.itemCode),
   );
   const [printPreviewOpen, setPrintPreviewOpen] = useState(false);
   const [printVariant, setPrintVariant] = useState<"standard" | "quantity-only">("standard");
   const [pdfExporting, setPdfExporting] = useState(false);
+  const [screenRowOrder, setScreenRowOrder] = useState<string[] | null>(null);
   const isAsOfReport = AS_OF_REPORTS.includes(reportName);
   const isChallanRegister = reportName === "Party Wise Item Detail";
   const isPurchaseChallanProfitability = reportName === "Purchase Challan Profitability";
+  const isAgingReport = reportName === "Aging Report";
   const isSalesProfitReport = reportName === "Sales Profitability Report";
   const isAccountActivityReport = reportName === "Account Activity Summary";
   const isStockLedgerReport =
@@ -649,6 +1370,7 @@ export function ReportsPage({
     isChallanRegister ||
     isSalesProfitReport ||
     isPurchaseChallanProfitability ||
+    isAgingReport ||
     isAccountActivityReport ||
     isYearlyReport;
   // Every report preview uses the compact table style so wide ledgers stay readable.
@@ -664,7 +1386,7 @@ export function ReportsPage({
         ? []
         : buildReport(
             reportName,
-            { challans, items, accounts, movements, cheques, vouchers },
+            { challans, items, accounts, movements, pendingGoods, cheques, vouchers },
             fromDate,
             toDate,
             appliedCriteria.filter,
@@ -682,6 +1404,7 @@ export function ReportsPage({
       items,
       accounts,
       movements,
+      pendingGoods,
       cheques,
       vouchers,
       fromDate,
@@ -691,9 +1414,24 @@ export function ReportsPage({
       invalidDateRange,
     ],
   );
-  const rows: ReportRow[] = nativeReport?.key === nativeReportKey
-    ? nativeReport.result.rows.map((row) => Object.fromEntries(Object.entries(row).map(([key, value]) => [key, value ?? ""])))
-    : fallbackRows;
+  const agingReportData = useMemo(
+    () =>
+      isAgingReport && appliedCriteria
+        ? buildAgingReportData(
+            { challans, accounts, cheques, vouchers },
+            appliedCriteria.to,
+            appliedCriteria.party,
+            appliedSalesChallans,
+            appliedPurchaseChallans,
+          )
+        : null,
+    [isAgingReport, appliedCriteria, challans, accounts, cheques, vouchers, toDate, appliedSalesChallans, appliedPurchaseChallans],
+  );
+  const rows: ReportRow[] = agingReportData
+    ? agingReportData.agingRows
+    : nativeReport?.key === nativeReportKey
+      ? nativeReport.result.rows.map((row) => Object.fromEntries(Object.entries(row).map(([key, value]) => [key, value ?? ""])))
+      : fallbackRows;
   useEffect(() => {
     setCollapsedTrialAccounts(new Set());
   }, [appliedCriteria, reportName]);
@@ -708,17 +1446,40 @@ export function ReportsPage({
           sensitivity: "base",
         }),
     );
-    return [
-      { value: "", label: "All accounts" },
-      ...buildAccountHierarchy(orderedAccounts).map(
-        ({ account, depth }) => ({
-          value: account.code,
-          label: `${account.description} — ${account.code}`,
-          depth,
-        }),
-      ),
-    ];
+    return buildAccountHierarchy(orderedAccounts).map(
+      ({ account, depth }) => ({
+        value: account.code,
+        label: `${account.description} — ${account.code}`,
+        depth,
+      }),
+    );
   }, [accounts]);
+  const partyFilterOptions = useMemo(() => {
+    const filteredAccounts =
+      reportName === "Party Ledger" || reportName === "Aging Report"
+        ? accounts
+        : accounts.filter(
+            (account) =>
+              partyCodesForFilter(accounts, account) ||
+              challans.some((challan) => challan.party === account.code) ||
+              cheques.some((cheque) => cheque.party === account.code),
+          );
+    const orderedAccounts = [...filteredAccounts].sort(
+      (a, b) =>
+        a.code.localeCompare(b.code, undefined, {
+          numeric: true,
+          sensitivity: "base",
+        }) ||
+        a.description.localeCompare(b.description, undefined, {
+          sensitivity: "base",
+        }),
+    );
+    return buildAccountHierarchy(orderedAccounts).map(({ account, depth }) => ({
+      value: account.code,
+      label: `${account.description} — ${account.code}`,
+      depth,
+    }));
+  }, [accounts, challans, cheques, reportName]);
   const trialBalanceTreeRows = useMemo(
     () =>
       reportName === "Trial Balance"
@@ -726,11 +1487,24 @@ export function ReportsPage({
         : null,
     [reportName, accounts, rows],
   );
+  // When one account branch is selected, the summary section carries the final
+  // totals so the table does not repeat a total row.
+  const showTrialBalanceTableTotals = !appliedCriteria?.account;
+  const trialBalanceDisplayTreeRows = useMemo(
+    () =>
+      trialBalanceTreeRows
+        ? addTrialBalanceParentTotals(
+            trialBalanceTreeRows,
+            showTrialBalanceTableTotals,
+          )
+        : null,
+    [trialBalanceTreeRows, showTrialBalanceTableTotals],
+  );
   const trialBalanceScreenRows = useMemo(() => {
-    if (!trialBalanceTreeRows) return null;
+    if (!trialBalanceDisplayTreeRows) return null;
     const hidden = new Set<string>();
     const visible: ReportRow[] = [];
-    for (const row of trialBalanceTreeRows) {
+    for (const row of trialBalanceDisplayTreeRows) {
       if (typeof row.__depth !== "number") {
         visible.push(row);
         continue;
@@ -749,7 +1523,7 @@ export function ReportsPage({
       }
     }
     return visible;
-  }, [trialBalanceTreeRows, collapsedTrialAccounts]);
+  }, [trialBalanceDisplayTreeRows, collapsedTrialAccounts]);
   const columns = (isSalesProfitReport || isPurchaseChallanProfitability || isYearlyReport
     ? [...REPORT_COLUMNS[reportName]]
     : nativeReport?.key === nativeReportKey
@@ -804,9 +1578,15 @@ export function ReportsPage({
   }
   const isNumericColumn = (column: string) =>
     rows.some((row) => typeof row[column] === "number") ||
-    /amount|balance|debit|credit|quantity|\bqty\b|cost price|rate|purchase|sale|total|receipt|payment|days outstanding|current|days|^lines$|^cost$/i.test(column);
+    /amount|balance|debit|credit|\bdr\b|\bcr\b|quantity|\bqty\b|cost price|rate|purchase|sale|total|receipt|payment|days outstanding|current|days|^lines$|^cost$/i.test(column);
   const formatValue = (column: string, value: number) => {
-    if (reportName === "Party Ledger" && Math.abs(value) < 1e-8) return "—";
+    if (
+      (reportName === "Party Ledger" ||
+        (reportName === "Trial Balance" &&
+          TRIAL_BALANCE_TOTAL_COLUMNS.includes(column as (typeof TRIAL_BALANCE_TOTAL_COLUMNS)[number]))) &&
+      Math.abs(value) < 1e-8
+    )
+      return "—";
     const stockBalance =
       [
         "Stock Ledger",
@@ -834,20 +1614,34 @@ export function ReportsPage({
         }
         return formatQuantity(value);
       }
-      return new Intl.NumberFormat(undefined, {
+      return new Intl.NumberFormat("en-US", {
         maximumFractionDigits: 0,
       }).format(value);
     }
-    if (column === "Discount %") return new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(value);
+    if (column === "Discount %") return new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 }).format(value);
     return money(value);
   };
   const formatPercent = (value: number) =>
     value < 0 ? `(${Math.abs(value).toFixed(2)}%)` : `${value.toFixed(2)}%`;
+  const trialBalanceSummaryFigures =
+    reportName === "Trial Balance"
+      ? TRIAL_BALANCE_TOTAL_COLUMNS.map((column) => {
+          const total = rows
+            .filter(
+              (row) =>
+                typeof row.__accountCode === "string" && row.__accountCode,
+            )
+            .reduce(
+              (sum, row) =>
+                sum +
+                (typeof row[column] === "number" ? (row[column] as number) : 0),
+              0,
+            );
+          return { label: column, value: formatValue(column, total) };
+        })
+      : [];
   const selectedParty = accounts.find(
     (account) => account.code === appliedCriteria?.party,
-  );
-  const selectedAccount = accounts.find(
-    (account) => account.code === appliedCriteria?.account,
   );
   const selectedItem = items.find(
     (item) => item.code === appliedCriteria?.item,
@@ -1015,10 +1809,42 @@ export function ReportsPage({
       ];
     }
     if (reportName === "Party Ledger") {
+      const ledgerPartyCodes = new Set<string>();
+      const selectedLedgerParties = parseMultiFilter(appliedCriteria?.party ?? "");
+      if (selectedLedgerParties.length) {
+        for (const code of selectedLedgerParties) {
+          for (const descendant of accountDescendantCodes(accounts, code)) {
+            ledgerPartyCodes.add(descendant);
+          }
+        }
+      } else {
+        for (const row of rows) {
+          if (typeof row.__partyCode === "string" && row.__partyCode) {
+            ledgerPartyCodes.add(row.__partyCode);
+          }
+        }
+      }
+      const matchesLedgerParty = (party: string) => {
+        const trimmed = party.trim();
+        const bare = trimmed.replace(/^Party:\s*/i, "");
+        return (
+          ledgerPartyCodes.has(trimmed) ||
+          ledgerPartyCodes.has(bare) ||
+          ledgerPartyCodes.has(`Party: ${bare}`)
+        );
+      };
+      const unclearedChequeAmount = cheques
+        .filter(
+          (cheque) =>
+            cheque.status.trim().toUpperCase() === "PENDING" &&
+            matchesLedgerParty(cheque.party),
+        )
+        .reduce((total, cheque) => total + Number(cheque.amount ?? 0), 0);
       return [
         { label: "Debit", value: sum("Debit", ledgerRows) },
         { label: "Credit", value: sum("Credit", ledgerRows) },
         { label: "Final Balance", value: [...endingBalances.values()].reduce((total, value) => total + value, 0) },
+        { label: "Uncleared Cheques", value: unclearedChequeAmount },
       ];
     }
     return [
@@ -1115,12 +1941,62 @@ export function ReportsPage({
           return result;
         })()
       : trialBalanceScreenRows ?? rows;
+  const orderedScreenRows = (() => {
+    if (!screenRowOrder?.length || !screenRows.length) return screenRows;
+    const byKey = new Map(screenRows.map((row, index) => [String(index), row]));
+    const ordered: ReportRow[] = [];
+    for (const key of screenRowOrder) {
+      const row = byKey.get(key);
+      if (!row) continue;
+      ordered.push(row);
+      byKey.delete(key);
+    }
+    for (const row of byKey.values()) ordered.push(row);
+    return ordered;
+  })();
+  const secondTrialBalanceMainParentIndex = (() => {
+    if (reportName !== "Trial Balance") return -1;
+    let mainParents = 0;
+    for (let index = 0; index < screenRows.length; index += 1) {
+      const row = screenRows[index];
+      if (
+        typeof row.__depth === "number" &&
+        row.__depth === 0 &&
+        !row.__isTrialBalanceParentTotal
+      ) {
+        mainParents += 1;
+        if (mainParents === 2) return index;
+      }
+    }
+    return -1;
+  })();
+  const trialBalanceRowClassName = (row: ReportRow, index: number) => {
+    if (reportName !== "Trial Balance") return "";
+    const classes: string[] = [];
+    if (
+      row.__isTrialBalanceParentTotal ||
+      (typeof row.__depth !== "number" && row.Account === "Total")
+    ) {
+      classes.push("trial-balance-total-row");
+    }
+    if (
+      typeof row.__depth === "number" &&
+      row.__depth === 0 &&
+      !row.__isTrialBalanceParentTotal &&
+      secondTrialBalanceMainParentIndex >= 0 &&
+      index >= secondTrialBalanceMainParentIndex
+    ) {
+      classes.push("trial-balance-parent-break");
+    }
+    if (Number(row.__hasChildren) > 0 && !trialBalanceRowHasValues(row)) {
+      classes.push("trial-balance-blank-parent");
+    }
+    return classes.join(" ");
+  };
   const printSourceRows =
-    reportName === "Trial Balance" && trialBalanceTreeRows
-      ? trialBalanceTreeRows
-      : reportName === "Stock Ledger" || reportName === "Party Wise Item Detail" || isAccountActivityReport
-        ? screenRows
-        : rows;
+    reportName === "Trial Balance" && trialBalanceDisplayTreeRows
+      ? trialBalanceDisplayTreeRows
+      : orderedScreenRows;
   const yearlySelectedRow = isYearlyReport
     ? rows.find((row) => String(row.__month ?? "") === yearlySelectedMonth) ??
       rows.find((row) => String(row.Month ?? "") === formatReportMonth(yearlySelectedMonth))
@@ -1281,35 +2157,26 @@ export function ReportsPage({
           ["Total:", "", "", "", formatValue("Qty", purchaseReportTotals.soldQty), "", formatValue("Amount", purchaseReportTotals.sold)],
         ];
       })()
-    : reportName === "Stock Valuation Summary" && rows.length
+    : reportName === "Stock Valuation Summary" && orderedScreenRows.length
     ? (() => {
         const printRows: string[][] = [];
-        const itemGroups = new Map<string, ReportRow[]>();
-        for (const row of rows) {
-          const key = `${row.Brand ?? ""}\u0000${row.Category ?? ""}\u0000${row.Item ?? ""}`;
-          itemGroups.set(key, [...(itemGroups.get(key) ?? []), row]);
-        }
-        for (const group of itemGroups.values()) {
-          group.forEach((row, index) => {
-            printRows.push(printableColumns.map((column) => {
-              if (index > 0 && ["Brand", "Category", "Item"].includes(column)) return "";
-              const value = row[column];
-              if (column === "Discount %" && typeof value === "number") return `${formatValue(column, value)}%`;
-              return typeof value === "number" ? formatValue(column, value) : String(value ?? "");
+        for (const row of orderedScreenRows) {
+          if (row.__isTotalRow) {
+            printRows.push(printableColumns.map((column, index) => {
+              if (index === 0) return "Item Total:";
+              if (column === "Quantity") return formatValue(column, Number(row.Quantity ?? 0));
+              if (column === "Cost") return formatValue(column, Number(row.Cost ?? 0));
+              if (column === "Amount") return formatValue(column, Number(row.Amount ?? 0));
+              if (column === "Discount %") return `${formatValue(column, Number(row["Discount %"] ?? 0))}%`;
+              return "";
             }));
-          });
-          const quantity = group.reduce((sum, row) => sum + Number(row.Quantity ?? 0), 0);
-          const amount = group.reduce((sum, row) => sum + Number(row.Amount ?? 0), 0);
-          const listValue = group.reduce((sum, row) => sum + Number(row.Quantity ?? 0) * Number(row["Rate list"] ?? 0), 0);
-          const subtotal = printableColumns.map((column, index) => {
-            if (index === 0) return "Item Total:";
-            if (column === "Quantity") return formatValue(column, quantity);
-            if (column === "Cost") return formatValue(column, quantity ? amount / quantity : 0);
-            if (column === "Amount") return formatValue(column, amount);
-            if (column === "Discount %") return `${formatValue(column, listValue ? ((listValue - amount) * 100) / listValue : 0)}%`;
-            return "";
-          });
-          printRows.push(subtotal);
+            continue;
+          }
+          printRows.push(printableColumns.map((column) => {
+            const value = row[column];
+            if (column === "Discount %" && typeof value === "number") return `${formatValue(column, value)}%`;
+            return typeof value === "number" ? formatValue(column, value) : String(value ?? "");
+          }));
         }
         return printRows;
       })()
@@ -1322,9 +2189,16 @@ export function ReportsPage({
           }
           const value = row[column];
           if (reportName === "Trial Balance" && column === "Account") {
-            const depth = typeof row.__depth === "number" ? Math.max(0, row.__depth) : 0;
-            const label = typeof value === "number" ? formatValue(column, value) : String(value ?? "");
-            return `${"\u00A0".repeat(depth * 2)}${label}`;
+            return typeof value === "number" ? formatValue(column, value) : String(value ?? "");
+          }
+          if (
+            reportName === "Trial Balance" &&
+            !row.__isTrialBalanceParentTotal &&
+            row.Account !== "Total" &&
+            typeof value === "number" &&
+            value === 0
+          ) {
+            return "—";
           }
           if (
             (["Stock Ledger Item Wise", "Stock Valuation Summary"].includes(reportName) && column === "Discount %" || ["Party Wise Item Detail", "Sales Profitability Report"].includes(reportName) && column.endsWith("%")) &&
@@ -1349,7 +2223,74 @@ export function ReportsPage({
         return figureRow;
       }, {})
     : null;
-  const printRows = basePrintRows;
+  const trialBalancePrint =
+    reportName === "Trial Balance" && trialBalanceDisplayTreeRows && printSourceRows.length > 0
+      ? (() => {
+          let mainParents = 0;
+          const rowsOut: string[][] = [];
+          const classNamesOut: string[] = [];
+          printSourceRows.forEach((row, index) => {
+            const depth = typeof row.__depth === "number" ? Math.max(0, row.__depth) : null;
+            const hasChildren = Number(row.__hasChildren) > 0;
+            const isMainParent = depth === 0 && !row.__isTrialBalanceParentTotal;
+            if (isMainParent) {
+              mainParents += 1;
+              if (mainParents >= 2) {
+                rowsOut.push(printableColumns.map(() => ""));
+                classNamesOut.push("trial-balance-print-break-row");
+              }
+            }
+            rowsOut.push(basePrintRows[index] ?? []);
+            const classes: string[] = [];
+            if (depth !== null) {
+              classes.push(`trial-balance-print-depth-${depth}`);
+            }
+            if (hasChildren) {
+              classes.push("trial-balance-print-has-children");
+              if (!trialBalanceRowHasValues(row)) {
+                classes.push("trial-balance-print-blank-parent");
+              }
+            }
+            if (isMainParent) {
+              classes.push("trial-balance-print-main-parent");
+              if (mainParents >= 2) {
+                classes.push("trial-balance-print-parent-break");
+              }
+            }
+            if (
+              row.__isTrialBalanceParentTotal ||
+              (depth === null && row.Account === "Total")
+            ) {
+              classes.push("trial-balance-print-total");
+            }
+            classNamesOut.push(classes.join(" "));
+          });
+          return { rows: rowsOut, rowClassNames: classNamesOut };
+        })()
+      : null;
+  const printRows = isAgingReport && agingReportData
+    ? agingReportData.agingRows.map((row) =>
+          printableColumns.map((column) => {
+            const value = row[column];
+            if (typeof value === "number") return formatValue(column, value);
+            return String(value ?? "");
+          }),
+        )
+    : trialBalancePrint
+      ? trialBalancePrint.rows
+      : basePrintRows;
+  const printRowClassNames = isAgingReport && agingReportData
+    ? agingReportData.agingRows.map((row) =>
+          [
+            row.__isAgingPartyHeader ? "aging-print-party-header" : "",
+            row.__isAgingBillRow ? "aging-print-bill-row" : "",
+            row.__isAgingSettlementRow ? "aging-print-settlement-row" : "",
+            row.__isSettled && !row.__isCashReceipt ? "aging-print-settled-row" : "",
+          ].filter(Boolean).join(" "),
+        )
+    : trialBalancePrint
+      ? trialBalancePrint.rowClassNames
+      : undefined;
   const partyItemDetailTotals = reportName === "Party Wise Item Detail" ? (() => {
     const salesAmount = rows.filter((row) => row.Type === "SC").reduce((sum, row) => sum + Number(row.Amount ?? 0), 0);
     const purchaseAmount = rows.filter((row) => row.Type === "PC").reduce((sum, row) => sum + Number(row.Amount ?? 0), 0);
@@ -1378,7 +2319,7 @@ export function ReportsPage({
   const salesProfitPercent = salesProfitTotals.purchaseAmount
     ? salesProfitTotals.profit * 100 / salesProfitTotals.purchaseAmount
     : 0;
-  const printSummaryFigures = isYearlyReport ? yearlySummaryFigures : isPurchaseChallanProfitability ? [
+  const printSummaryFigures = isYearlyReport ? yearlySummaryFigures : isAgingReport && agingReportData ? agingReportData.summaryFigures : reportName === "Trial Balance" ? trialBalanceSummaryFigures : isPurchaseChallanProfitability ? [
     { label: "PC Total Amount", value: formatValue("Amount", purchaseReportTotals.purchase) },
     { label: "Balance Amount", value: formatValue("Amount", purchaseReportTotals.balance) },
     { label: "Cost of Goods", value: formatValue("Amount", purchaseReportTotals.purchase - purchaseReportTotals.balance) },
@@ -1395,7 +2336,9 @@ export function ReportsPage({
     ? partyItemDetailTotals.map((figure) => ({ label: figure.label, value: `${formatValue(figure.label.endsWith("quantity") ? "Quantity" : "Amount", figure.value)}${figure.label.endsWith("%") ? "%" : ""}` }))
     : reportFigures?.map((figure) => ({
     label: figure.label,
-    value: `${formatValue(figure.label === "Final Balance" ? "Balance" : figure.label, figure.value)}${figure.label === "Discount %" ? "%" : ""}`,
+    value: figure.label === "Uncleared Cheques"
+      ? formatPakistaniNumber(figure.value)
+      : `${formatValue(figure.label === "Final Balance" ? "Balance" : figure.label, figure.value)}${figure.label === "Discount %" ? "%" : ""}`,
   })) ?? [];
   if (reportName === "Stock Valuation Summary") printSummaryFigures.length = 0;
   if (reportName === "Stock Ledger") printSummaryFigures.length = 0;
@@ -1422,8 +2365,8 @@ export function ReportsPage({
     "Profit %": salesProfitPercent,
   } : null;
   const trialBalanceExportRows =
-    reportName === "Trial Balance" && trialBalanceTreeRows
-      ? trialBalanceTreeRows.map<ReportRow>((row) => {
+    reportName === "Trial Balance" && trialBalanceDisplayTreeRows
+      ? trialBalanceDisplayTreeRows.map<ReportRow>((row) => {
           const depth = typeof row.__depth === "number" ? Math.max(0, row.__depth) : 0;
           return {
             ...row,
@@ -1455,11 +2398,26 @@ export function ReportsPage({
     : salesProfitTotalRow
     ? [...rows, salesProfitTotalRow]
     : trialBalanceExportRows ?? (reportFiguresRow ? [...rows, reportFiguresRow] : rows);
-  const selectedBrand = appliedCriteria?.brand ?? "";
-  const selectedCategory = appliedCriteria?.category ?? "";
+  const selectedPartyLabels = parseMultiFilter(appliedCriteria?.party ?? "").map(
+    (code) => accounts.find((account) => account.code === code)?.description ?? code,
+  );
+  const selectedAccountLabels = parseMultiFilter(appliedCriteria?.account ?? "").map((code) => {
+    const account = accounts.find((entry) => entry.code === code);
+    return account ? `${account.description} (${account.code})` : code;
+  });
+  const selectedItemValues = parseMultiFilter(appliedCriteria?.item ?? "");
+  const selectedItemLabels = selectedItemValues.map((code) => {
+    const item = items.find((entry) => entry.code === code);
+    return item ? `${item.description} (${item.code})` : code;
+  });
+  const selectedBrandValues = parseMultiFilter(appliedCriteria?.brand ?? "");
+  const selectedCategoryValues = parseMultiFilter(appliedCriteria?.category ?? "");
+  const selectedLocationValues = parseMultiFilter(appliedCriteria?.location ?? "");
+  const selectedBrand = selectedBrandValues.join(", ");
+  const selectedCategory = selectedCategoryValues.join(", ");
   const partyWiseItemDetailFilters = [
-    appliedCriteria?.party
-      ? `Party: ${selectedParty?.description ?? appliedCriteria.party}`
+    selectedPartyLabels.length
+      ? `Party: ${selectedPartyLabels.join(", ")}`
       : "",
     appliedCriteria?.from && appliedCriteria?.to
       ? `Date: ${formatDate(appliedCriteria.from)} - ${formatDate(appliedCriteria.to)}`
@@ -1470,10 +2428,10 @@ export function ReportsPage({
           : "",
     selectedBrand ? `Brand: ${selectedBrand}` : "",
     selectedCategory ? `Category: ${selectedCategory}` : "",
-    appliedCriteria?.item
-      ? `Item: ${selectedItem ? `${selectedItem.description} (${selectedItem.code})` : appliedCriteria.item}`
+    selectedItemLabels.length
+      ? `Item: ${selectedItemLabels.join(", ")}`
       : "",
-    appliedCriteria?.item && selectedItem
+    selectedItemValues.length === 1 && selectedItem
       ? `Rate list: ${money(selectedItem.purchaseRate)}`
       : "",
   ].filter(Boolean);
@@ -1496,24 +2454,30 @@ export function ReportsPage({
     yearlyMonthFilter,
     !isYearlyReport && isPurchaseChallanProfitability && appliedChallanNumber ? `P/C: ${appliedChallanNumber}` : "",
     !isYearlyReport && isAsOfReport
-      ? appliedCriteria?.to ? `As of ${formatDate(toDate)}` : ""
+      ? appliedCriteria?.to ? `${isAgingReport ? "Date from" : "As of"}: ${formatDate(toDate)}` : ""
       : !isYearlyReport && appliedCriteria?.from ? `Date from: ${formatDate(appliedCriteria.from)}` : "",
     !isYearlyReport && !isAsOfReport && appliedCriteria?.to ? `Date to: ${formatDate(appliedCriteria.to)}` : "",
-    appliedCriteria?.party
-      ? `Party: ${selectedParty?.description ?? appliedCriteria?.party}`
+    selectedPartyLabels.length
+      ? `Party: ${selectedPartyLabels.join(", ")}`
       : "",
-    appliedCriteria?.account
-      ? `Account: ${selectedAccount?.description ?? appliedCriteria.account}${selectedAccount ? ` (${selectedAccount.code})` : ""}`
+    isAgingReport && appliedSalesChallans.length > 0
+      ? `Sales challan: ${appliedSalesChallans.join(", ")}`
+      : "",
+    isAgingReport && appliedPurchaseChallans.length > 0
+      ? `Purchase challans: ${appliedPurchaseChallans.join(", ")}`
+      : "",
+    selectedAccountLabels.length
+      ? `Account: ${selectedAccountLabels.join(", ")}`
       : "",
     selectedBrand ? `Brand: ${selectedBrand}` : "",
     selectedCategory ? `Category: ${selectedCategory}` : "",
-    appliedCriteria?.item
-      ? `Item: ${selectedItem ? `${selectedItem.description} (${selectedItem.code})` : appliedCriteria.item}`
+    selectedItemLabels.length
+      ? `Item: ${selectedItemLabels.join(", ")}`
       : "",
-    reportName === "Stock Ledger Item Wise" && (appliedCriteria?.item && selectedItem || repeatedRateList !== null)
+    reportName === "Stock Ledger Item Wise" && (selectedItemValues.length === 1 && selectedItem || repeatedRateList !== null)
       ? `Rate List: ${money(selectedItem?.purchaseRate ?? repeatedRateList ?? 0)}`
       : "",
-    appliedCriteria?.location ? `Location: ${appliedCriteria.location}` : "",
+    selectedLocationValues.length ? `Location: ${selectedLocationValues.join(", ")}` : "",
     appliedCriteria?.filter.trim()
       ? `Text contains “${appliedCriteria.filter.trim()}”`
       : "",
@@ -1527,15 +2491,15 @@ export function ReportsPage({
         ? purchaseChallanFilters
         : appliedFilters;
   const stockLedgerPrintFilters = [
-    appliedCriteria?.brand ? `Brand: ${appliedCriteria.brand}` : "",
-    appliedCriteria?.category ? `Category: ${appliedCriteria.category}` : "",
-    appliedCriteria?.item
-      ? `Item: ${selectedItem ? `${selectedItem.description} (${selectedItem.code})` : appliedCriteria.item}`
+    selectedBrand ? `Brand: ${selectedBrand}` : "",
+    selectedCategory ? `Category: ${selectedCategory}` : "",
+    selectedItemLabels.length
+      ? `Item: ${selectedItemLabels.join(", ")}`
       : "",
-    reportName === "Stock Ledger Item Wise" && (appliedCriteria?.item && selectedItem || repeatedRateList !== null)
+    reportName === "Stock Ledger Item Wise" && (selectedItemValues.length === 1 && selectedItem || repeatedRateList !== null)
       ? `Rate List: ${money(selectedItem?.purchaseRate ?? repeatedRateList ?? 0)}`
       : "",
-    appliedCriteria?.location ? `Location: ${appliedCriteria.location}` : "",
+    selectedLocationValues.length ? `Location: ${selectedLocationValues.join(", ")}` : "",
     appliedCriteria?.from ? `Date from: ${formatDate(appliedCriteria.from)}` : "",
     appliedCriteria?.to ? `Date to: ${formatDate(appliedCriteria.to)}` : "",
   ].filter(Boolean);
@@ -1549,18 +2513,20 @@ export function ReportsPage({
     ? stockLedgerPrintFilters
     : [
         isAsOfReport
-          ? appliedCriteria?.to ? `As of date: ${formatDate(toDate)}` : ""
+          ? appliedCriteria?.to ? `${isAgingReport ? "Date from" : "As of date"}: ${formatDate(toDate)}` : ""
           : appliedCriteria?.from ? `Date from: ${formatDate(appliedCriteria.from)}` : "",
         !isAsOfReport && appliedCriteria?.to ? `Date to: ${formatDate(appliedCriteria.to)}` : "",
-        appliedCriteria?.party ? `Party: ${selectedParty?.description ?? appliedCriteria.party}` : "",
-        appliedCriteria?.account ? `Account: ${selectedAccount?.description ?? appliedCriteria.account}${selectedAccount ? ` (${selectedAccount.code})` : ""}` : "",
-        appliedCriteria?.brand ? `Brand: ${appliedCriteria.brand}` : "",
-        appliedCriteria?.category ? `Category: ${appliedCriteria.category}` : "",
-        appliedCriteria?.item ? `Item: ${selectedItem ? `${selectedItem.description} (${selectedItem.code})` : appliedCriteria.item}` : "",
-        reportName === "Stock Ledger Item Wise" && (appliedCriteria?.item && selectedItem || repeatedRateList !== null)
+        selectedPartyLabels.length ? `Party: ${selectedPartyLabels.join(", ")}` : "",
+        isAgingReport && appliedSalesChallans.length > 0 ? `Sales challan: ${appliedSalesChallans.join(", ")}` : "",
+        isAgingReport && appliedPurchaseChallans.length > 0 ? `Purchase challans: ${appliedPurchaseChallans.join(", ")}` : "",
+        selectedAccountLabels.length ? `Account: ${selectedAccountLabels.join(", ")}` : "",
+        selectedBrand ? `Brand: ${selectedBrand}` : "",
+        selectedCategory ? `Category: ${selectedCategory}` : "",
+        selectedItemLabels.length ? `Item: ${selectedItemLabels.join(", ")}` : "",
+        reportName === "Stock Ledger Item Wise" && (selectedItemValues.length === 1 && selectedItem || repeatedRateList !== null)
           ? `Rate List: ${money(selectedItem?.purchaseRate ?? repeatedRateList ?? 0)}`
           : "",
-        appliedCriteria?.location ? `Location: ${appliedCriteria.location}` : "",
+        selectedLocationValues.length ? `Location: ${selectedLocationValues.join(", ")}` : "",
         appliedCriteria?.filter.trim() ? `Search: ${appliedCriteria.filter.trim()}` : "",
         ...repeatedColumnFilters,
       ].filter(Boolean);
@@ -1580,7 +2546,7 @@ export function ReportsPage({
       : isSalesProfitReport
         ? "Shows sales quantity, resolved purchase cost, and profit for each sale line in the selected period."
       : reportName === "Aging Report"
-        ? "Party balances show challan totals, recorded payments or receipts, and remaining amounts. Due Date is informational only."
+        ? "Entries start on the selected date. The opening balance carries forward earlier party activity; Due Date is informational only."
         : isAccountActivityReport
           ? "Balance is shown as of the date to filter. Last payment and last sale/purchase use transactions inside the selected date range."
         : ["Stock Ledger Item Wise", "Stock Valuation Summary"].includes(reportName)
@@ -1686,6 +2652,8 @@ export function ReportsPage({
     setBrandFilter(criteria?.brand ?? "");
     setCategoryFilter(criteria?.category ?? "");
     setChallanFilter(reportName === "Purchase Challan Profitability" ? appliedChallanNumber : "");
+    setSalesChallansFilter(reportName === "Aging Report" ? appliedSalesChallans : []);
+    setPurchaseChallansFilter(reportName === "Aging Report" ? appliedPurchaseChallans : []);
   };
   const openFilters = () => {
     restoreDraftFilters();
@@ -1830,113 +2798,180 @@ export function ReportsPage({
             </Field> : null}
             {!isPurchaseChallanProfitability && !isYearlyReport && (["Party Activity Report", "Party Ledger", "Parchi Statement", "Aging Report"].includes(reportName) || isChallanRegister) ? (
               <Field label="Party" id="dialog-report-party" className={isChallanRegister ? "sm:col-span-2 xl:col-span-3" : "sm:col-span-2"}>
-                <FormSelect
+                <FormMultiSelect
                   id="dialog-report-party"
-                  value={partyFilter}
-                  onChange={setPartyFilter}
-                  options={[
-                    { value: "", label: "All parties" },
-                    ...(reportName === "Party Ledger" ? accounts : accounts.filter((account) =>
-                      partyCodesForFilter(accounts, account) ||
-                      challans.some((challan) => challan.party === account.code) ||
-                      cheques.some((cheque) => cheque.party === account.code),
-                    ))
-                      .map((account) => ({
-                        value: account.code,
-                        label: `${account.description} — ${account.code}`,
-                      })),
-                  ]}
+                  values={parseMultiFilter(partyFilter)}
+                  onChange={(rawNextParties) => {
+                    const availableCodes = new Set(partyFilterOptions.map((option) => option.value));
+                    const nextParties = resolveHierarchicalMultiSelect(
+                      parseMultiFilter(partyFilter),
+                      rawNextParties,
+                      accounts,
+                      availableCodes,
+                    );
+                    setPartyFilter(joinMultiFilter(nextParties));
+                    if (isAgingReport) {
+                      const validCodes = new Set<string>();
+                      for (const code of nextParties) {
+                        for (const descendant of accountDescendantCodes(accounts, code)) {
+                          validCodes.add(descendant);
+                        }
+                      }
+                      setSalesChallansFilter((current) =>
+                        nextParties.length > 0
+                          ? current.filter((num) => challans.some((c) => c.number === num && c.type === "SALE" && validCodes.has(c.party)))
+                          : current,
+                      );
+                      setPurchaseChallansFilter((current) =>
+                        nextParties.length > 0
+                          ? current.filter((num) => challans.some((c) => c.number === num && c.type === "PURCHASE" && validCodes.has(c.party)))
+                          : current,
+                      );
+                    }
+                  }}
+                  options={partyFilterOptions}
                   placeholder="All parties"
-                  clearable
-                  searchable
+                  emptyLabel="No parties"
+                  escapeFocusId={
+                    isAgingReport
+                      ? "dialog-report-sales-challans"
+                      : isChallanRegister
+                        ? "dialog-report-brand"
+                        : isAsOfReport
+                          ? "dialog-report-to"
+                          : "dialog-report-from"
+                  }
                 />
               </Field>
             ) : null}
+            {!isPurchaseChallanProfitability && !isYearlyReport && isAgingReport ? (() => {
+              const selectedParties = parseMultiFilter(partyFilter);
+              const validPartyCodes = new Set<string>();
+              for (const code of selectedParties) {
+                for (const descendant of accountDescendantCodes(accounts, code)) {
+                  validPartyCodes.add(descendant);
+                }
+              }
+              const buildChallanOptions = (type: "SALE" | "PURCHASE") =>
+                challans
+                  .filter((challan) =>
+                    String(challan.type).trim().toUpperCase() === type &&
+                    (selectedParties.length === 0 || validPartyCodes.has(challan.party)),
+                  )
+                  .sort((a, b) => a.date.localeCompare(b.date) || a.number.localeCompare(b.number, undefined, { numeric: true }))
+                  .map((challan) => ({
+                    value: challan.number,
+                    label: `${challan.number} · ${formatDate(challan.date)} · ${accounts.find((account) => account.code === challan.party)?.description ?? challan.party} · ${money(challan.total)}`,
+                  }));
+              return (
+                <>
+                  <Field label="Sales challan" id="dialog-report-sales-challans" className="sm:col-span-2">
+                    <FormMultiSelect
+                      id="dialog-report-sales-challans"
+                      values={salesChallansFilter}
+                      onChange={setSalesChallansFilter}
+                      options={buildChallanOptions("SALE")}
+                      placeholder="All sales challans"
+                      emptyLabel="No sales challans"
+                      escapeFocusId="dialog-report-purchase-challans"
+                    />
+                  </Field>
+                  <Field label="Purchase challans" id="dialog-report-purchase-challans" className="sm:col-span-2">
+                    <FormMultiSelect
+                      id="dialog-report-purchase-challans"
+                      values={purchaseChallansFilter}
+                      onChange={setPurchaseChallansFilter}
+                      options={buildChallanOptions("PURCHASE")}
+                      placeholder="All purchase challans"
+                      emptyLabel="No purchase challans"
+                      escapeFocusId="dialog-report-to"
+                    />
+                  </Field>
+                </>
+              );
+            })() : null}
             {!isPurchaseChallanProfitability && !isYearlyReport && (reportName === "Trial Balance" || isAccountActivityReport) ? (
               <Field label="Account" id="dialog-report-account" className="sm:col-span-2">
-                <FormSelect
+                <FormMultiSelect
                   id="dialog-report-account"
-                  value={accountFilter}
-                  onChange={setAccountFilter}
+                  values={parseMultiFilter(accountFilter)}
+                  onChange={(rawNextAccounts) => {
+                    const nextAccounts = resolveHierarchicalMultiSelect(
+                      parseMultiFilter(accountFilter),
+                      rawNextAccounts,
+                      accounts,
+                    );
+                    setAccountFilter(joinMultiFilter(nextAccounts));
+                  }}
                   options={accountFilterOptions}
                   placeholder="All accounts"
-                  clearable
-                  searchable
+                  emptyLabel="No accounts"
+                  escapeFocusId={isAsOfReport ? "dialog-report-to" : "dialog-report-from"}
                 />
               </Field>
             ) : null}
             {!isPurchaseChallanProfitability && !isYearlyReport && (isStockLedgerReport || isChallanRegister) ? (
               <>
                 <Field label="Brand" id="dialog-report-brand">
-                  <FormSelect
+                  <FormMultiSelect
                     id="dialog-report-brand"
-                    value={brandFilter}
-                    onChange={(value) => {
-                      setBrandFilter(value);
+                    values={parseMultiFilter(brandFilter)}
+                    onChange={(nextBrands) => {
+                      setBrandFilter(joinMultiFilter(nextBrands));
                       setCategoryFilter("");
                       setItemFilter("");
                     }}
-                    options={[
-                      { value: "", label: "All brands" },
-                      ...stockReportBrands.map((brand) => ({ value: brand, label: brand })),
-                    ]}
+                    options={stockReportBrands.map((brand) => ({ value: brand, label: brand }))}
                     placeholder="All brands"
-                    includeEmptyOption
-                    clearable
-                    searchable
+                    emptyLabel="No brands"
+                    escapeFocusId="dialog-report-category"
                   />
                 </Field>
                 <Field label="Category" id="dialog-report-category">
-                  <FormSelect
+                  <FormMultiSelect
                     id="dialog-report-category"
-                    value={categoryFilter}
-                    onChange={(value) => {
-                      setCategoryFilter(value);
+                    values={parseMultiFilter(categoryFilter)}
+                    onChange={(nextCategories) => {
+                      setCategoryFilter(joinMultiFilter(nextCategories));
                       setItemFilter("");
                     }}
-                    options={[
-                      { value: "", label: "All categories" },
-                      ...stockReportCategories.map((category) => ({ value: category, label: category })),
-                    ]}
+                    options={stockReportCategories.map((category) => ({ value: category, label: category }))}
                     placeholder="All categories"
-                    includeEmptyOption
-                    clearable
-                    searchable
+                    emptyLabel="No categories"
+                    escapeFocusId="dialog-report-item"
                   />
                 </Field>
                 <Field label="Item" id="dialog-report-item">
-                  <FormSelect
+                  <FormMultiSelect
                     id="dialog-report-item"
-                    value={itemFilter}
-                    onChange={setItemFilter}
-                    options={[
-                      { value: "", label: "All items" },
-                      ...items.filter((item) => stockReportItemCodes.has(item.code)).map((item) => ({
-                        value: item.code,
-                        label: item.description,
-                      })),
-                    ]}
+                    values={parseMultiFilter(itemFilter)}
+                    onChange={(nextItems) => setItemFilter(joinMultiFilter(nextItems))}
+                    options={items.filter((item) => stockReportItemCodes.has(item.code)).map((item) => ({
+                      value: item.code,
+                      label: item.description,
+                    }))}
                     placeholder="All items"
-                    includeEmptyOption
-                    clearable
-                    searchable
+                    emptyLabel="No items"
+                    escapeFocusId={
+                      isStockLedgerReport
+                        ? "dialog-report-location"
+                        : isAsOfReport
+                          ? "dialog-report-to"
+                          : "dialog-report-from"
+                    }
                   />
                 </Field>
                 {isStockLedgerReport ? <Field label="Location" id="dialog-report-location">
-                  <FormSelect
+                  <FormMultiSelect
                     id="dialog-report-location"
-                    value={locationFilter}
-                    onChange={setLocationFilter}
-                    options={[
-                      { value: "", label: "All locations" },
-                      ...[...new Set(movements.map((movement) => movement.location))]
-                        .sort((a, b) => a.localeCompare(b))
-                        .map((location) => ({ value: location, label: location })),
-                    ]}
+                    values={parseMultiFilter(locationFilter)}
+                    onChange={(nextLocations) => setLocationFilter(joinMultiFilter(nextLocations))}
+                    options={[...new Set(movements.map((movement) => movement.location))]
+                      .sort((a, b) => a.localeCompare(b))
+                      .map((location) => ({ value: location, label: location }))}
                     placeholder="All locations"
-                    includeEmptyOption
-                    clearable
-                    searchable
+                    emptyLabel="No locations"
+                    escapeFocusId={isAsOfReport ? "dialog-report-to" : "dialog-report-from"}
                   />
                 </Field> : null}
               </>
@@ -1952,7 +2987,7 @@ export function ReportsPage({
                   />
                 </Field>
               ) : null}
-              {!isPurchaseChallanProfitability ? <Field label={isAsOfReport ? "As of date" : "Date to:"} id="dialog-report-to" className={isChallanRegister ? "" : "sm:col-span-2"}>
+              {!isPurchaseChallanProfitability ? <Field label={isAgingReport ? "Entries from" : isAsOfReport ? "As of date" : "Date to:"} id="dialog-report-to" className={isChallanRegister ? "" : "sm:col-span-2"}>
                 <DatePicker
                   id="dialog-report-to"
                   value={to}
@@ -1988,6 +3023,8 @@ export function ReportsPage({
                 setBrandFilter("");
                 setCategoryFilter("");
                 setChallanFilter("");
+                setSalesChallansFilter([]);
+                setPurchaseChallansFilter([]);
                 setFrom("");
                 setTo("");
                 setFilter("");
@@ -2011,6 +3048,8 @@ export function ReportsPage({
                   category: categoryFilter,
                 });
                 setAppliedChallanNumber(challanFilter);
+                setAppliedSalesChallans(salesChallansFilter);
+                setAppliedPurchaseChallans(purchaseChallansFilter);
                 setFilterDialogOpen(false);
               }}
             >
@@ -2157,7 +3196,115 @@ export function ReportsPage({
                   </div>
                 </section>
               </div>
-            ) : isPurchaseChallanProfitability && appliedChallanNumber ? (() => {
+            ) : isAgingReport && agingReportData ? (() => {
+              const agingColumns = ["Date", "Ref", "Chq", "Chq Dt", "Dr", "Cr", "Balance"];
+              const renderAgingTable = (
+                sectionTitle: string,
+                sectionRows: ReportRow[],
+                emptyText: string,
+              ) => (
+                <section className="grid gap-2" aria-label={sectionTitle}>
+                  <h3 className="text-sm font-semibold text-foreground">{sectionTitle}</h3>
+                  <div className="overflow-x-auto border border-border">
+                    <Table managed={false} className="w-full">
+                      <TableHeader>
+                        <TableRow>
+                          {agingColumns.map((column) => (
+                            <TableHead
+                              key={column}
+                              className={`px-3 py-2 ${["Dr", "Cr", "Balance"].includes(column) ? "text-right" : ["Date", "Chq", "Chq Dt"].includes(column) ? "text-center" : "text-left"}`}
+                            >
+                              {column}
+                            </TableHead>
+                          ))}
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {sectionRows.length === 0 ? (
+                          <TableRow>
+                            <TableCell colSpan={agingColumns.length} className="py-5 text-center text-muted-foreground">
+                              {emptyText}
+                            </TableCell>
+                          </TableRow>
+                        ) : (
+                          sectionRows.map((row, rowIndex) => {
+                            if (row.__isAgingPartyHeader) {
+                              return (
+                                <TableRow key={rowIndex} className="bg-muted/50 font-semibold">
+                                  <TableCell colSpan={agingColumns.length} className="px-3 py-2 text-left">
+                                    {String(row.Date ?? "")}
+                                  </TableCell>
+                                </TableRow>
+                              );
+                            }
+                            return (
+                              <TableRow
+                                key={rowIndex}
+                                className={[
+                                  row.__isAgingOpeningRow ? "bg-muted/40 font-semibold [&>td]:border-t [&>td]:border-t-foreground/30" : "",
+                                  row.__isAgingBillRow ? "bg-muted/20 font-semibold" : "",
+                                  row.__isSettled && !row.__isCashReceipt ? "text-muted-foreground" : "",
+                                ].filter(Boolean).join(" ") || undefined}
+                              >
+                                {agingColumns.map((column) => {
+                                  const val = row[column];
+                                  const isMoney = ["Dr", "Cr", "Balance"].includes(column);
+                                  const isDateCol = column === "Date" || column === "Chq Dt";
+                                  return (
+                                    <TableCell
+                                      key={column}
+                                      className={`px-3 py-2 ${isMoney ? "text-right tabular-nums" : isDateCol || column === "Chq" ? "text-center tabular-nums" : "text-left"}`}
+                                    >
+                                      {typeof val === "number"
+                                        ? row.__isAgingOpeningRow && val === 0
+                                          ? money(0)
+                                          : formatValue(column, val)
+                                        : isDateCol && typeof val === "string" && /^\d{4}-\d{2}-\d{2}/.test(val)
+                                          ? formatDate(val)
+                                          : String(val ?? "")}
+                                    </TableCell>
+                                  );
+                                })}
+                              </TableRow>
+                            );
+                          })
+                        )}
+                      </TableBody>
+                    </Table>
+                  </div>
+                </section>
+              );
+              return (
+                <div className="grid gap-5">
+                  {visibleFilters.length > 0 && (
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5" aria-label="Applied report filters">
+                      {visibleFilters.map((appliedFilter) => {
+                        const separator = appliedFilter.indexOf(":");
+                        const label = separator >= 0 ? appliedFilter.slice(0, separator) : appliedFilter.startsWith("As of ") ? "As of" : "";
+                        const value = separator >= 0 ? appliedFilter.slice(separator + 1).trim() : appliedFilter.startsWith("As of ") ? appliedFilter.slice(6) : appliedFilter;
+                        return (
+                          <span key={appliedFilter} className="inline-flex max-w-full items-center gap-1.5 border border-primary/30 bg-primary/10 px-2 py-1 text-xs text-foreground">
+                            {label ? <span className="font-bold text-primary">{label}</span> : null}
+                            <span className="break-words">{value}</span>
+                          </span>
+                        );
+                      })}
+                    </div>
+                  )}
+                  {renderAgingTable("Aging Report", agingReportData.agingRows, "No aging entries match the selected filters.")}
+                  {agingReportData.summaryFigures.length > 0 && (
+                    <section className="flex flex-wrap gap-6 border-t border-border pt-3" aria-label="Aging summary">
+                      {agingReportData.summaryFigures.map((figure) => (
+                        <div key={figure.label} className="grid gap-0.5">
+                          <span className="text-xs font-semibold text-muted-foreground">{figure.label}</span>
+                          <span className="text-sm font-bold tabular-nums text-foreground">{figure.value}</span>
+                        </div>
+                      ))}
+                    </section>
+                  )}
+                </div>
+              );
+            })() : isPurchaseChallanProfitability && appliedChallanNumber ? (() => {
               const purchaseRows = rows.filter((row) => !row["Sale Bill #"]);
               const saleRows = rows.filter((row) => row["Sale Bill #"]);
               const purchaseColumns = ["Item Code", "Description", "Qty", "Cost Price", "Amount", "Bal. Qty", "Balance Amount"];
@@ -2199,11 +3346,23 @@ export function ReportsPage({
                 className={`min-w-3xl ${reportName === "Party Wise Item Detail" ? "party-item-detail-table" : reportName === "Parchi Statement" ? "parchi-statement-table" : ""} ${isStockLedgerReport ? "[&_th]:font-bold [&_th]:uppercase [&_th]:tracking-wide" : ""}`}
                 filterable={false}
                 sorting={reportName !== "Trial Balance" && !isAccountActivityReport}
-                groupStartIndices={reportName === "Stock Ledger" || reportName === "Party Ledger" || reportName === "Parchi Statement"
+                groupStartIndices={reportName === "Party Ledger"
+                  ? rows.flatMap((row, index) => row.__isOpeningBalanceRow || index === 0 ? [index] : [])
+                  : reportName === "Stock Ledger" || reportName === "Parchi Statement"
                   ? rows.flatMap((row, index) => row.__isOpeningBalanceRow ? [index] : [])
                   : []}
-                sortWithinSingleGroup={reportName === "Stock Ledger Item Wise"}
+                sortWithinSingleGroup={reportName === "Stock Ledger Item Wise" || reportName === "Party Ledger"}
+                sortGroupsByColumn={reportName === "Party Ledger" ? "Party" : undefined}
                 preserveOrder={reportName === "Party Wise Item Detail" || reportName === "Parchi Statement"}
+                onOrderedRowKeysChange={(keys) => {
+                  setScreenRowOrder((current) =>
+                    current &&
+                    current.length === keys.length &&
+                    current.every((key, index) => key === keys[index])
+                      ? current
+                      : keys,
+                  );
+                }}
                 suppressRepeatedColumns={reportName === "Stock Ledger"
                     ? ["Brand", "Category", "Item"]
                     : reportName === "Stock Ledger Item Wise"
@@ -2279,18 +3438,36 @@ export function ReportsPage({
                   )}
                 </TableHeader>
                 <TableBody>
-                  {screenRows.map((row, index) => (
-                    <TableRow
-                      key={index}
+                  {screenRows.map((row, index) => {
+                    const showTrialBalanceBreak =
+                      reportName === "Trial Balance" &&
+                      typeof row.__depth === "number" &&
+                      row.__depth === 0 &&
+                      !row.__isTrialBalanceParentTotal &&
+                      secondTrialBalanceMainParentIndex >= 0 &&
+                      index >= secondTrialBalanceMainParentIndex;
+                    const isTrialBalanceBlankParent =
+                      reportName === "Trial Balance" &&
+                      Number(row.__hasChildren) > 0 &&
+                      !trialBalanceRowHasValues(row);
+                    return (
+                    <Fragment key={index}>
+                      {showTrialBalanceBreak && (
+                        <TableRow className="trial-balance-break-row" aria-hidden="true">
+                          <TableCell colSpan={columns.length} />
+                        </TableRow>
+                      )}
+                      <TableRow
                       data-group-start={row.__isOpeningBalanceRow ? "true" : undefined}
                       data-summary-group-end={["Stock Ledger", "Stock Ledger Item Wise", "Stock Valuation Summary", "Party Ledger"].includes(reportName) && row.__isTotalRow ? "true" : undefined}
-                      className={row.__isAccountActivityTotal ? "bg-muted/30 font-bold" : row.__isPartyTypeTotal ? "bg-transparent font-bold [&>td]:!border-0 [&>td]:!pt-1 [&>td]:!pb-2" : row.__isTotalRow
+                      className={[row.__isAccountActivityTotal ? "bg-muted/30 font-bold" : row.__isPartyTypeTotal ? "bg-transparent font-bold [&>td]:!border-0 [&>td]:!pt-1 [&>td]:!pb-2" : row.__isTotalRow
                         ? reportName === "Party Ledger"
                           ? "report-party-total bg-transparent font-bold"
                           : "bg-transparent"
-                        : row.__isOpeningBalanceRow ? reportName === "Parchi Statement" ? "parchi-opening-row bg-muted/40 font-bold" : "bg-muted/40 font-bold [&>td]:border-t-2 [&>td]:border-t-foreground/30 [&>td]:pt-4" : undefined}
+                        : row.__isOpeningBalanceRow ? reportName === "Parchi Statement" ? "parchi-opening-row bg-muted/40 font-bold" : "bg-muted/40 font-bold [&>td]:border-t-2 [&>td]:border-t-foreground/30 [&>td]:pt-4" : "", trialBalanceRowClassName(row, index)].filter(Boolean).join(" ") || undefined}
                     >
                       {row.__isPartyTypeTotal ? columns.map((column, columnIndex) => columnIndex === 0 ? <TableCell key={column} colSpan={Math.max(1, columns.length - 2)} className="!border-0 px-4 py-1 font-bold">{row.__partyTotalLabel}</TableCell> : column === "Quantity" || column === "Amount" ? <TableCell key={column} className="!border-0 px-4 py-1 text-center font-bold tabular-nums">{formatValue(column, Number(row[column] ?? 0))}</TableCell> : null) : columns.map((column, columnIndex) => {
+                        if (isTrialBalanceBlankParent && columnIndex > 0) return null;
                         const totalLabelSpan = row.__isTotalRow
                           ? columns.findIndex((candidate) => reportName === "Party Ledger" ? candidate === "Debit" : reportName === "Stock Valuation Summary" ? candidate === "Quantity" : reportName === "Stock Ledger" ? candidate === "Quantity In" : ["Balance Qty", "Cost Price", "Amount"].includes(candidate))
                           : -1;
@@ -2309,6 +3486,18 @@ export function ReportsPage({
                           const collapsed = collapsedTrialAccounts.has(accountCode);
                           const label = String(row[column] ?? "");
                           const record = accounts.find((account) => account.code === accountCode);
+                          if (row.__isTrialBalanceParentTotal) {
+                            return (
+                              <TableCell key={column} className="px-4 py-3 align-top">
+                                <span
+                                  className="font-bold"
+                                  style={{ paddingLeft: `${(depth ?? 0) * 18}px` }}
+                                >
+                                  {label}
+                                </span>
+                              </TableCell>
+                            );
+                          }
                           if (depth === null) {
                             return (
                               <TableCell key={column} className="px-4 py-3 align-top font-semibold">
@@ -2317,7 +3506,11 @@ export function ReportsPage({
                             );
                           }
                           return (
-                            <TableCell key={column} className="px-4 py-3 align-top">
+                            <TableCell
+                              key={column}
+                              colSpan={isTrialBalanceBlankParent ? columns.length : undefined}
+                              className="px-4 py-3 align-top"
+                            >
                               <div
                                 className="flex min-w-40 items-center gap-1"
                                 style={{ paddingLeft: `${depth * 18}px` }}
@@ -2350,7 +3543,7 @@ export function ReportsPage({
                                 ) : (
                                   <span className="inline-block size-7 shrink-0" aria-hidden="true" />
                                 )}
-                                {record && canOpenAccounts ? (
+                                {record && canOpenAccounts && reportName !== "Trial Balance" ? (
                                   <Button
                                     variant="link"
                                     className="h-auto p-0 text-left font-medium"
@@ -2472,9 +3665,16 @@ export function ReportsPage({
                                 {formatPercent(value)}
                               </span>
                             ) : typeof value === "number" ? (
-                              <span className="tabular-nums">
-                                {formatValue(column, value)}
-                              </span>
+                              reportName === "Trial Balance" &&
+                              !row.__isTrialBalanceParentTotal &&
+                              row.Account !== "Total" &&
+                              value === 0 ? (
+                                <span className="text-muted-foreground/45 tabular-nums">—</span>
+                              ) : (
+                                <span className="tabular-nums">
+                                  {formatValue(column, value)}
+                                </span>
+                              )
                             ) : (
                               typeof value === "string" && /date/i.test(column) && /^\d{4}-\d{2}-\d{2}/.test(value)
                                 ? formatDate(value)
@@ -2484,7 +3684,9 @@ export function ReportsPage({
                         );
                       })}
                     </TableRow>
-                  ))}
+                    </Fragment>
+                    );
+                  })}
                   {!rows.length && (
                     <TableRow>
                       <TableCell
@@ -2524,6 +3726,19 @@ export function ReportsPage({
                 </TableBody>
               </Table>
             </div>}
+            {reportName === "Trial Balance" && trialBalanceSummaryFigures.length > 0 && (
+              <section className="trial-balance-summary" aria-label="Summary quantities">
+                <h3>Summary quantities</h3>
+                <dl>
+                  {trialBalanceSummaryFigures.map((figure) => (
+                    <div key={figure.label}>
+                      <dt>{figure.label}</dt>
+                      <dd>{figure.value}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </section>
+            )}
           </CardContent>
         </Card>
         </div>
@@ -2540,6 +3755,7 @@ export function ReportsPage({
         reportLayout
         reportFilters={reportPrintFilters}
         summaryFigures={printSummaryFigures}
+        rowClassNames={printRowClassNames}
         pageSize={quantityOnlyPrint ? "narrow" : undefined}
       />
       <PrintPreviewDialog
@@ -2560,6 +3776,7 @@ export function ReportsPage({
         compactTable={compactReportTable}
         reportFilters={reportPrintFilters}
         summaryFigures={printSummaryFigures}
+        rowClassNames={printRowClassNames}
         pageSize={quantityOnlyPrint ? "narrow" : undefined}
       />
     </section>
@@ -2573,6 +3790,7 @@ function buildReport(
     items: Item[];
     accounts: Account[];
     movements: StockMovement[];
+    pendingGoods: PendingGood[];
     cheques: Cheque[];
     vouchers: Voucher[];
   },
@@ -2587,7 +3805,7 @@ function buildReport(
   categoryFilter = "",
   selectedChallanNumber = "",
 ): ReportRow[] {
-  const { challans, items, accounts, movements, cheques, vouchers } =
+  const { challans, items, accounts, movements, pendingGoods, cheques, vouchers } =
     data;
   const dated = (date: string) =>
     (!from || date >= from) && (!to || date <= to);
@@ -2601,8 +3819,27 @@ function buildReport(
   const accountDescription = (code: string) =>
     accounts.find((account) => account.code === code)?.description ??
     code.replace(/^Party: /, "");
-  const selectedAccountCodes = accountFilter
-    ? accountDescendantCodes(accounts, accountFilter)
+  const pendingParty = (movement: StockMovement) => {
+    if (movement.type !== "PENDING GOODS") return "";
+    const id = movement.document.replace(/^PENDING-/, "");
+    return pendingGoods.find((record) => String(record.id) === id)?.partyName ?? "";
+  };
+  const partyFilterValues = parseMultiFilter(partyFilter);
+  const accountFilterValues = parseMultiFilter(accountFilter);
+  const itemFilterSet = new Set(parseMultiFilter(itemFilter));
+  const locationFilterSet = new Set(parseMultiFilter(locationFilter));
+  const brandFilterSet = new Set(parseMultiFilter(brandFilter));
+  const categoryFilterSet = new Set(parseMultiFilter(categoryFilter));
+  const selectedAccountCodes = accountFilterValues.length
+    ? (() => {
+        const codes = new Set<string>();
+        for (const code of accountFilterValues) {
+          for (const descendant of accountDescendantCodes(accounts, code)) {
+            codes.add(descendant);
+          }
+        }
+        return codes;
+      })()
     : null;
   const docs = challans.filter(
     (row) =>
@@ -2886,14 +4123,14 @@ function buildReport(
       .filter((challan) =>
         (challan.type === "SALE" || challan.type === "PURCHASE") &&
         dated(challan.date) &&
-        (!partyFilter || challan.party === partyFilter),
+        (partyFilterValues.length === 0 || partyFilterValues.includes(challan.party)),
       )
       .flatMap((challan) => {
         const matchingLines = challan.lines.filter((line) => {
           const item = items.find((record) => record.code === line.itemCode);
-          return (!itemFilter || line.itemCode === itemFilter) &&
-            (!brandFilter || line.brand.trim() === brandFilter || (!line.brand.trim() && item?.brands?.includes(brandFilter))) &&
-            (!categoryFilter || line.category.trim() === categoryFilter || (!line.category.trim() && item?.categories?.includes(categoryFilter))) &&
+          return (itemFilterSet.size === 0 || itemFilterSet.has(line.itemCode)) &&
+            (brandFilterSet.size === 0 || brandFilterSet.has(line.brand.trim()) || (!line.brand.trim() && Boolean(item?.brands?.some((b) => brandFilterSet.has(b))))) &&
+            (categoryFilterSet.size === 0 || categoryFilterSet.has(line.category.trim()) || (!line.category.trim() && Boolean(item?.categories?.some((c) => categoryFilterSet.has(c))))) &&
             has(`${line.itemCode} ${line.itemLabel ?? ""} ${item?.description ?? ""} ${line.brand} ${line.category}`);
         });
         if (!matchingLines.length || !has(`${challan.number} ${challan.party} ${accountDescription(challan.party)} ${challan.date} ${challan.type}`)) return [];
@@ -3038,9 +4275,11 @@ function buildReport(
     ...financialLines.map((line) => line.accountCode),
   ]);
   const partyCodes = new Set(
-    accounts
-      .filter((account) => partyCodesForFilter(accounts, account))
-      .map((account) => account.code),
+    name === "Party Ledger"
+      ? accounts.map((account) => account.code)
+      : accounts
+          .filter((account) => partyCodesForFilter(accounts, account))
+          .map((account) => account.code),
   );
   const cashBankCodes = cashAndBankAccountCodes(accounts);
   let addedPartyChild = true;
@@ -3076,8 +4315,8 @@ function buildReport(
     }
   }
   const selectedPartyCodes = new Set<string>();
-  if (partyFilter) {
-    selectedPartyCodes.add(partyFilter);
+  for (const code of partyFilterValues) {
+    selectedPartyCodes.add(code);
     let addedPartyDescendant = true;
     while (addedPartyDescendant) {
       addedPartyDescendant = false;
@@ -3461,7 +4700,7 @@ function buildReport(
       const summary = new Map<string, ReportRow>();
       for (const queue of queues.values()) {
         for (const lot of queue) {
-          if (lot.qty <= 1e-8 || (itemFilter && lot.itemCode !== itemFilter) || (locationFilter && lot.location !== locationFilter)) continue;
+          if (lot.qty <= 1e-8 || (itemFilterSet.size > 0 && !itemFilterSet.has(lot.itemCode)) || (locationFilterSet.size > 0 && !locationFilterSet.has(lot.location))) continue;
           const sourceChallan = challans.find((challan) => challan.number === lot.docNo);
           const sourceLine = sourceChallan?.lines.find((line) => line.itemCode === lot.itemCode);
           const movement = sorted.find((entry) => entry.document === lot.docNo && entry.itemCode === lot.itemCode && entry.quantity > 0);
@@ -3472,7 +4711,7 @@ function buildReport(
             .find((value) => value?.trim())?.trim() ?? "";
           const category = [sourceLine?.category, movement?.category, lot.category, item?.categories?.[0]]
             .find((value) => value?.trim())?.trim() ?? "";
-          if ((brandFilter && brand !== brandFilter) || (categoryFilter && category !== categoryFilter)) continue;
+          if ((brandFilterSet.size > 0 && !brandFilterSet.has(brand)) || (categoryFilterSet.size > 0 && !categoryFilterSet.has(category))) continue;
           const description = item?.description ?? lot.itemCode;
           if (!has(`${brand} ${category} ${lot.itemCode} ${description} ${lot.location}`)) continue;
           const key = `${brand}\u0000${category}\u0000${lot.itemCode}\u0000${lot.location}`;
@@ -3498,8 +4737,8 @@ function buildReport(
     for (const queue of queues.values()) {
       for (const lot of queue) {
         if (lot.originalQty <= 1e-8) continue;
-        if (itemFilter && lot.itemCode !== itemFilter) continue;
-        if (locationFilter && lot.location !== locationFilter) continue;
+        if (itemFilterSet.size > 0 && !itemFilterSet.has(lot.itemCode)) continue;
+        if (locationFilterSet.size > 0 && !locationFilterSet.has(lot.location)) continue;
         const existing = entriesByItem.get(lot.itemCode) ?? [];
         existing.push(lot);
         entriesByItem.set(lot.itemCode, existing);
@@ -3523,10 +4762,10 @@ function buildReport(
     for (const [itemCode, entries] of entriesByItem) {
       const item = items.find((record) => record.code === itemCode);
       const filtered = entries.filter((entry) => {
-        const matchesBrand = !brandFilter || entry.brand === brandFilter ||
-          (!entry.brand && Boolean(item?.brands?.some((value) => value.trim() === brandFilter)));
-        const matchesCategory = !categoryFilter || entry.category === categoryFilter ||
-          (!entry.category && Boolean(item?.categories?.some((value) => value.trim() === categoryFilter)));
+        const matchesBrand = brandFilterSet.size === 0 || brandFilterSet.has(entry.brand) ||
+          (!entry.brand && Boolean(item?.brands?.some((value) => brandFilterSet.has(value.trim()))));
+        const matchesCategory = categoryFilterSet.size === 0 || categoryFilterSet.has(entry.category) ||
+          (!entry.category && Boolean(item?.categories?.some((value) => categoryFilterSet.has(value.trim()))));
         if (!matchesBrand || !matchesCategory) return false;
         const matchesSearch = (candidate: StockLot) =>
           has(`${itemCode} ${item?.description ?? ""} ${candidate.docNo} ${candidate.type} ${candidate.location}`);
@@ -3625,8 +4864,8 @@ function buildReport(
         }
       }
       for (const movement of sorted) {
-        if (itemFilter && movement.itemCode !== itemFilter) continue;
-        if (locationFilter && movement.location !== locationFilter) continue;
+        if (itemFilterSet.size > 0 && !itemFilterSet.has(movement.itemCode)) continue;
+        if (locationFilterSet.size > 0 && !locationFilterSet.has(movement.location)) continue;
         const sourceChallan = challans.find((challan) => challan.number === movement.document);
         const sourceLine = sourceChallan?.lines.find((line) => line.itemCode === movement.itemCode);
         const item = items.find((record) => record.code === movement.itemCode);
@@ -3636,14 +4875,14 @@ function buildReport(
         const key = `${movement.itemCode}\u0000${movement.location}`;
         const group = grouped.get(key) ?? { opening: 0, entries: [], brand, category, description: item?.description ?? movement.itemCode };
         group.opening = openingByItem.get(movement.itemCode) ?? 0;
-        if (movement.type !== "OPENING" && !beforeFrom(movement.date) && dated(movement.date) && has(`${movement.document} ${movement.itemCode} ${group.description} ${movement.location} ${movement.type}`)) group.entries.push(movement);
+        if (movement.type !== "OPENING" && !beforeFrom(movement.date) && dated(movement.date) && has(`${movement.document} ${movement.itemCode} ${group.description} ${movement.location} ${movement.type} ${pendingParty(movement)}`)) group.entries.push(movement);
         grouped.set(key, group);
       }
       for (const item of items) {
-        if (itemFilter && item.code !== itemFilter) continue;
+        if (itemFilterSet.size > 0 && !itemFilterSet.has(item.code)) continue;
         const itemMovements = sorted.filter((movement) => movement.itemCode === item.code);
-        const locations = locationFilter
-          ? [locationFilter]
+        const locations = locationFilterSet.size > 0
+          ? [...locationFilterSet]
           : itemMovements.length
             ? [...new Set(itemMovements.map((movement) => movement.location))]
             : [""];
@@ -3652,7 +4891,7 @@ function buildReport(
           if (grouped.has(key)) continue;
           const brand = (item.brands?.[0] ?? "").trim();
           const category = (item.categories?.[0] ?? "").trim();
-          if ((brandFilter && brand !== brandFilter) || (categoryFilter && category !== categoryFilter)) continue;
+          if ((brandFilterSet.size > 0 && !brandFilterSet.has(brand)) || (categoryFilterSet.size > 0 && !categoryFilterSet.has(category))) continue;
           grouped.set(key, { opening: 0, entries: [], brand, category, description: item.description || item.code });
         }
       }
@@ -3661,8 +4900,8 @@ function buildReport(
       for (const movement of sorted) {
         if (
           movement.type === "OPENING" || beforeFrom(movement.date) || !throughTo(movement.date) ||
-          (itemFilter && movement.itemCode !== itemFilter) ||
-          (locationFilter && movement.location !== locationFilter)
+          (itemFilterSet.size > 0 && !itemFilterSet.has(movement.itemCode)) ||
+          (locationFilterSet.size > 0 && !locationFilterSet.has(movement.location))
         ) continue;
         const sourceChallan = challans.find((challan) => challan.number === movement.document);
         const sourceLine = sourceChallan?.lines.find((line) => line.itemCode === movement.itemCode);
@@ -3702,7 +4941,7 @@ function buildReport(
             "Quantity In": Math.max(0, movement.quantity), "Quantity Out": Math.max(0, -movement.quantity),
             "Final Quantity": finalQuantityByMovement.get(movement.id) ?? openingQuantity,
             __itemCode: itemCode, __stockMovementOrder: movement.id,
-            Party: sourceChallan ? accountDescription(sourceChallan.party) : "",
+            Party: sourceChallan ? accountDescription(sourceChallan.party) : pendingParty(movement),
             Rate: sourceLine ? (sourceChallan?.type === "SALE" ? sourceLine.saleRate : sourceLine.purchaseRate || sourceLine.rate) : "",
           };
         });
@@ -3720,8 +4959,8 @@ function buildReport(
     // Ledger balances represent total stock for an item across all locations.
     const balance = new Map<string, number>();
     return sorted.reduce<ReportRow[]>((rows, movement) => {
-      if (itemFilter && movement.itemCode !== itemFilter) return rows;
-      if (locationFilter && movement.location !== locationFilter) return rows;
+      if (itemFilterSet.size > 0 && !itemFilterSet.has(movement.itemCode)) return rows;
+      if (locationFilterSet.size > 0 && !locationFilterSet.has(movement.location)) return rows;
       const sourceChallan = challans.find(
         (challan) => challan.number === movement.document,
       );
@@ -3732,15 +4971,15 @@ function buildReport(
       const brand = (sourceLine?.brand ?? movement.brand ?? "").trim();
       const category = (sourceLine?.category ?? movement.category ?? "").trim();
       const matchesBrand =
-        !brandFilter ||
+        brandFilterSet.size === 0 ||
         (brand
-          ? brand === brandFilter
-          : Boolean(item?.brands?.some((entry) => entry.trim() === brandFilter)));
+          ? brandFilterSet.has(brand)
+          : Boolean(item?.brands?.some((entry) => brandFilterSet.has(entry.trim()))));
       const matchesCategory =
-        !categoryFilter ||
+        categoryFilterSet.size === 0 ||
         (category
-          ? category === categoryFilter
-          : Boolean(item?.categories?.some((entry) => entry.trim() === categoryFilter)));
+          ? categoryFilterSet.has(category)
+          : Boolean(item?.categories?.some((entry) => categoryFilterSet.has(entry.trim()))));
       if (!matchesBrand || !matchesCategory) return rows;
       const key = movement.itemCode;
       const current = (balance.get(key) ?? 0) + movement.quantity;
@@ -3748,7 +4987,7 @@ function buildReport(
       const itemDescription = item?.description ?? "";
       const documentDescription = sourceChallan
         ? `${sourceChallan.type === "PURCHASE" ? "Purchase" : "Sale"} challan · ${sourceChallan.number} · ${accountDescription(sourceChallan.party)}`
-        : `${movement.type.replaceAll("_", " ")} · ${movement.document}`;
+        : `${movement.type.replaceAll("_", " ")} · ${movement.document}${pendingParty(movement) ? ` · ${pendingParty(movement)}` : ""}`;
       if (
         !dated(movement.date) ||
         !has(
@@ -3800,7 +5039,7 @@ function buildReport(
             : "Balance"]: current,
           ...(name === "Stock Ledger"
             ? {
-                Party: sourceChallan ? accountDescription(sourceChallan.party) : "",
+                Party: sourceChallan ? accountDescription(sourceChallan.party) : pendingParty(movement),
                 Rate: sourceLine
                   ? sourceChallan?.type === "SALE"
                     ? sourceLine.saleRate
@@ -4136,7 +5375,7 @@ function buildReport(
     }
     const balances = accountBalances().filter(
       (row) =>
-        (!accountFilter || selectedAccountCodes?.has(row.code)) &&
+        (!selectedAccountCodes || selectedAccountCodes.has(row.code)) &&
         has(`${row.code} ${row.description}`) &&
         (row.opening !== 0 ||
           row.debit !== 0 ||
@@ -4234,9 +5473,7 @@ function buildReport(
     return statementRows;
   }
   if (name === "Account Activity Summary") {
-    const selectedCodes = accountFilter
-      ? accountDescendantCodes(accounts, accountFilter)
-      : null;
+    const selectedCodes = selectedAccountCodes;
     type ActivityEntry = { date: string; amount: number; doc: string };
     const latestPayment = new Map<string, ActivityEntry>();
     const considerPayment = (code: string, entry: ActivityEntry) => {
@@ -4334,7 +5571,7 @@ function buildReport(
           Math.abs(balance) < 1e-8 &&
           !payment &&
           !salePurchase &&
-          account.code !== accountFilter
+          !accountFilterValues.includes(account.code)
         ) return [];
         return [{
           "A/C Code": account.code,

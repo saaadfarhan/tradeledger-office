@@ -115,7 +115,7 @@ export function DashboardPage({
       note: "In the item list",
     }, {
       label: "Stock Quantity",
-      value: items.reduce((sum, item) => sum + item.stockQuantity, 0).toLocaleString(),
+      value: items.reduce((sum, item) => sum + item.stockQuantity, 0).toLocaleString("en-US"),
       icon: "package" as Mdl2GlyphName,
       note: "Across all items",
     }, { label: "Stock Value", value: money(items.reduce((sum, item) => sum + item.stockQuantity * item.purchaseRate, 0)), icon: "building" as Mdl2GlyphName, note: "At purchase rates" }] : []),

@@ -47,8 +47,10 @@ function Table({
   sorting = true,
   preserveOrder = false,
   sortWithinSingleGroup = false,
+  sortGroupsByColumn,
   groupStartIndices = [],
   suppressRepeatedColumns = [],
+  onOrderedRowKeysChange,
   ...props
 }: React.ComponentProps<"table"> & {
   managed?: boolean;
@@ -61,8 +63,10 @@ function Table({
   sorting?: boolean;
   preserveOrder?: boolean;
   sortWithinSingleGroup?: boolean;
+  sortGroupsByColumn?: string;
   groupStartIndices?: number[];
   suppressRepeatedColumns?: string[];
+  onOrderedRowKeysChange?: (orderedRowKeys: string[]) => void;
 }) {
   const [filter, setFilter] = React.useState("")
   const [page, setPage] = React.useState(0)
@@ -128,10 +132,13 @@ function Table({
     }
     return []
   }
-  const isSummaryGroupEnd = (row: React.ReactNode) =>
-    React.isValidElement<Record<string, unknown>>(row) && row.props["data-summary-group-end"] === "true"
-  const isGroupStartRow = (row: React.ReactNode) =>
-    React.isValidElement<Record<string, unknown>>(row) && row.props["data-group-start"] === "true"
+  const hasRowMarker = (row: React.ReactNode, marker: string): boolean => {
+    if (!React.isValidElement<Record<string, unknown>>(row)) return false
+    if (row.props[marker] === "true") return true
+    return React.Children.toArray(row.props.children as React.ReactNode).some((child) => hasRowMarker(child, marker))
+  }
+  const isSummaryGroupEnd = (row: React.ReactNode) => hasRowMarker(row, "data-summary-group-end")
+  const isGroupStartRow = (row: React.ReactNode) => hasRowMarker(row, "data-group-start")
   const findHeaders = (): Array<{ key: string; index: number; sortable: boolean }> => {
     const headers: Array<{ key: string; index: number; sortable: boolean }> = []
     const visit = (node: React.ReactNode) => {
@@ -161,6 +168,17 @@ function Table({
     return headers
   }
   const sortableHeaders = React.useMemo(findHeaders, [children, sorting])
+  const resolveDefaultSort = (): TableSort | null => {
+    if (defaultSort && sortableHeaders.some(({ key, sortable }) => sortable && key === defaultSort.key)) {
+      return { ...defaultSort }
+    }
+    const dateHeader = sortableHeaders.find(({ key, sortable }) => sortable && /date|issued|created/i.test(key))
+    return dateHeader ? { key: dateHeader.key, direction: "asc" } : null
+  }
+  const defaultResolvedSort = resolveDefaultSort()
+  const isDefaultSort = sort
+    ? Boolean(defaultResolvedSort && defaultResolvedSort.key === sort.key && defaultResolvedSort.direction === sort.direction)
+    : defaultResolvedSort === null
   React.useEffect(() => {
     if (!sorting || !sortableHeaders.length) {
       if (sort) setSort(null)
@@ -170,9 +188,8 @@ function Table({
     // (for example when switching between reports). Fall back to the date column
     // instead of silently showing unsorted rows with no active indicator.
     if (sort && sortableHeaders.some(({ key, sortable }) => sortable && key === sort.key)) return
-    const dateHeader = sortableHeaders.find(({ key, sortable }) => sortable && /date|issued|created/i.test(key))
-    setSort(dateHeader ? { key: dateHeader.key, direction: "asc" } : null)
-  }, [sortableHeaders, sort, sorting])
+    setSort(resolveDefaultSort())
+  }, [sortableHeaders, sort, sorting, defaultSort])
   const orderedRows = React.useMemo(() => {
     if (!sorting || preserveOrder || !sort) return dataRows
     const header = sortableHeaders.find((candidate) => candidate.key === sort.key && candidate.sortable)
@@ -206,11 +223,18 @@ function Table({
         ))
         return [...startRows, ...sortableRows, ...summaryRows]
       })
-      orderedGroups.sort((a, b) => compareTableText(
-        rowText(cellsForRow(a[0])[header.index]),
-        rowText(cellsForRow(b[0])[header.index]),
-        sort.direction,
-      ))
+      if (sortWithinSingleGroup && header.key === sortGroupsByColumn) {
+        orderedGroups.sort((a, b) => {
+          const aRow = a.find((row) => !isSummaryGroupEnd(row)) ?? a[0]
+          const bRow = b.find((row) => !isSummaryGroupEnd(row)) ?? b[0]
+          if (!aRow || !bRow) return 0
+          return compareTableText(
+            rowText(cellsForRow(aRow)[header.index]),
+            rowText(cellsForRow(bRow)[header.index]),
+            sort.direction,
+          )
+        })
+      }
       return orderedGroups.flat()
     }
     // Rows form a multi-row record only when they end with a summary marker.
@@ -252,7 +276,14 @@ function Table({
       )
     })
     return groups.flat()
-  }, [dataRows, preserveOrder, sorting, sort, sortableHeaders, sortWithinSingleGroup, groupStartIndices])
+  }, [dataRows, preserveOrder, sorting, sort, sortableHeaders, sortWithinSingleGroup, sortGroupsByColumn, groupStartIndices])
+  const orderedRowKeys = React.useMemo(() => orderedRows.map(rowKey), [orderedRows])
+  const orderedRowKeySignature = orderedRowKeys.join("\u0000")
+  const onOrderedRowKeysChangeRef = React.useRef(onOrderedRowKeysChange)
+  onOrderedRowKeysChangeRef.current = onOrderedRowKeysChange
+  React.useEffect(() => {
+    onOrderedRowKeysChangeRef.current?.(orderedRowKeySignature ? orderedRowKeySignature.split("\u0000") : [])
+  }, [orderedRowKeySignature])
   const onSort = (key: string) => {
     const header = sortableHeaders.find((candidate) => candidate.key === key)
     if (!header?.sortable) return
@@ -264,6 +295,13 @@ function Table({
     setPage(0)
     if (storageKey) {
       try { window.sessionStorage.setItem(storageKey, JSON.stringify(next)) } catch {}
+    }
+  }
+  const resetSort = () => {
+    setSort(resolveDefaultSort())
+    setPage(0)
+    if (storageKey) {
+      try { window.sessionStorage.removeItem(storageKey) } catch {}
     }
   }
   const searchableRows = React.useMemo(() => orderedRows.map((row) => ({ row, text: rowText(row).toLowerCase() })), [orderedRows])
@@ -377,6 +415,19 @@ function Table({
         {toolbarStart ?? (filterable ? <div className="relative min-w-48 flex-1 sm:max-w-sm"><Mdl2Icon name="search" className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" /><Input data-operator-search title="Focus search (Ctrl+F)" aria-label="Filter table rows" className="h-10 min-w-0 pl-10 focus-visible:ring-0" placeholder="Filter these records…" value={filter} onChange={(event) => { setFilter(event.target.value); setPage(0) }} /></div> : <span />)}
         <div className="flex flex-wrap items-center justify-end gap-2 text-sm text-muted-foreground">
           <span>{from}–{to} of {matching.length}</span>
+          {sorting && sortableHeaders.length > 0 && (
+            <Button
+              type="button"
+              variant="outline"
+              size="icon-sm"
+              aria-label="Reset sort to default"
+              title={defaultResolvedSort ? `Reset sort to default (${defaultResolvedSort.key} ${defaultResolvedSort.direction === "asc" ? "ascending" : "descending"})` : "Reset sort to default order"}
+              disabled={isDefaultSort}
+              onClick={resetSort}
+            >
+              <Mdl2Icon name="refresh" />
+            </Button>
+          )}
           <Button type="button" variant="outline" size="icon-sm" aria-label="Previous table page" disabled={currentPage === 0} onClick={() => setPage((value) => Math.max(0, value - 1))}><Mdl2Icon name="chevronLeft" /></Button><span className="tabular-nums">{currentPage + 1} / {pageCount}</span><Button type="button" variant="outline" size="icon-sm" aria-label="Next table page" disabled={currentPage + 1 >= pageCount} onClick={() => setPage((value) => Math.min(pageCount - 1, value + 1))}><Mdl2Icon name="chevronRight" /></Button>
         </div>
       </div>}

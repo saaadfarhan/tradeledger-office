@@ -407,6 +407,61 @@
   background-color: transparent !important;
 }
 
+[data-slot="table-row"].trial-balance-total-row > [data-slot="table-cell"] {
+  border-left: 0 !important;
+  border-right: 0 !important;
+}
+[data-slot="table-row"].trial-balance-total-row {
+  background-color: transparent !important;
+}
+[data-slot="table-body"] [data-slot="table-row"].trial-balance-break-row {
+  background-color: transparent !important;
+}
+[data-slot="table-row"].trial-balance-break-row > [data-slot="table-cell"] {
+  border: 0 !important;
+  padding: 0 !important;
+  height: 1.5rem;
+}
+[data-slot="table-row"].trial-balance-parent-break > [data-slot="table-cell"] {
+  border-top: 1px solid var(--table-border);
+}
+[data-slot="table-body"] [data-slot="table-row"].trial-balance-blank-parent {
+  background-color: color-mix(in srgb, var(--muted) 45%, transparent) !important;
+}
+[data-slot="table-row"].trial-balance-blank-parent > [data-slot="table-cell"] {
+  font-weight: 700;
+}
+.trial-balance-summary {
+  display: grid;
+  gap: 0.5rem;
+  border-top: 1px solid var(--table-border);
+  padding-top: 1rem;
+}
+.trial-balance-summary h3 {
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+.trial-balance-summary dl {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 0.5rem;
+  margin: 0;
+  text-align: center;
+  white-space: nowrap;
+}
+.trial-balance-summary dt {
+  font-weight: 700;
+}
+.trial-balance-summary dd {
+  margin: 0.25rem 0 0;
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 760px) {
+  .trial-balance-summary dl {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
 .party-item-detail-table tbody tr:last-child > td {
   border-bottom: 1px solid var(--table-border) !important;
 }
@@ -1110,6 +1165,66 @@ section.print-report-summary.print-report-summary-purchase-profit dl div {
   border-top: 1.5px solid #000;
   font-weight: 700;
 }
+.print-table .trial-balance-print-total td {
+  border-left: 0 !important;
+  border-right: 0 !important;
+  border-top: 1px solid #000 !important;
+  border-bottom: 1.5px solid #000 !important;
+  background: #fafafa;
+  font-weight: 700;
+}
+.print-table .trial-balance-print-break-row td {
+  border-left: 0 !important;
+  border-right: 0 !important;
+  background: transparent !important;
+  height: 4.5mm;
+  padding: 0 !important;
+}
+.print-table .trial-balance-print-main-parent td:first-child,
+.print-table .trial-balance-print-main-parent:not(.trial-balance-print-blank-parent) td {
+  background: #f3f4f6;
+  font-weight: 700;
+}
+.print-table .trial-balance-print-has-children:not(.trial-balance-print-main-parent) td:first-child {
+  font-weight: 600;
+}
+.trial-balance-print-account {
+  display: inline-flex;
+  align-items: center;
+  gap: 2.5px;
+  text-align: left;
+}
+.trial-balance-print-icon {
+  width: 8.5pt;
+  height: 8.5pt;
+  flex-shrink: 0;
+  color: #374151;
+}
+.print-table .trial-balance-print-zero {
+  color: #9ca3af;
+}
+.print-table .trial-balance-print-blank-parent td {
+  background: #f3f4f6;
+  font-weight: 700;
+}
+.aging-print-sections {
+  display: block;
+}
+.print-table .aging-print-party-header td {
+  background: #f3f4f6;
+  font-weight: 700;
+}
+.print-table .aging-print-bill-row td {
+  background: #fafafa;
+  font-weight: 600;
+}
+.print-table .aging-print-settled-row td {
+  color: #6b7280;
+}
+.print-table .aging-print-unclear-cheque-row td {
+  color: #a16207;
+  font-style: italic;
+}
 .print-report .print-table .print-item-total td {
   border: 0 !important;
 }
@@ -1120,6 +1235,9 @@ section.print-report-summary.print-report-summary-purchase-profit dl div {
   font-weight: 600;
 }
 .print-total {
+  display: flex;
+  justify-content: flex-end;
+  gap: 4mm;
   margin-top: 3mm;
   text-align: right;
   font-size: 12pt;
@@ -1200,6 +1318,11 @@ section.print-report-summary.print-report-summary-purchase-profit dl div {
 .print-rate-list .print-table td:nth-child(4) {
   width: 20%;
 }
+.print-pending-goods .print-table th:nth-child(n + 2):nth-child(-n + 4),
+.print-pending-goods .print-table td:nth-child(n + 2):nth-child(-n + 4) {
+  text-align: center;
+}
+
 .print-report-brand {
   display: flex;
   min-width: 0;
@@ -1347,6 +1470,16 @@ section.print-report-summary.print-report-summary-purchase-profit dl div {
 .print-report-summary-sales-profitability dl {
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
+.print-report-summary-party-ledger dl {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.print-report-summary-trial-balance dl {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+.print-report-summary-aging dl {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  white-space: nowrap;
+}
 .print-report-summary-yearly dl {
   width: fit-content;
   min-width: 42mm;
@@ -1400,6 +1533,20 @@ section.print-report-summary.print-report-summary-purchase-profit dl div {
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   text-align: center;
+}
+.print-sheet .print-report-summary.print-report-summary-pending-goods dl {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  width: 100%;
+  margin-left: 0;
+  text-align: right;
+  white-space: nowrap;
+}
+.print-sheet .print-report-summary.print-report-summary-pending-goods dl div,
+.print-sheet .print-report-summary.print-report-summary-pending-goods dt,
+.print-sheet .print-report-summary.print-report-summary-pending-goods dd {
+  text-align: right;
 }
 .print-challan {
   font-size: 9pt;

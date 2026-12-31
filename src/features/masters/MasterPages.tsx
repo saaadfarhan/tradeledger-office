@@ -35,8 +35,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import type { Account, Item, ItemAttributes } from "@/types";
+import type { Account, CompanyProfile, Item, ItemAttributes, PendingGood, PendingGoodInput } from "@/types";
 import { ConfirmActionDialog } from "@/components/feedback/ConfirmActionDialog";
+import { PrintDocument, PrintPreviewDialog } from "@/features/printing/PrintDocument";
+import { requestPrint } from "@/features/printing/request-print";
 import { FormSectionHeading } from "@/components/forms/FormSectionHeading";
 import { formatMoney as money, formatQuantity } from "@/lib/formatters";
 import {
@@ -790,6 +792,241 @@ export function ItemsTable({
   );
 }
 
+export function PendingGoodsTable({
+  rows,
+  catalogItems,
+  accounts,
+  company,
+  logo,
+  query,
+  onSearch,
+  onSave,
+  onDelete,
+}: {
+  rows: PendingGood[];
+  catalogItems: Item[];
+  accounts: Account[];
+  company: CompanyProfile | null;
+  logo: string | null;
+  query: string;
+  onSearch: (value: string) => void;
+  onSave: (value: PendingGoodInput) => Promise<void>;
+  onDelete: (id: number) => Promise<void>;
+}) {
+  const [printPreviewOpen, setPrintPreviewOpen] = useState(false);
+  const [pendingTableOrder, setPendingTableOrder] = useState<string[]>([]);
+  const brandOptions = useMemo(
+    () =>
+      [...new Set(
+        catalogItems
+          .flatMap((item) => item.brands ?? [])
+          .map((name) => name.trim())
+          .filter(Boolean),
+      )].sort((a, b) => a.localeCompare(b)),
+    [catalogItems],
+  );
+  const categoryOptions = (brandName: string) => {
+    const brand = brandName.trim();
+    if (!brand) return [];
+    return [...new Set(
+      catalogItems
+        .filter((item) => (item.brands ?? []).some((name) => name.trim() === brand))
+        .flatMap((item) => item.categories ?? [])
+        .map((name) => name.trim())
+        .filter(Boolean),
+    )].sort((a, b) => a.localeCompare(b));
+  };
+  const itemOptions = (brandName: string, categoryName: string) => {
+    const brand = brandName.trim();
+    const category = categoryName.trim();
+    if (!brand || !category) return [];
+    return catalogItems
+      .filter(
+        (item) =>
+          (item.brands ?? []).some((name) => name.trim() === brand) &&
+          (item.categories ?? []).some((name) => name.trim() === category),
+      )
+      .sort(
+        (a, b) =>
+          a.description.localeCompare(b.description) || a.code.localeCompare(b.code),
+      )
+      .map((item) => ({ value: item.code, label: item.description }));
+  };
+  const pendingRecords = rows.map((row) => ({
+    code: String(row.id),
+    description: row.partyName,
+    partyName: row.partyName,
+    brand: row.brand,
+    category: row.category,
+    itemCode: row.itemCode,
+    itemName: row.itemName,
+    quantity: String(row.quantity),
+  }));
+  const pendingRows = rows.map((row) => [
+    row.partyName,
+    row.brand,
+    row.category,
+    row.itemName || row.itemCode,
+    formatQuantity(row.quantity),
+  ]);
+  const pendingOrderIndex = new Map(pendingTableOrder.map((key, index) => [key, index]));
+  const orderedPendingRows = [...rows].sort((left, right) => {
+    const leftIndex = pendingOrderIndex.get(String(left.id));
+    const rightIndex = pendingOrderIndex.get(String(right.id));
+    if (leftIndex !== undefined && rightIndex !== undefined) return leftIndex - rightIndex;
+    if (leftIndex !== undefined) return -1;
+    if (rightIndex !== undefined) return 1;
+    return 0;
+  });
+  const pendingPrintRows = orderedPendingRows.map((row) => [
+    row.partyName,
+    row.brand,
+    row.category,
+    row.itemName || row.itemCode,
+    formatQuantity(row.quantity),
+  ]);
+  const printColumns = ["Party name", "Brand", "Category", "Item", "Qty"];
+  const printFilters = query.trim() ? [`Search: ${query.trim()}`] : [];
+  const totalQuantity = rows.reduce((total, row) => total + Number(row.quantity || 0), 0);
+  const printSummaryFigures = [
+    { label: "Total Quantity", value: formatQuantity(totalQuantity) },
+  ];
+  return (
+    <>
+    <MasterTable
+      idKind="pendingGood"
+      title="Pending Goods"
+      createLabel="Add pending goods"
+      headerActions={
+        <Button
+          type="button"
+          variant="outline"
+          title="Print pending goods"
+          onClick={() => setPrintPreviewOpen(true)}
+        >
+          <Mdl2Icon name="print" data-icon="inline-start" />
+          Print
+        </Button>
+      }
+      toolbarStart={
+        <div className="relative w-full max-w-sm">
+          <Mdl2Icon name="search" className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            data-operator-search
+            title="Focus search (Ctrl+F)"
+            aria-label="Search pending goods"
+            className="pl-9"
+            placeholder="Search pending goods"
+            value={query}
+            onChange={(event) => onSearch(event.target.value)}
+          />
+        </div>
+      }
+      columns={["Party name", "Brand", "Category", "Item", "Qty", "Actions"]}
+      rows={pendingRows}
+      records={pendingRecords}
+      rowKeys={pendingRecords.map((record) => record.code)}
+      onOrderedRowKeysChange={(keys) => setPendingTableOrder((current) => current.length === keys.length && current.every((key, index) => key === keys[index]) ? current : keys)}
+      baselineRecords={rows as unknown as Array<Record<string, unknown>>}
+      fields={[
+        {
+          key: "partyName",
+          label: "Party name",
+          section: "Pending goods details",
+          type: "select",
+          searchable: true,
+          required: true,
+          optionsFor: () =>
+            accounts.map((account) => ({
+              value: account.description,
+              label: `${account.description} — ${account.code}`,
+            })),
+          emptyHint: "Add accounts in Chart of Accounts first.",
+          placeholder: "Select party",
+        },
+        {
+          key: "brand",
+          label: "Brand",
+          type: "persisted-select",
+          options: brandOptions,
+          searchable: true,
+          required: true,
+          resetOnChange: ["category", "itemCode"],
+          emptyHint: "Add items with brands on the Items page first.",
+        },
+        {
+          key: "category",
+          label: "Category",
+          type: "persisted-select",
+          optionsFor: (values) => categoryOptions(values.brand ?? ""),
+          searchable: true,
+          required: true,
+          resetOnChange: ["itemCode"],
+          emptyHint: "Select a brand first.",
+        },
+        {
+          key: "itemCode",
+          label: "Item",
+          type: "select",
+          optionsFor: (values) =>
+            itemOptions(values.brand ?? "", values.category ?? ""),
+          searchable: true,
+          required: true,
+          saveOnLast: true,
+          emptyHint: "Select a brand and category first.",
+          placeholder: "Select item",
+        },
+        {
+          key: "quantity",
+          label: "Qty",
+          section: "Stock",
+          type: "number",
+          required: true,
+        },
+      ]}
+      onSave={async (value, baseline) => {
+        await onSave({
+          id: baseline ? Number(value.code) : undefined,
+          partyName: value.partyName ?? "",
+          brand: value.brand ?? "",
+          category: value.category ?? "",
+          itemCode: value.itemCode ?? "",
+          quantity: Number(value.quantity),
+        });
+      }}
+      onDelete={async (code) => onDelete(Number(code))}
+    />
+    <PrintDocument
+      company={company}
+      logo={logo}
+      title="Pending Goods"
+      columns={printColumns}
+      rows={pendingPrintRows}
+      numericColumns={["Qty"]}
+      reportLayout
+      pageSize="narrow"
+      reportFilters={printFilters}
+      summaryFigures={printSummaryFigures}
+    />
+    <PrintPreviewDialog
+      open={printPreviewOpen}
+      onOpenChange={setPrintPreviewOpen}
+      onPrint={requestPrint}
+      company={company}
+      logo={logo}
+      title="Pending Goods"
+      columns={printColumns}
+      rows={pendingPrintRows}
+      numericColumns={["Qty"]}
+      reportLayout
+      pageSize="narrow"
+      reportFilters={printFilters}
+      summaryFigures={printSummaryFigures}
+    />
+    </>
+  );
+}
+
 type EditorField = {
   key: string;
   label: string;
@@ -814,6 +1051,10 @@ type EditorField = {
   defaultValue?: string;
   locationOptions?: string[];
   options?: Array<{ value: string; label: string }> | string[];
+  optionsFor?: (
+    values: Record<string, string>,
+  ) => Array<{ value: string; label: string }> | string[];
+  resetOnChange?: string[];
 };
 
 type TreeRowControl = {
@@ -912,12 +1153,15 @@ export function MasterTable({
   treeRows,
   treeDescription,
   treeActions,
+  headerActions,
   toolbarStart,
   rowAction,
+  rowKeys,
   focusCode,
   onFocusHandled,
+  onOrderedRowKeysChange,
 }: {
-  idKind: "account" | "item";
+  idKind: "account" | "item" | "pendingGood";
   title: string;
   createLabel: string;
   columns: string[];
@@ -946,10 +1190,13 @@ export function MasterTable({
   treeRows?: TreeRowControl[];
   treeDescription?: string;
   treeActions?: React.ReactNode;
+  headerActions?: React.ReactNode;
   toolbarStart?: React.ReactNode;
   rowAction?: { label: string; onSelect: (index: number) => void };
+  rowKeys?: string[];
   focusCode?: string;
   onFocusHandled?: () => void;
+  onOrderedRowKeysChange?: (orderedRowKeys: string[]) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [editIndex, setEditIndex] = useState<number | null>(null);
@@ -1004,7 +1251,9 @@ export function MasterTable({
         initial[idField.key] =
           idKind === "account"
             ? nextAccountCode("", accountCodeRecords)
-            : await officeBridge.ids.next(idKind);
+            : idKind === "item"
+              ? await officeBridge.ids.next(idKind)
+              : "";
       }
       setValues(initial);
       setOpen(true);
@@ -1029,7 +1278,8 @@ export function MasterTable({
     });
     setOpen(true);
   };
-  const recordName = title.toLowerCase().replace(/s$/, "");
+  const recordName =
+    title === "Pending Goods" ? "pending goods entry" : title.toLowerCase().replace(/s$/, "");
   const submit = async (addAnother = false) => {
     setSaving(true);
     try {
@@ -1068,7 +1318,9 @@ export function MasterTable({
                     parentCode: values.parentCode ?? "",
                   },
                 ])
-              : await officeBridge.ids.next(idKind);
+              : idKind === "item"
+                ? await officeBridge.ids.next(idKind)
+                : "";
         }
         setValues(repeated);
         const firstField = fields.find((field) => !field.auto);
@@ -1164,7 +1416,10 @@ export function MasterTable({
                 </Button>
               </div>
             ) : (
-              treeActions
+              <>
+                {headerActions}
+                {treeActions}
+              </>
             )}
             <Button
               data-operator-new
@@ -1191,6 +1446,7 @@ export function MasterTable({
               toolbarStart={toolbarStart}
               sorting={!treeRows}
               preserveOrder={Boolean(treeRows)}
+              onOrderedRowKeysChange={onOrderedRowKeysChange}
             >
               <TableHeader>
                 <TableRow>
@@ -1248,7 +1504,7 @@ export function MasterTable({
               <TableBody>
                 {rows.map((row, index) => (
                   <TableRow
-                    key={treeRows?.[index]?.code ?? row[0]}
+                    key={treeRows?.[index]?.code ?? rowKeys?.[index] ?? row[0]}
                     data-record-code={idKind === "item" ? row[0] : undefined}
                     data-state={
                       selectedCodes.includes(row[0]) ? "selected" : undefined
@@ -1474,7 +1730,10 @@ export function MasterTable({
                   .map((field) => {
                     const raw = selectedRecord[field.key];
                     if (!raw) return null;
-                    const matched = field.options?.find((opt) =>
+                    const matchedOptions = field.optionsFor
+                      ? field.optionsFor(selectedRecord)
+                      : field.options;
+                    const matched = matchedOptions?.find((opt) =>
                       typeof opt === "string" ? opt === raw : opt.value === raw,
                     );
                     const resolved = matched
@@ -1511,6 +1770,9 @@ export function MasterTable({
           <div className="min-h-0 flex-1 overflow-y-auto px-6 py-6">
           <FieldGroup className="grid content-start grid-cols-1 gap-x-5 gap-y-5 sm:grid-cols-2">
             {fields.map((field) => {
+              const resolvedOptions = field.optionsFor
+                ? field.optionsFor(values)
+                : field.options;
               if (
                 (idKind === "account" || idKind === "item") &&
                 field.key === "code"
@@ -1549,12 +1811,14 @@ export function MasterTable({
                           : (values[field.key] ?? "")
                       }
                       onChange={(value) =>
-                        setValues((current) => ({
-                          ...current,
-                          [field.key]: value,
-                        }))
+                        setValues((current) => {
+                          const next = { ...current, [field.key]: value };
+                          for (const key of field.resetOnChange ?? [])
+                            next[key] = "";
+                          return next;
+                        })
                       }
-                      options={(field.options as string[]) ?? []}
+                      options={(resolvedOptions as string[]) ?? []}
                       searchable={field.searchable}
                       openOnFocus={idKind === "item" && field.key === "description"}
                       addDescription={field.addDescription}
@@ -1566,6 +1830,10 @@ export function MasterTable({
                             ? "editor-description"
                             : idKind === "item" && field.key === "description"
                               ? "editor-unit"
+                            : idKind === "pendingGood" && field.key === "brand"
+                              ? "editor-category"
+                            : idKind === "pendingGood" && field.key === "category"
+                              ? "editor-itemCode"
                             : undefined
                       }
                       onAdd={async (value) => {
@@ -1674,23 +1942,26 @@ export function MasterTable({
                                 );
                               }
                             } else {
-                              setValues((current) => ({
-                                ...current,
-                                [field.key]: value,
-                              }));
+                              setValues((current) => {
+                                const next = { ...current, [field.key]: value };
+                                for (const key of field.resetOnChange ?? [])
+                                  next[key] = "";
+                                return next;
+                              });
                             }
                           }}
                           options={
-                            (field.options as Array<{
+                            (resolvedOptions as Array<{
                               value: string;
                               label: string;
-                            }>) ?? []
+                            }> | undefined) ?? []
                           }
                           emptyHint={field.emptyHint}
                           saveOnLast={field.saveOnLast}
+                          searchable={field.searchable}
                           placeholder={
                             (
-                              field.options as
+                              resolvedOptions as
                                 | Array<{ value: string; label: string }>
                                 | undefined
                             )?.find((option) => !option.value)?.label ??
@@ -1743,7 +2014,10 @@ export function MasterTable({
                             disabled={field.auto}
                             step={field.type === "number" ? "any" : undefined}
                             min={
-                              field.key === "quantityToAdd" ? "0" : undefined
+                              field.key === "quantityToAdd" ||
+                              field.key === "quantity"
+                                ? "0"
+                                : undefined
                             }
                             placeholder={field.placeholder}
                             value={values[field.key] ?? ""}

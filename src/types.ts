@@ -30,6 +30,23 @@ export type ItemAttributes = { brands: string[]; categories: string[]; units?: s
 export type ItemBrandDeletion = { attributes: ItemAttributes; usage: { items: number; challanLines: number } };
 export type ItemBrandUsage = { items: number; challanLines: number };
 export type ItemCategory = { id: number; name: string; description: string };
+export type PendingGood = {
+  id: number;
+  partyName: string;
+  brand: string;
+  category: string;
+  itemCode: string;
+  itemName: string;
+  quantity: number;
+};
+export type PendingGoodInput = {
+  id?: number;
+  partyName: string;
+  brand: string;
+  category: string;
+  itemCode: string;
+  quantity: number;
+};
 export type StockMovement = {
   id: number;
   date: string;
@@ -259,6 +276,13 @@ export type CompanyProfile = {
   logoPath: string;
 };
 
+export type WallpaperThemeResult = {
+  signature: string;
+  dataUrl: string | null;
+  solidColor: string | null;
+  unchanged: boolean;
+};
+
 export type OfficeBridge = {
   auth: {
     status: () => Promise<{
@@ -318,6 +342,9 @@ export type OfficeBridge = {
     onScreenshotDownloadComplete: (
       callback: (result: { state: string; path: string }) => void,
     ) => () => void;
+    wallpaperTheme: (
+      knownSignature: string | null,
+    ) => Promise<WallpaperThemeResult>;
   };
   connection: {
     get: () => Promise<OfficeConnection>;
@@ -460,6 +487,11 @@ export type OfficeBridge = {
     deleteUnit: (name: string) => Promise<ItemAttributes>;
     save: (value: Item & { __baseline?: Partial<Item> }) => Promise<Item>;
     remove: (code: string) => Promise<void>;
+  };
+  pendingGoods: {
+    list: () => Promise<PendingGood[]>;
+    save: (value: PendingGoodInput) => Promise<PendingGood>;
+    remove: (id: number) => Promise<void>;
   };
   challans: {
     list: (type?: string) => Promise<Challan[]>;

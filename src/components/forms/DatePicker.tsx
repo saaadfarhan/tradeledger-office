@@ -44,6 +44,34 @@ export function DatePicker({
       .replace(/ +/g, "-")
       .replace(/-+/g, "-");
 
+  const formatTypedDate = (text: string) => {
+    const digits = text.replace(/\D/g, "").slice(0, 8);
+    if (digits.length <= 2) return digits;
+    if (digits.length <= 4) return `${digits.slice(0, 2)}-${digits.slice(2)}`;
+    return `${digits.slice(0, 2)}-${digits.slice(2, 4)}-${digits.slice(4)}`;
+  };
+
+  const commitDateText = (text: string) => {
+    const match = /^(\d{1,2})-(\d{1,2})-(\d{2}|\d{4})$/.exec(text);
+    if (!match) return false;
+    const [, dayText, monthText, yearText] = match;
+    const day = Number(dayText);
+    const month = Number(monthText);
+    const year = yearText.length === 2 ? 2000 + Number(yearText) : Number(yearText);
+    const date = new Date(year, month - 1, day);
+    if (
+      date.getFullYear() === year &&
+      date.getMonth() === month - 1 &&
+      date.getDate() === day
+    ) {
+      setManualError("");
+      onChange(format(date, "yyyy-MM-dd"));
+      return true;
+    }
+    setManualError("Enter a valid date.");
+    return false;
+  };
+
   useEffect(() => {
     setDraft(validSelectedDate ? format(validSelectedDate, "dd-MM-yyyy") : "");
     setManualError("");
@@ -138,8 +166,13 @@ export function DatePicker({
           data-enter-navigation-control
           className="min-w-0 flex-1 rounded-r-none border-r-0 focus-visible:border-input focus-visible:ring-0"
           onChange={(event) => {
-            setDraft(normalizeDraft(event.currentTarget.value));
+            const rawText = event.currentTarget.value;
+            const nextDraft = /[- ]/.test(rawText)
+              ? normalizeDraft(rawText).slice(0, 10)
+              : formatTypedDate(rawText);
+            setDraft(nextDraft);
             setManualError("");
+            if (nextDraft.length === 10) commitDateText(nextDraft);
           }}
           onBlur={commitManualDate}
           onKeyDown={(event) => {

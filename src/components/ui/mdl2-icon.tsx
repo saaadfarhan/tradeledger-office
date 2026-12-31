@@ -139,6 +139,7 @@ export const MDL2_GLYPHS = {
   moon: WeatherMoonRegular,
   more: MoreHorizontalRegular,
   package: BoxRegular,
+  page: DocumentRegular,
   paneClose: PanelLeftContractRegular,
   paneDockLeft: PanelLeftRegular,
   paneOpen: PanelLeftExpandRegular,

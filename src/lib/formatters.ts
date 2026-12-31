@@ -28,8 +28,10 @@ export const formatDateTime = (value: string) => {
     : DISPLAY_DATE_TIME_FORMAT.format(parsed).replaceAll("/", "-");
 };
 
+const PAKISTANI_NUMBER_LOCALE = "en-US";
+
 export const formatMoney = (value: number) => {
-  const formatted = new Intl.NumberFormat(undefined, {
+  const formatted = new Intl.NumberFormat(PAKISTANI_NUMBER_LOCALE, {
     maximumFractionDigits: 0,
   }).format(Math.abs(value));
   return value < 0 ? `(${formatted})` : formatted;
@@ -38,13 +40,13 @@ export const formatMoney = (value: number) => {
 export const formatQuantity = (value: number) =>
   Number.isFinite(value) && value === 0
     ? "—"
-    : new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 }).format(value);
+    : new Intl.NumberFormat(PAKISTANI_NUMBER_LOCALE, { maximumFractionDigits: 0 }).format(value);
 
 export const formatPakistaniNumber = (value: string | number) => {
   if (value === "") return "";
   const number = typeof value === "number" ? value : Number(value);
   if (!Number.isFinite(number)) return String(value);
-  return new Intl.NumberFormat("en-IN", {
+  return new Intl.NumberFormat(PAKISTANI_NUMBER_LOCALE, {
     useGrouping: true,
     maximumFractionDigits: 0,
   }).format(number);
@@ -59,7 +61,7 @@ export const formatPakistaniNumberInput = (value: string) => {
   if (!integerPart && !fractionPart && decimalIndex < 0) return negative ? "-" : "";
 
   const groupedInteger = integerPart
-    ? new Intl.NumberFormat("en-IN", { maximumFractionDigits: 0 }).format(BigInt(integerPart))
+    ? new Intl.NumberFormat(PAKISTANI_NUMBER_LOCALE, { maximumFractionDigits: 0 }).format(BigInt(integerPart))
     : "0";
   return `${negative ? "-" : ""}${groupedInteger}${decimalIndex < 0 ? "" : `.${fractionPart}`}`;
 };

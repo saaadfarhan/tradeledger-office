@@ -20,6 +20,7 @@ import {
   AccordionTrigger,
 } from "@/components/ui/accordion";
 import { Input } from "@/components/ui/input";
+import { AppStatusBar } from "@/components/layout/AppStatusBar";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Field } from "@/components/forms/Fields";
 import { Separator } from "@/components/ui/separator";
@@ -71,6 +72,7 @@ import type {
   OfficeConnection,
   OfficeSession,
   OfficeUser,
+  PendingGood,
   StockMovement,
   Voucher,
 } from "@/types";
@@ -78,6 +80,7 @@ import { REPORT_NAMES } from "@/lib/report-names";
 import { matchAppKeybinding } from "@/lib/app-keybindings";
 import {
   applyTheme,
+  WALLPAPER_ACCENT,
   readAccentColor,
   readContrastMode,
   readDirection,
@@ -95,6 +98,7 @@ import {
   type TextScale,
   type ThemeMode,
 } from "@/lib/theme";
+import { extractAccentFromImageDataUrl } from "@/lib/wallpaper-color";
 import { SignInPage } from "@/features/auth/SignInPage";
 import { PageLoading } from "@/app/PageLoading";
 import { CompanyProfilePage } from "@/features/company/CompanyProfilePage";
@@ -116,12 +120,13 @@ import {
   AccountsTable,
   ItemsTable,
   MasterPage,
+  PendingGoodsTable,
 } from "@/features/masters/MasterPages";
 import { RateListPage } from "@/features/masters/RateListPage";
 import { ChallanPage } from "@/features/challans/ChallanPage";
 import { ChequePage } from "@/features/cheques/ChequePage";
 import type { Page } from "@/app/navigation";
-import { formatDate, todayIsoDate as today } from "@/lib/formatters";
+import { formatDate } from "@/lib/formatters";
 import { hasPagePermission, pageNames } from "@/app/navigation";
 import {
   CursorContextMenu,
@@ -191,7 +196,7 @@ const navigationGroups: Array<{
   {
     title: "Stockroom",
     icon: "package",
-    pages: ["locations", "transfer"],
+    pages: ["locations", "transfer", "pendingGoods"],
   },
   {
     title: "Daily Work",
@@ -369,9 +374,14 @@ export function App() {
   const [contrastMode, setContrastMode] =
     useState<ContrastMode>(readContrastMode);
   const [accentColor, setAccentColor] = useState(readAccentColor);
+  const [wallpaperAccent, setWallpaperAccent] = useState<string | null>(null);
   const [textScale, setTextScale] = useState<TextScale>(readTextScale);
   const [direction] = useState<Direction>(readDirection);
   const resolvedTheme = resolveThemeMode(themeMode);
+  const effectiveAccentColor =
+    accentColor === WALLPAPER_ACCENT
+      ? (wallpaperAccent ?? "default")
+      : accentColor;
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState("");
@@ -393,6 +403,7 @@ export function App() {
   const [companyLogo, setCompanyLogo] = useState<string | null>(null);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [items, setItems] = useState<Item[]>([]);
+  const [pendingGoods, setPendingGoods] = useState<PendingGood[]>([]);
   const [challans, setChallans] = useState<Challan[]>([]);
   const [cheques, setCheques] = useState<Cheque[]>([]);
   const [stockMovements, setStockMovements] = useState<StockMovement[]>([]);
@@ -547,7 +558,7 @@ export function App() {
     applyTheme(
       themeMode,
       contrastMode,
-      accentColor,
+      effectiveAccentColor,
       textScale,
       direction,
     );
@@ -556,7 +567,52 @@ export function App() {
     saveAccentColor(accentColor);
     saveTextScale(textScale);
     saveDirection(direction);
-  }, [themeMode, contrastMode, accentColor, textScale, direction, systemRevision]);
+  }, [
+    themeMode,
+    contrastMode,
+    accentColor,
+    effectiveAccentColor,
+    textScale,
+    direction,
+    systemRevision,
+  ]);
+
+  useEffect(() => {
+    if (accentColor !== WALLPAPER_ACCENT) return;
+    if (!("__TAURI_INTERNALS__" in window)) return;
+    let cancelled = false;
+    let signature: string | null = null;
+    let inFlight = false;
+    const refresh = async () => {
+      if (cancelled || inFlight) return;
+      inFlight = true;
+      try {
+        const result = await officeBridge.app.wallpaperTheme(signature);
+        if (cancelled) return;
+        signature = result.signature;
+        if (result.unchanged) return;
+        const color =
+          result.solidColor ??
+          (result.dataUrl
+            ? await extractAccentFromImageDataUrl(result.dataUrl)
+            : null);
+        if (!cancelled) setWallpaperAccent(color);
+      } catch {
+        // Wallpaper theming is best-effort in browser and non-Windows hosts.
+      } finally {
+        inFlight = false;
+      }
+    };
+    void refresh();
+    const interval = window.setInterval(() => void refresh(), 5000);
+    const handleFocus = () => void refresh();
+    window.addEventListener("focus", handleFocus);
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+      window.removeEventListener("focus", handleFocus);
+    };
+  }, [accentColor]);
 
   // Keep the native Tauri title bar in step with the resolved app theme.
   useEffect(() => {
@@ -647,6 +703,7 @@ export function App() {
           logo,
           accountRows,
           itemRows,
+          pendingRows,
           challanRows,
           chequeRows,
           places,
@@ -665,6 +722,9 @@ export function App() {
             : [],
           can("items") || can("rateList") || can("purchase") || can("sale") || can("reports")
             ? officeBridge.items.list()
+            : [],
+          can("pendingGoods") || can("items")
+            ? officeBridge.pendingGoods.list()
             : [],
           can("reports") || can("payment") || (can("purchase") && can("sale"))
             ? officeBridge.challans.list()
@@ -703,6 +763,7 @@ export function App() {
         setCompanyLogo(logo);
         setAccounts(accountRows);
         setItems(itemRows);
+        setPendingGoods(pendingRows);
         setChallans(challanRows);
         setCheques(chequeRows);
         setLocations(places);
@@ -1107,6 +1168,7 @@ export function App() {
     { id: "rateList" as const, label: "Rate List", icon: "calculator" as Mdl2GlyphName },
     { id: "locations" as const, label: "Locations", icon: "mapPin" as Mdl2GlyphName },
     { id: "transfer" as const, label: "Transfer", icon: "arrowLeftRight" as Mdl2GlyphName },
+    { id: "pendingGoods" as const, label: "Pending Goods", icon: "archive" as Mdl2GlyphName },
     { id: "cheques" as const, label: "Cheque Register", icon: "walletCards" as Mdl2GlyphName },
     { id: "payment" as const, label: "Payment / Receipt", icon: "paymentCards" as Mdl2GlyphName },
     {
@@ -1352,6 +1414,11 @@ export function App() {
 
   const filteredItems = items.filter((row) =>
     `${row.code} ${row.description}`
+      .toLowerCase()
+      .includes(query.toLowerCase()),
+  );
+  const filteredPendingGoods = pendingGoods.filter((row) =>
+    `${row.partyName} ${row.brand} ${row.category} ${row.itemCode} ${row.itemName} ${row.quantity}`
       .toLowerCase()
       .includes(query.toLowerCase()),
   );
@@ -2188,6 +2255,30 @@ export function App() {
                   />
                 </MasterPage>
               )}
+              {page === "pendingGoods" && (
+                <MasterPage
+                  title="Pending Goods"
+                  description="Record pending goods by party, brand, category, and item. Saving deducts the quantity from stock."
+                >
+                  <PendingGoodsTable
+                    rows={filteredPendingGoods}
+                    catalogItems={items}
+                    accounts={accounts}
+                    company={companyProfile}
+                    logo={companyLogo}
+                    query={query}
+                    onSearch={setQuery}
+                    onSave={async (value) => {
+                      await officeBridge.pendingGoods.save(value);
+                      await refresh();
+                    }}
+                    onDelete={async (id) => {
+                      await officeBridge.pendingGoods.remove(id);
+                      await refresh();
+                    }}
+                  />
+                </MasterPage>
+              )}
               {page === "rateList" && <RateListPage items={items} company={companyProfile} logo={companyLogo} />}
               {page === "locations" && (
                 <LocationsPage
@@ -2333,6 +2424,7 @@ export function App() {
                     items={items}
                     accounts={accounts}
                     movements={stockMovements}
+                    pendingGoods={pendingGoods}
                     cheques={cheques}
                     vouchers={vouchers}
                     company={companyProfile}
@@ -2390,6 +2482,7 @@ export function App() {
                   onContrastModeChange={setContrastMode}
                   accentColor={accentColor}
                   onAccentColorChange={setAccentColor}
+                  wallpaperAccent={wallpaperAccent}
                   textScale={textScale}
                   onTextScaleChange={setTextScale}
                 />
@@ -2399,12 +2492,11 @@ export function App() {
               </div>
             </main>
           </div>
-          <footer className="flex shrink-0 items-center justify-between px-2 text-sm text-muted-foreground">
-            <span>Ready · Data stored on this computer</span>
-            <span className="hidden sm:inline">
-              {dashboard?.today ?? today()}
-            </span>
-          </footer>
+          <AppStatusBar
+            connection={officeConnection}
+            username={session.username}
+            busy={busy}
+          />
           <CommandDialog
             open={paletteOpen}
             onOpenChange={setPaletteOpen}

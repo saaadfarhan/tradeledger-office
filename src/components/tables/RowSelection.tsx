@@ -71,7 +71,7 @@ export function TableSelectionToolbar({
 }) {
   if (!count) return null;
   return (
-    <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-[2px] border bg-muted/40 px-3 py-2">
+    <div className="flex h-10 flex-wrap items-center justify-between gap-2 rounded-[2px] border bg-muted/40 px-3 py-0">
       <p className="text-sm font-medium" aria-live="polite">
         {count} selected <span className="font-normal text-muted-foreground">{count === 1 && "· E to edit "}· D to delete</span>
       </p>

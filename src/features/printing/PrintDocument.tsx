@@ -87,6 +87,24 @@ const ACCOUNT_ACTIVITY_PRINT_GROUPS = [
   },
 ];
 
+const TRIAL_BALANCE_PRINT_GROUPS = [
+  {
+    label: "Opening",
+    columns: ["Opening Debit", "Opening Credit"],
+    labels: ["Debit", "Credit"],
+  },
+  {
+    label: "Period",
+    columns: ["Period Debit", "Period Credit"],
+    labels: ["Debit", "Credit"],
+  },
+  {
+    label: "Closing",
+    columns: ["Closing Debit", "Closing Credit"],
+    labels: ["Debit", "Credit"],
+  },
+];
+
 function splitParchiStatementColumns(
   rowHeights: number[],
   headerHeight: number,
@@ -126,7 +144,7 @@ const ZOOM_PRESETS = [1, 1.5, 2, 3];
  * It never derives its scale or width from the app viewport, so resizing the
  * main window or changing the main app's zoom cannot reflow or crop it.
  */
-const DEFAULT_ZOOM = 2;
+const DEFAULT_ZOOM = 1.75;
 
 function clampZoom(value: number) {
   return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(value * 100) / 100));
@@ -148,6 +166,7 @@ export function PrintDocument({
   reportLayout = false,
   reportFilters = [],
   summaryFigures = [],
+  rowClassNames,
   pageSize,
 }: {
   company: CompanyProfile | null;
@@ -171,6 +190,7 @@ export function PrintDocument({
   reportLayout?: boolean;
   reportFilters?: string[];
   summaryFigures?: Array<{ label: string; value: string }>;
+  rowClassNames?: Array<string | undefined>;
   pageSize?: "narrow";
 }) {
   return createPortal(
@@ -191,6 +211,7 @@ export function PrintDocument({
         reportLayout={reportLayout}
         reportFilters={reportFilters}
         summaryFigures={summaryFigures}
+        rowClassNames={rowClassNames}
         pageSize={pageSize}
       />
     </div>,
@@ -220,6 +241,7 @@ export function PrintPreviewDialog({
   reportFilters = [],
   compactTable = false,
   summaryFigures = [],
+  rowClassNames,
   pageSize,
 }: {
   open: boolean;
@@ -249,6 +271,7 @@ export function PrintPreviewDialog({
   reportFilters?: string[];
   compactTable?: boolean;
   summaryFigures?: Array<{ label: string; value: string }>;
+  rowClassNames?: Array<string | undefined>;
   pageSize?: "narrow";
 }) {
   const [zoom, setZoom] = useState(DEFAULT_ZOOM);
@@ -276,7 +299,7 @@ export function PrintPreviewDialog({
   const renderedZoom = zoom / Math.max(0.01, appZoomFactor);
   const zoomPercent = Math.round(zoom * 100);
   const narrowPage =
-    pageSize === "narrow" || title === "Trial Balance" || title === "Sales Profitability Report";
+    pageSize === "narrow" || title === "Sales Profitability Report";
   const pageSizeLabel = narrowPage ? "A5" : "A4";
 
   // Keep whatever the user was reading in the middle of the viewport when the
@@ -483,6 +506,7 @@ export function PrintPreviewDialog({
                 reportFilters={reportFilters}
                 compactTable={compactTable}
                 summaryFigures={summaryFigures}
+                rowClassNames={rowClassNames}
                 pageSize={pageSize}
               />
             </div>
@@ -538,6 +562,7 @@ function PrintSheet({
   reportFilters = [],
   compactTable = false,
   summaryFigures = [],
+  rowClassNames = [],
   pageSize,
 }: {
   company: CompanyProfile | null;
@@ -563,6 +588,7 @@ function PrintSheet({
   reportFilters?: string[];
   compactTable?: boolean;
   summaryFigures?: Array<{ label: string; value: string }>;
+  rowClassNames?: Array<string | undefined>;
   pageSize?: "narrow";
 }) {
   const displayedRows = title === "Stock Ledger Item Wise"
@@ -668,12 +694,18 @@ function PrintSheet({
           effectiveParchiColumns.slice(pageIndex * 2, pageIndex * 2 + 2),
       )
     : [[[]]];
+  const candidateHeaderGroups =
+    title === "Account Activity Summary"
+      ? ACCOUNT_ACTIVITY_PRINT_GROUPS
+      : title === "Trial Balance"
+        ? TRIAL_BALANCE_PRINT_GROUPS
+        : null;
   const accountActivityGroups =
-    title === "Account Activity Summary" &&
-    ACCOUNT_ACTIVITY_PRINT_GROUPS.every((group) =>
+    candidateHeaderGroups &&
+    candidateHeaderGroups.every((group) =>
       group.columns.every((column) => columns.includes(column)),
     )
-      ? ACCOUNT_ACTIVITY_PRINT_GROUPS
+      ? candidateHeaderGroups
       : null;
   const accountActivityGroupedColumns = new Set(
     accountActivityGroups?.flatMap((group) => group.columns) ?? [],
@@ -702,7 +734,13 @@ function PrintSheet({
     .format(new Date())
     .replaceAll("/", "-");
 
-  const sheetClassName = `print-sheet${preview ? " print-preview-sheet" : ""}${title === "Party Ledger" ? " print-party-ledger" : ""}${title === "Stock Ledger" ? " print-stock-ledger" : ""}${title === "Rate List" ? " print-rate-list" : ""}${pageSize === "narrow" || title === "Trial Balance" || title === "Sales Profitability Report" ? " print-narrow-page" : ""}${title === "Yearly Report" ? " print-yearly-page" : ""}${challan ? " print-challan" : ""}${title === "Party Wise Item Detail" ? " print-challan-register" : ""}${title === "Parchi Statement" ? " print-parchi-statement" : ""}${title === "Uncleared Cheques" ? " print-uncleared-cheques" : ""}${landscape ? " print-landscape" : ""}${reportLayout ? " print-report" : ""}${preview && compactTable ? " print-report-compact" : ""}`;
+  const sheetClassName = `print-sheet${preview ? " print-preview-sheet" : ""}${title === "Party Ledger" ? " print-party-ledger" : ""}${title === "Stock Ledger" ? " print-stock-ledger" : ""}${title === "Rate List" ? " print-rate-list" : ""}${title === "Pending Goods" ? " print-pending-goods" : ""}${pageSize === "narrow" || title === "Sales Profitability Report" ? " print-narrow-page" : ""}${title === "Yearly Report" ? " print-yearly-page" : ""}${challan ? " print-challan" : ""}${title === "Party Wise Item Detail" ? " print-challan-register" : ""}${title === "Parchi Statement" ? " print-parchi-statement" : ""}${title === "Uncleared Cheques" ? " print-uncleared-cheques" : ""}${landscape ? " print-landscape" : ""}${reportLayout ? " print-report" : ""}${preview && compactTable ? " print-report-compact" : ""}`;
+  const visibleReportFilters = reportFilters;
+  const previewReportFilters = reportFilters.filter((filter) => {
+    const separator = filter.indexOf(":");
+    const value = separator >= 0 ? filter.slice(separator + 1).trim() : filter;
+    return !value.includes(",");
+  });
   const sheetHeader = (
     <header className="print-company">
       <div className={reportLayout ? "print-report-brand" : "print-brand"}>
@@ -752,13 +790,13 @@ function PrintSheet({
           </p>
         )
       )}
-      {(reportLayout || challan) && reportFilters.length > 0 ? (
+      {(reportLayout || challan) && (preview ? previewReportFilters : visibleReportFilters).length > 0 ? (
         <section
           className="print-report-filter-section"
           aria-label="Applied filters"
         >
           <dl className={`print-report-filters ${title === "Stock Ledger" ? "stock-ledger-report-filters" : ""}`}>
-            {reportFilters.map((filter) => {
+            {(preview ? previewReportFilters : visibleReportFilters).map((filter) => {
               const separator = filter.indexOf(":");
               const label =
                 separator > -1 ? filter.slice(0, separator) : "Filter";
@@ -931,6 +969,65 @@ function PrintSheet({
           const salesWidths = ["8.5%", "17%", "8.5%", "29%", "7%", "12%", "18%"];
           return <>{renderTable(purchaseColumns, purchaseRows, widths, purchaseTotal)}{renderTable(saleColumns, salesRows, salesWidths, saleTotal, true)}</>;
         })()}
+      </div> : title === "Aging Report" ? <div className="aging-print-sections">
+        {(() => {
+          const renderSection = (sectionRows: string[][], sectionClasses: Array<string | undefined>) => (
+            <section className="aging-print-section">
+              <table className="print-table aging-print-table">
+                <thead>
+                  <tr>
+                    {columns.map((column) => (
+                      <th
+                        key={column}
+                        className={["Dr", "Cr", "Balance", "Date", "Chq", "Chq Dt"].includes(column) ? "print-number" : ""}
+                      >
+                        {column}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {sectionRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={columns.length} className="print-number">No entries</td>
+                    </tr>
+                  ) : (
+                    sectionRows.map((row, rowIndex) => {
+                      const cls = sectionClasses[rowIndex] ?? "";
+                      if (cls.includes("aging-print-party-header")) {
+                        return (
+                          <tr key={rowIndex} className={cls}>
+                            <td colSpan={columns.length}>{row[0]}</td>
+                          </tr>
+                        );
+                      }
+                      return (
+                        <tr key={rowIndex} className={cls}>
+                          {row.map((value, cell) => {
+                            const col = columns[cell] ?? "";
+                            const formatted =
+                              (col === "Date" || col === "Chq Dt") && /^\d{4}-\d{2}-\d{2}/.test(value)
+                                ? formatDate(value)
+                                : value;
+                            return (
+                              <td
+                                key={cell}
+                                className={["Dr", "Cr", "Balance", "Date", "Chq", "Chq Dt"].includes(col) ? "print-number" : ""}
+                              >
+                                {formatted}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </section>
+          );
+          return renderSection(rows, rowClassNames);
+        })()}
       </div> : <table className={`print-table${title === "Yearly Report" ? " yearly-report-print-table" : ""}${challan && columns.length > 11 ? " print-challan-expanded-table" : ""}`}>
         <thead>
           {accountActivityGroups ? (
@@ -979,6 +1076,14 @@ function PrintSheet({
         </thead>
         <tbody>
           {displayedRows.map((row, index) => {
+            const rowClass = rowClassNames[index] ?? "";
+            if (title === "Trial Balance" && rowClass.includes("trial-balance-print-break-row")) {
+              return (
+                <tr className={rowClass} aria-hidden="true" key={index}>
+                  <td colSpan={columns.length} />
+                </tr>
+              );
+            }
             const isRunningBalanceRow =
               title === "Parchi Statement" &&
               !row[columns.indexOf("Date")] &&
@@ -991,7 +1096,7 @@ function PrintSheet({
             const isPartyItemTypeTotalRow =
               title === "Party Wise Item Detail" && ["Total Sales", "Total Purchases"].includes(row[0]);
             return (
-            <tr className={`${["Stock Ledger", "Stock Ledger Item Wise", "Stock Valuation Summary"].includes(title) && row[0] === "Item Total:" ? "print-item-total" : ""} ${isPartyTotalRow ? "print-party-total" : ""} ${title === "Account Activity Summary" && row[0] === "Total" ? "print-account-activity-total" : ""} ${isPartyItemTypeTotalRow ? "print-party-item-type-total" : ""} ${isOpeningBalanceRow ? "print-opening-balance" : ""} ${title === "Yearly Report" && row[0] === "Total" ? "yearly-report-print-total" : ""} ${title === "Yearly Report" && row[0] === "Stock by Brand" ? "yearly-report-brand-section" : ""} ${title === "Yearly Report" && row[0] === "Brand" && row[1] === "Quantity" ? "yearly-report-brand-header" : ""} ${title === "Yearly Report" && row[0] === "Total" && row[1] !== "" ? "yearly-report-brand-total" : ""}`} key={index}>
+            <tr className={`${["Stock Ledger", "Stock Ledger Item Wise", "Stock Valuation Summary"].includes(title) && row[0] === "Item Total:" ? "print-item-total" : ""} ${isPartyTotalRow ? "print-party-total" : ""} ${title === "Account Activity Summary" && row[0] === "Total" ? "print-account-activity-total" : ""} ${isPartyItemTypeTotalRow ? "print-party-item-type-total" : ""} ${isOpeningBalanceRow ? "print-opening-balance" : ""} ${title === "Yearly Report" && row[0] === "Total" ? "yearly-report-print-total" : ""} ${title === "Yearly Report" && row[0] === "Stock by Brand" ? "yearly-report-brand-section" : ""} ${title === "Yearly Report" && row[0] === "Brand" && row[1] === "Quantity" ? "yearly-report-brand-header" : ""} ${title === "Yearly Report" && row[0] === "Total" && row[1] !== "" ? "yearly-report-brand-total" : ""} ${rowClassNames[index] ?? ""}`} key={index}>
               {isPartyTotalRow ? (() => {
                 const debitColumn = columns.indexOf("Debit");
                 return row.map((value, cell) => {
@@ -1014,12 +1119,38 @@ function PrintSheet({
                   if (cell === 0) return <td className="print-item-total-label" colSpan={Math.max(1, totalColumn)} key={cell}>Item Total:</td>;
                   return <td className={`${numericColumns.includes(columns[cell]) ? "print-number" : ""} font-bold`} key={cell}>{value || ""}</td>;
                 });
-              })() : row.map((value, cell) => (
+              })() : row.map((value, cell) => {
+                  const isTrialBalanceBlankParent =
+                    title === "Trial Balance" &&
+                    rowClass.includes("trial-balance-print-blank-parent");
+                  if (isTrialBalanceBlankParent && cell > 0) return null;
+                  return (
                   <td
+                    colSpan={isTrialBalanceBlankParent && cell === 0 ? columns.length : undefined}
                     className={`${title === "Party Wise Item Detail" || numericColumns.includes(columns[cell]) || columns[cell] === "Location" || title === "Party Ledger" && ["Date", "Cheque number"].includes(columns[cell] ?? "") ? "print-number" : ""} ${isRunningBalanceRow && columns[cell] === "Amount" ? "font-bold" : ""} ${columns[cell] === "P/L %" ? "print-profit-percent" : ""} ${title !== "Stock Valuation Summary" && ["Brand", "Category", "Item", "Description"].includes(columns[cell]) && !value ? "print-attribute-empty" : ""}`}
                     key={cell}
                   >
-                    {title === "Party Wise Item Detail" && value === ""
+                    {title === "Trial Balance" && columns[cell] === "Account" ? (() => {
+                      const depthMatch = rowClass.match(/trial-balance-print-depth-(\d+)/);
+                      const depth = depthMatch ? Number(depthMatch[1]) : 0;
+                      const isTotal = rowClass.includes("trial-balance-print-total");
+                      return (
+                        <span
+                          className="trial-balance-print-account"
+                          style={{ paddingLeft: `${depth * 10}px` }}
+                        >
+                          {!isTotal && depth > 0 ? (
+                            <Mdl2Icon
+                              name="cornerDownRight"
+                              className="trial-balance-print-icon"
+                            />
+                          ) : null}
+                          <span>{value}</span>
+                        </span>
+                      );
+                    })() : title === "Trial Balance" && value === "—" ? (
+                      <span className="trial-balance-print-zero">—</span>
+                    ) : title === "Party Wise Item Detail" && value === ""
                       ? ""
                       : ["Brand", "Category", "Description"].includes(columns[cell]) && !value
                       ? ""
@@ -1031,9 +1162,12 @@ function PrintSheet({
                           ? formatDate(value)
                           : title === "Yearly Report"
                             ? value ?? ""
-                            : title === "Stock Valuation Summary" && !value ? "" : value || "—"}
+                            : title === "Stock Valuation Summary" && !value ? ""
+                            : title === "Trial Balance" && !value ? ""
+                              : value || "—"}
                   </td>
-                ))}
+                  );
+                })}
             </tr>
             );
           })}
@@ -1041,7 +1175,7 @@ function PrintSheet({
       </table>}
       {(reportLayout || challan) && summaryFigures.length > 0 && !yearlyTables && (
         <section
-          className={`print-report-summary${summaryFigures.some((figure) => figure.label === "Total purchase amount") ? " print-report-summary-profit" : ""}${title === "Stock Ledger Item Wise" || title === "Party Wise Item Detail" ? " print-report-summary-item-wise" : title === "Stock Valuation Summary" ? " print-report-summary-stock-valuation" : title === "Sales Profitability Report" ? " print-report-summary-sales-profitability" : title === "Purchase Challan Profitability" || title === "Purchase Order Profit/Loss" ? " print-report-summary-purchase-profit" : title === "Yearly Report" ? " print-report-summary-yearly" : ""}`}
+          className={`print-report-summary${summaryFigures.some((figure) => figure.label === "Total purchase amount") ? " print-report-summary-profit" : ""}${title === "Stock Ledger Item Wise" || title === "Party Wise Item Detail" ? " print-report-summary-item-wise" : title === "Stock Valuation Summary" ? " print-report-summary-stock-valuation" : title === "Sales Profitability Report" ? " print-report-summary-sales-profitability" : title === "Party Ledger" ? " print-report-summary-party-ledger" : title === "Purchase Challan Profitability" || title === "Purchase Order Profit/Loss" ? " print-report-summary-purchase-profit" : title === "Yearly Report" ? " print-report-summary-yearly" : title === "Pending Goods" ? " print-report-summary-pending-goods" : title === "Trial Balance" ? " print-report-summary-trial-balance" : title === "Aging Report" ? " print-report-summary-aging" : ""}`}
           aria-label={title === "Stock Ledger Item Wise" ? "Item-wise stock summary" : "Final report figures"}
         >
           <dl>

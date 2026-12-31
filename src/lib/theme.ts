@@ -7,6 +7,7 @@ export type Direction = "ltr" | "rtl";
 export const THEME_MODE_KEY = "purchase-sale-theme-mode";
 export const CONTRAST_MODE_KEY = "purchase-sale-contrast-mode";
 export const ACCENT_COLOR_KEY = "purchase-sale-accent-color";
+export const WALLPAPER_ACCENT = "wallpaper";
 export const TEXT_SCALE_KEY = "purchase-sale-text-scale";
 export const DIRECTION_KEY = "purchase-sale-direction";
 
@@ -93,6 +94,7 @@ export function readContrastMode(): ContrastMode {
 
 export function readAccentColor(): string {
   const saved = readStorage(ACCENT_COLOR_KEY);
+  if (saved === WALLPAPER_ACCENT) return saved;
   return saved && /^#[0-9a-f]{6}$/i.test(saved) ? saved : "default";
 }
 

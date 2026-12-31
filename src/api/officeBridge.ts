@@ -12,7 +12,7 @@ const LOCAL_TAURI_COMMANDS = new Set([
   "app:quit", "app:can-open-devtools", "app:menu-action",
   "auth:download-bootstrap-request", "auth:authorize-bootstrap",
   "reports:export-pdf", "reports:export-excel",
-  "reports:export-csv",
+  "reports:export-csv", "theme:wallpaper",
   "database:choose-backup-directory", "database:export", "database:open-backups", "database:restore",
 ]);
 
@@ -38,6 +38,7 @@ function rpcArguments(command: string, args?: Record<string, unknown>) {
     "locations:remove": ["name"],
     "accounts:remove": ["code"],
     "items:remove": ["code"],
+    "pendingGoods:remove": ["id"],
     "challans:remove": ["number"],
     "cheques:remove": ["number"],
     "vouchers:remove": ["number"],
@@ -93,6 +94,11 @@ function makeForwarder(methodName: string): BridgeMethod {
       }
       if (methodName === "app.canOpenDevTools") {
         return invoke<boolean>("app:can-open-devtools");
+      }
+      if (methodName === "app.wallpaperTheme") {
+        return invoke("theme:wallpaper", {
+          knownSignature: args[0] ?? null,
+        });
       }
       if (methodName === "app.menuAction") {
         return invoke<void>("app:menu-action", { action: args[0] }).then(
@@ -204,6 +210,9 @@ function makeForwarder(methodName: string): BridgeMethod {
       if (methodName === "items.deleteUnit") return invokeMutation("items:unit:delete", { name: args[0] });
       if (methodName === "items.save") return invokeMutation("items:save", { value: args[0] });
       if (methodName === "items.remove") return invokeMutation<void>("items:remove", { code: args[0] });
+      if (methodName === "pendingGoods.list") return invoke("pendingGoods:list");
+      if (methodName === "pendingGoods.save") return invokeMutation("pendingGoods:save", { value: args[0] });
+      if (methodName === "pendingGoods.remove") return invokeMutation<void>("pendingGoods:remove", { id: args[0] });
       if (methodName === "challans.list") return invoke("challans:list", { kind: args[0] });
       if (methodName === "challans.post") return invokeMutation("challans:post", { value: args[0] });
       if (methodName === "challans.update") return invokeMutation("challans:update", { value: args[0] });
@@ -244,6 +253,7 @@ const namespaces = [
   "company",
   "accounts",
   "items",
+  "pendingGoods",
   "challans",
   "cheques",
   "vouchers",

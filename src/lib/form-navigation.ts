@@ -35,6 +35,22 @@ export function focusNextFormControl(current: HTMLElement) {
   return true;
 }
 
+export function focusNextAvailableFormControlAfter(element: HTMLElement) {
+  const scope =
+    element.closest<HTMLElement>('[role="dialog"], form, [data-slot="card"]') ??
+    element.closest<HTMLElement>("main") ??
+    document.body;
+  const next = Array.from(
+    scope.querySelectorAll<HTMLElement>(FORM_CONTROL_SELECTOR),
+  ).find((candidate) =>
+    element.compareDocumentPosition(candidate) & Node.DOCUMENT_POSITION_FOLLOWING &&
+    isAvailableFormControl(candidate),
+  );
+  if (!next) return false;
+  next.focus();
+  return true;
+}
+
 export function focusNextFormControlAfterSelection(
   id?: string,
   targetId?: string,

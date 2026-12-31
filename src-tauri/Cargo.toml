@@ -38,3 +38,6 @@ openssl = "0.10"
 url = "2"
 keyring = { version = "3", features = ["linux-native-sync-persistent", "windows-native", "apple-native", "crypto-rust"] }
 rusqlite = { version = "0.32", features = ["bundled", "backup", "functions"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", features = ["Win32_System_Registry"] }

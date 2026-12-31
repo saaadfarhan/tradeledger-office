@@ -93,7 +93,6 @@ export function VoucherEntryPage({
   const [entryChequeFilter, setEntryChequeFilter] = useState("");
   const [expandedVouchers, setExpandedVouchers] = useState<Set<string>>(() => new Set());
   const [expandedPaymentGroups, setExpandedPaymentGroups] = useState<Set<string>>(() => new Set());
-  const [expandedPaymentLines, setExpandedPaymentLines] = useState<Set<string>>(() => new Set());
   const lineFieldId = (
     method: "CASH" | "CHEQUE" | undefined,
     index: number,
@@ -322,8 +321,18 @@ export function VoucherEntryPage({
     );
     const mappedLines = visibleLines.map((line, index) => ({
         accountCode: line.accountCode,
-        debit: String(line.debit),
-        credit: String(line.credit),
+        debit:
+          voucher.type === "PAYMENT"
+            ? line.debit ? String(line.debit) : ""
+            : voucher.type === "RECEIPT"
+              ? ""
+              : String(line.debit),
+        credit:
+          voucher.type === "RECEIPT"
+            ? line.credit ? String(line.credit) : ""
+            : voucher.type === "PAYMENT"
+              ? ""
+              : String(line.credit),
         paymentMethod:
           line.paymentMethod ||
           (!hasLinePaymentDetails && index === 0
@@ -447,7 +456,7 @@ export function VoucherEntryPage({
   const printColumns =
     printVoucher?.type === "JOURNAL VOUCHER"
       ? ["Account", "Cash / Cheque", "Debit", "Credit", "Narration"]
-      : ["Account", "Debit", "Credit", "Narration"];
+      : ["Account", "Amount", "Narration"];
   const printRows =
     printVoucher?.lines.filter((line) => !line.systemGenerated).map((line) => [
       `${line.accountCode} — ${accounts.find((account) => account.code === line.accountCode)?.description ?? ""}`,
@@ -460,8 +469,9 @@ export function VoucherEntryPage({
                 : "—",
           ]
         : []),
-      money(line.debit),
-      money(line.credit),
+      ...(printVoucher.type === "JOURNAL VOUCHER"
+        ? [money(line.debit), money(line.credit)]
+        : [money(Math.max(line.debit, line.credit))]),
       line.narration || "—",
     ]) ?? [];
   const updateEntryLine = (
@@ -549,8 +559,7 @@ export function VoucherEntryPage({
               const isLastMethodLine = index < 0
                 ? methodLineIndexes.length === 0
                 : methodLineIndexes.at(-1)?.entryIndex === index;
-              const canSaveAndExit =
-                !editing && methodLineIndexes.length > 1 && isLastMethodLine;
+              const canSaveAndExit = index > 0 && isLastMethodLine;
               const chequeOptions = [
                 ...(method === "CHEQUE" && canSaveAndExit
                   ? [SAVE_AND_EXIT_OPTION]
@@ -654,11 +663,14 @@ export function VoucherEntryPage({
                   </>;
                 })()}
                 {method === "CASH" && <TableCell className="min-w-0 align-top">
-                  <PakistaniNumberInput id={`voucher-debit-${index < 0 ? "empty" : index}`} aria-label={simplePartyVoucher ? `${entryType === "PAYMENT" ? "Payment" : "Receipt"} amount` : `Debit line ${index < 0 ? "new" : index + 1}`} className="min-w-0" value={simplePartyVoucher ? (line.debit || line.credit) : line.debit} onChange={(value) => updateEntryLine(index, method, simplePartyVoucher ? { debit: value, credit: "" } : { debit: value, credit: value ? "" : line.credit })} onKeyDown={(event) => {
+                  <PakistaniNumberInput id={`voucher-debit-${index < 0 ? "empty" : index}`} aria-label={simplePartyVoucher ? `${entryType === "PAYMENT" ? "Payment" : "Receipt"} amount` : `Debit line ${index < 0 ? "new" : index + 1}`} className="min-w-0" value={simplePartyVoucher ? (entryType === "PAYMENT" ? line.debit : line.credit) : line.debit} onChange={(value) => updateEntryLine(index, method, simplePartyVoucher ? (entryType === "PAYMENT" ? { debit: value, credit: "" } : { debit: "", credit: value }) : { debit: value, credit: value ? "" : line.credit })} onKeyDown={(event) => {
                     if (event.key === "Enter") {
                       event.preventDefault();
                       const suffix = index < 0 ? String(lines.length) : String(index);
-                      const targetId = line.debit
+                      const amountValue = simplePartyVoucher
+                        ? (entryType === "PAYMENT" ? line.debit : line.credit)
+                        : line.debit;
+                      const targetId = simplePartyVoucher || amountValue
                         ? `voucher-cash-narration-${suffix}`
                         : `voucher-credit-${index < 0 ? "empty" : index}`;
                       window.setTimeout(() => document.getElementById(targetId)?.focus(), 0);
@@ -1009,7 +1021,6 @@ export function VoucherEntryPage({
                   `${voucher.number}:CHEQUE`,
                   `${voucher.number}:OTHER`,
                 ])));
-                setExpandedPaymentLines(new Set(visible.flatMap((voucher) => voucher.lines.map((_, index) => `${voucher.number}:${index}`))));
               }}>
                 <Mdl2Icon name="add" data-icon="inline-start" />
                 Expand all
@@ -1017,7 +1028,6 @@ export function VoucherEntryPage({
               <Button type="button" variant="outline" size="sm" onClick={() => {
                 setExpandedVouchers(new Set());
                 setExpandedPaymentGroups(new Set());
-                setExpandedPaymentLines(new Set());
               }}>
                 <Mdl2Icon name="remove" data-icon="inline-start" />
                 Collapse all
@@ -1032,19 +1042,32 @@ export function VoucherEntryPage({
                   <TableHead className="w-28">Date</TableHead>
                   <TableHead className="w-48">Number</TableHead>
                   <TableHead className="w-[28rem]">Cash / Cheque lines</TableHead>
-                  <TableHead className="w-40 text-right">Debit</TableHead>
-                  <TableHead className="w-40 text-right">Credit</TableHead>
+                  <TableHead className="w-40 text-right">Amount</TableHead>
                   <TableHead className="w-32 text-right">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {visible.map((voucher) => {
                   const total = voucher.lines.reduce(
-                    (sum, line) => sum + line.debit,
+                    (sum, line) => sum + (line.systemGenerated ? 0 : Math.max(line.debit, line.credit)),
                     0,
                   );
                   const voucherLines = voucher.lines.filter((line) => !line.systemGenerated);
                   const expanded = expandedVouchers.has(voucher.number);
+                  const methodSummary = (["CASH", "CHEQUE", "OTHER"] as const).flatMap((method) => {
+                    const methodLines = voucherLines.filter((line) => {
+                      const lineMethod = line.paymentMethod || voucher.paymentMethod;
+                      const group = lineMethod === "CASH" ? "CASH" : lineMethod === "CHEQUE" ? "CHEQUE" : "OTHER";
+                      return group === method;
+                    });
+                    if (!methodLines.length) return [];
+                    return [{
+                      method,
+                      label: method === "CASH" ? "Cash" : method === "CHEQUE" ? "Cheque" : "Other",
+                      count: methodLines.length,
+                      amount: methodLines.reduce((sum, line) => sum + Math.max(line.debit, line.credit), 0),
+                    }];
+                  });
                   return (
                     <Fragment key={voucher.number}>
                     <TableRow onClick={(event) => toggleRowSelectionFromClick(event, () => toggle(voucher.number))} className="cursor-pointer" data-state={selectedIds.includes(voucher.number) ? "selected" : undefined}>
@@ -1077,26 +1100,18 @@ export function VoucherEntryPage({
                         </div>
                       </TableCell>
                       <TableCell className="w-[28rem] min-w-0 py-2">
-                        {voucherLines.length ? (
-                          <div className="grid gap-1.5">
-                            {voucherLines.map((line, index) => {
-                              const method = line.paymentMethod || voucher.paymentMethod;
-                              const account = accounts.find((candidate) => candidate.code === line.accountCode);
-                              return (
-                                <div key={`${line.accountCode}:${index}`} className="flex min-w-0 items-center gap-2 text-xs">
-                                  <span className={`shrink-0 rounded-sm border px-1.5 py-0.5 font-semibold ${method === "CHEQUE" ? "border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-300" : method === "CASH" ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300" : "border-border bg-muted text-muted-foreground"}`}>
-                                    {method === "CHEQUE" ? "Cheque" : method === "CASH" ? "Cash" : "Other"}
-                                  </span>
-                                  <span className="min-w-0 truncate font-medium" title={account?.description ?? line.accountCode}>{account?.description ?? line.accountCode}</span>
-                                  {method === "CHEQUE" && line.chequeNumber && <span className="shrink-0 rounded-sm bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">#{line.chequeNumber}</span>}
-                                </div>
-                              );
-                            })}
+                        {methodSummary.length ? (
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            {methodSummary.map((summary) => (
+                              <div key={summary.method} className={`flex min-w-0 items-center gap-1 rounded-sm border px-2 py-1 ${summary.method === "CHEQUE" ? "border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-300" : summary.method === "CASH" ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300" : "border-border bg-muted text-muted-foreground"}`}>
+                                <span className="font-semibold">{summary.label}</span>
+                                <span className="text-muted-foreground">·</span>
+                                <span>{summary.count} {summary.count === 1 ? "line" : "lines"}</span>
+                                <span className="font-medium tabular-nums">{money(summary.amount)}</span>
+                              </div>
+                            ))}
                           </div>
                         ) : <span className="text-xs text-muted-foreground">No cash / cheque lines</span>}
-                      </TableCell>
-                      <TableCell className="text-right tabular-nums">
-                        {money(total)}
                       </TableCell>
                       <TableCell className="text-right tabular-nums">
                         {money(total)}
@@ -1149,8 +1164,7 @@ export function VoucherEntryPage({
                       const groupLabel = groupMethod === "OTHER" ? "Other" : groupMethod === "CASH" ? "Cash" : "Cheque";
                       const groupKey = `${voucher.number}:${groupMethod}`;
                       const groupExpanded = expandedPaymentGroups.has(groupKey);
-                      const groupDebit = groupLines.reduce((sum, { line }) => sum + line.debit, 0);
-                      const groupCredit = groupLines.reduce((sum, { line }) => sum + line.credit, 0);
+                      const groupAmount = groupLines.reduce((sum, { line }) => sum + Math.max(line.debit, line.credit), 0);
                       return (
                         <Fragment key={groupKey}>
                           <TableRow className="bg-muted/30">
@@ -1180,68 +1194,26 @@ export function VoucherEntryPage({
                                 <span className="text-sm font-normal text-muted-foreground">({groupLines.length} {groupLines.length === 1 ? "line" : "lines"})</span>
                               </div>
                             </TableCell>
-                            <TableCell className="text-right tabular-nums">{money(groupDebit)}</TableCell>
-                            <TableCell className="text-right tabular-nums">{money(groupCredit)}</TableCell>
+                            <TableCell className="text-right tabular-nums">{money(groupAmount)}</TableCell>
                             <TableCell />
                           </TableRow>
                           {groupExpanded && groupLines.map(({ line, index }) => {
                             const account = accounts.find((candidate) => candidate.code === line.accountCode);
-                            const lineKey = `${voucher.number}:${index}`;
-                            const lineExpanded = expandedPaymentLines.has(lineKey);
                             const method = line.paymentMethod || voucher.paymentMethod;
-                            const cheque = method === "CHEQUE" ? cheques.find((candidate) => candidate.number === line.chequeNumber) : undefined;
                             return (
-                              <Fragment key={lineKey}>
-                                <TableRow className="bg-muted/10">
-                                  <TableCell />
-                                  <TableCell />
-                                  <TableCell />
-                                  <TableCell className="w-[28rem]">
-                                    <div className="flex min-w-0 items-center gap-1 pl-10 text-sm">
-                                      <Button
-                                        type="button"
-                                        variant="ghost"
-                                        size="icon-sm"
-                                        className="size-7 shrink-0"
-                                        aria-label={`${lineExpanded ? "Collapse" : "Expand"} ${groupLabel} line ${index + 1}`}
-                                        aria-expanded={lineExpanded}
-                                        onClick={() => setExpandedPaymentLines((current) => {
-                                          const next = new Set(current);
-                                          if (next.has(lineKey)) next.delete(lineKey);
-                                          else next.add(lineKey);
-                                          return next;
-                                        })}
-                                      >
-                                        {lineExpanded ? <Mdl2Icon name="remove" /> : <Mdl2Icon name="add" />}
-                                      </Button>
-                                      <span className="min-w-0 truncate">{account?.description ?? line.accountCode}</span>
-                                      {method === "CHEQUE" && line.chequeNumber && <span className="shrink-0 text-muted-foreground">· {line.chequeNumber}</span>}
-                                    </div>
-                                  </TableCell>
-                                  <TableCell className="text-right tabular-nums">{money(line.debit)}</TableCell>
-                                  <TableCell className="text-right tabular-nums">{money(line.credit)}</TableCell>
-                                  <TableCell />
-                                </TableRow>
-                                {lineExpanded && (
-                                  <TableRow className="bg-muted/5">
-                                    <TableCell />
-                                    <TableCell />
-                                    <TableCell />
-                                    <TableCell className="w-[28rem]">
-                                      <dl className="grid gap-x-4 gap-y-1 pl-20 text-xs text-muted-foreground sm:grid-cols-2">
-                                        <div><dt className="inline font-medium">Account code: </dt><dd className="inline">{line.accountCode}</dd></div>
-                                        <div><dt className="inline font-medium">Method: </dt><dd className="inline">{groupLabel}</dd></div>
-                                        {method === "CHEQUE" && <>
-                                          <div><dt className="inline font-medium">Cheque ID: </dt><dd className="inline">{line.chequeNumber || "—"}</dd></div>
-                                          {cheque?.checkNumber && <div><dt className="inline font-medium">Cheque number: </dt><dd className="inline">{cheque.checkNumber}</dd></div>}
-                                        </>}
-                                        <div className="sm:col-span-2"><dt className="inline font-medium">Narration: </dt><dd className="inline">{line.narration || "—"}</dd></div>
-                                      </dl>
-                                    </TableCell>
-                                    <TableCell colSpan={3} />
-                                  </TableRow>
-                                )}
-                              </Fragment>
+                              <TableRow key={`${voucher.number}:${index}`} className="bg-muted/10">
+                                <TableCell />
+                                <TableCell />
+                                <TableCell />
+                                <TableCell className="w-[28rem]">
+                                  <div className="flex min-w-0 items-center gap-1 pl-10 text-sm">
+                                    <span className="min-w-0 truncate">{account?.description ?? line.accountCode}</span>
+                                    {method === "CHEQUE" && line.chequeNumber && <span className="shrink-0 text-muted-foreground">· {line.chequeNumber}</span>}
+                                  </div>
+                                </TableCell>
+                                <TableCell className="text-right tabular-nums">{money(Math.max(line.debit, line.credit))}</TableCell>
+                                <TableCell />
+                              </TableRow>
                             );
                           })}
                         </Fragment>
@@ -1253,7 +1225,7 @@ export function VoucherEntryPage({
                 {!visible.length && (
                   <TableRow>
                     <TableCell
-                      colSpan={7}
+                      colSpan={6}
                       className="h-20 text-center text-muted-foreground"
                     >
                       No payment or receipt entries have been posted.
@@ -1273,6 +1245,7 @@ export function VoucherEntryPage({
             logo={logo}
             title={printVoucher.type}
             reportLayout
+            pageSize={printVoucher.type === "JOURNAL VOUCHER" ? undefined : "narrow"}
             reportFilters={[
               `Voucher No: ${printVoucher.number}`,
               `Date: ${formatDate(printVoucher.date)}`,
@@ -1283,7 +1256,7 @@ export function VoucherEntryPage({
             columns={printColumns}
             rows={printRows}
             total={money(
-              printVoucher.lines.reduce((sum, line) => sum + line.debit, 0),
+              printVoucher.lines.reduce((sum, line) => sum + (line.systemGenerated ? 0 : Math.max(line.debit, line.credit)), 0),
             )}
           />
           <PrintPreviewDialog
@@ -1294,6 +1267,7 @@ export function VoucherEntryPage({
             logo={logo}
             title={printVoucher.type}
             reportLayout
+            pageSize={printVoucher.type === "JOURNAL VOUCHER" ? undefined : "narrow"}
             reportFilters={[
               `Voucher No: ${printVoucher.number}`,
               `Date: ${formatDate(printVoucher.date)}`,
@@ -1304,7 +1278,7 @@ export function VoucherEntryPage({
             columns={printColumns}
             rows={printRows}
             total={money(
-              printVoucher.lines.reduce((sum, line) => sum + line.debit, 0),
+              printVoucher.lines.reduce((sum, line) => sum + (line.systemGenerated ? 0 : Math.max(line.debit, line.credit)), 0),
             )}
           />
         </>

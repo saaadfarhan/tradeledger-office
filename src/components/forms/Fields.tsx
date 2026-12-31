@@ -39,9 +39,10 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import type { Item } from "@/types";
-import { focusNextFormControlAfterSelection } from "@/lib/form-navigation";
+import { focusNextAvailableFormControlAfter, focusNextFormControl, focusNextFormControlAfterSelection } from "@/lib/form-navigation";
 import { formatPakistaniNumberInput } from "@/lib/formatters";
 import { ConfirmActionDialog } from "@/components/feedback/ConfirmActionDialog";
+import { Checkbox } from "@/components/ui/checkbox";
 import { HighlightedText } from "@/components/ui/highlighted-text";
 
 type PakistaniNumberInputProps = Omit<
@@ -459,6 +460,211 @@ export function FormSelect({
             "No choices have been added yet. Add one in the relevant setup page, then come back here."}
         </FieldDescription>
       )}
+    </div>
+  );
+}
+
+export function FormMultiSelect({
+  id,
+  values,
+  onChange,
+  options,
+  placeholder,
+  disabled = false,
+  emptyHint,
+  ariaLabel,
+  triggerClassName,
+  emptyLabel,
+  side,
+  escapeFocusId,
+}: {
+  id?: string;
+  values: string[];
+  onChange: (values: string[]) => void;
+  options: Array<{ value: string; label: string; depth?: number }>;
+  placeholder: string;
+  disabled?: boolean;
+  emptyHint?: string;
+  ariaLabel?: string;
+  triggerClassName?: string;
+  emptyLabel?: string;
+  side?: "top" | "bottom" | "left" | "right";
+  escapeFocusId?: string;
+}) {
+  const [open, setOpen] = React.useState(false);
+  const [searchQuery, setSearchQuery] = React.useState("");
+  const selectedSet = React.useMemo(() => new Set(values), [values]);
+  const hasChoices = options.length > 0;
+  const isDisabled = disabled || !hasChoices;
+  const searchLabel = placeholder.replace(/^select |^all /i, "").toLowerCase();
+  const selectedOptions = options.filter((option) => selectedSet.has(option.value));
+  const summaryLabel =
+    selectedOptions.length === 0
+      ? hasChoices
+        ? placeholder
+        : (emptyLabel ?? "No options available")
+      : selectedOptions.length === 1
+        ? selectedOptions[0].label
+        : `${selectedOptions.length} selected (${selectedOptions.map((option) => option.value).join(", ")})`;
+
+  const toggleValue = (targetValue: string) => {
+    if (selectedSet.has(targetValue)) {
+      onChange(values.filter((value) => value !== targetValue));
+    } else {
+      onChange([...values, targetValue]);
+    }
+  };
+
+  const handleEscapeNavigate = (event: React.KeyboardEvent) => {
+    if (event.key !== "Escape" || values.length === 0 || !escapeFocusId) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setOpen(false);
+    setSearchQuery("");
+    requestAnimationFrame(() => {
+      const target = document.getElementById(escapeFocusId);
+      if (target instanceof HTMLElement && target.matches(":disabled")) {
+        if (focusNextAvailableFormControlAfter(target)) return;
+      } else if (target instanceof HTMLElement && target.getAttribute("aria-disabled") === "true") {
+        if (focusNextAvailableFormControlAfter(target)) return;
+      } else if (target instanceof HTMLElement) {
+        target.focus();
+        return;
+      }
+      const current = id ? document.getElementById(id) : null;
+      if (current instanceof HTMLElement) focusNextFormControl(current);
+    });
+  };
+
+  const hasClearOption = values.length > 0 && !isDisabled;
+
+  return (
+    <div className="relative min-w-0">
+    <Popover
+      open={open}
+      onOpenChange={(nextOpen) => {
+        setOpen(nextOpen);
+        if (!nextOpen) setSearchQuery("");
+      }}
+    >
+      <PopoverTrigger
+        render={
+          <Button
+            id={id}
+            type="button"
+            variant="outline"
+            role="combobox"
+            aria-expanded={open}
+            aria-label={ariaLabel ?? placeholder}
+            disabled={isDisabled}
+            onKeyDown={handleEscapeNavigate}
+            className={`h-10 w-full min-w-0 justify-between px-3 text-base font-normal ${triggerClassName ?? ""}`}
+          />
+        }
+      >
+        <span
+          className={
+            selectedOptions.length > 0
+              ? `min-w-0 flex-1 truncate text-left ${hasClearOption ? "mr-8" : ""}`
+              : "min-w-0 flex-1 truncate text-left text-muted-foreground"
+          }
+        >
+          {summaryLabel}
+        </span>
+        <Mdl2Icon name="chevronDown" data-icon="inline-end" />
+      </PopoverTrigger>
+      <PopoverContent
+        align="start"
+        side={side}
+        onKeyDownCapture={handleEscapeNavigate}
+        className="w-[min(28rem,calc(100vw-2rem))] p-0"
+      >
+        <Command>
+          <CommandInput
+            placeholder={`Search ${searchLabel}…`}
+            value={searchQuery}
+            onValueChange={setSearchQuery}
+          />
+          <CommandList>
+            <CommandEmpty>
+              {emptyHint ?? `No matching ${searchLabel}.`}
+            </CommandEmpty>
+            <CommandGroup>
+              <CommandItem
+                value="no value"
+                onSelect={() => {
+                  onChange([]);
+                  setOpen(false);
+                  setSearchQuery("");
+                }}
+              >
+                No value
+              </CommandItem>
+              {values.length > 0 && (
+                <CommandItem
+                  value="clear selection"
+                  onSelect={() => onChange([])}
+                >
+                  Clear selection ({values.length})
+                </CommandItem>
+              )}
+              {options.map((option) => {
+                const checked = selectedSet.has(option.value);
+                return (
+                  <CommandItem
+                    key={option.value}
+                    value={`${option.label} ${option.value}`}
+                    onSelect={() => toggleValue(option.value)}
+                  >
+                    <Checkbox
+                      checked={checked}
+                      tabIndex={-1}
+                      aria-hidden="true"
+                      className="pointer-events-none mr-2"
+                    />
+                    <span
+                      className="flex min-w-0 items-center gap-1.5"
+                      style={option.depth ? { paddingLeft: `${option.depth * 14}px` } : undefined}
+                    >
+                      {option.depth ? (
+                        <Mdl2Icon
+                          name="cornerDownRight"
+                          className="size-3.5 shrink-0 text-muted-foreground"
+                        />
+                      ) : null}
+                      <span className="truncate">
+                        <HighlightedText text={option.label} query={searchQuery} />
+                      </span>
+                    </span>
+                  </CommandItem>
+                );
+              })}
+            </CommandGroup>
+          </CommandList>
+        </Command>
+      </PopoverContent>
+    </Popover>
+    {hasClearOption && (
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-xs"
+        aria-label={`Clear ${placeholder.toLowerCase()}`}
+        title="Clear selection"
+        className="absolute top-1/2 right-8 -translate-y-1/2 text-muted-foreground"
+        onPointerDown={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+        }}
+        onClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          onChange([]);
+        }}
+      >
+        <Mdl2Icon name="cancel" />
+      </Button>
+    )}
     </div>
   );
 }
@@ -881,7 +1087,7 @@ export function PersistentSelectField({
                     closePicker(true, false);
                   }}
                 >
-                  Clear selection
+                      Clear selection
                 </CommandItem>
               )}
               {options.map((option, index) => {

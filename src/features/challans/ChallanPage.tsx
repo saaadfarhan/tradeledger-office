@@ -1559,6 +1559,7 @@ export function ChallanPage({
             title={`${type === "PURCHASE" ? "Purchase" : "Sale"} Challan`}
             subtitle={printChallan.description || undefined}
             reportLayout
+            pageSize="narrow"
             landscape={false}
             reportFilters={[
               `Challan No: ${printChallan.number}`,
@@ -1600,6 +1601,7 @@ export function ChallanPage({
             title={`${type === "PURCHASE" ? "Purchase" : "Sale"} Challan`}
             subtitle={printChallan.description || undefined}
             reportLayout
+            pageSize="narrow"
             landscape={false}
             compactTable
             reportFilters={[
