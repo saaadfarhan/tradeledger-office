@@ -24,6 +24,7 @@ import {
 import { formatPakistaniNumber } from "@/lib/formatters";
 import { PrintDocument, PrintPreviewDialog } from "@/features/printing/PrintDocument";
 import { requestPrint } from "@/features/printing/request-print";
+import { shareWhatsAppDocument } from "@/features/printing/share-whatsapp";
 import type { CompanyProfile } from "@/types";
 import {
   buildRateListHierarchy,
@@ -114,6 +115,15 @@ export function RateListPage({ items, company, logo }: { items: Item[]; company:
     filters.category.trim() ? `Category: ${filters.category.trim()}` : "",
     filters.item.trim() ? `Item: ${filters.item.trim()}` : "",
   ].filter(Boolean);
+  const shareToWhatsApp = () => {
+    void shareWhatsAppDocument({
+      company,
+      title: "Rate List",
+      columns: printColumns,
+      rows: printRows,
+      reportFilters: printFilters,
+    });
+  };
   const exportPdf = async () => {
     if (!("__TAURI_INTERNALS__" in window)) {
       setPrintPreviewOpen(true);
@@ -348,6 +358,9 @@ export function RateListPage({ items, company, logo }: { items: Item[]; company:
               <div className="flex flex-wrap gap-2">
                 <Button type="button" variant="outline" size="sm" onClick={() => setPrintPreviewOpen(true)}>
                   <Mdl2Icon name="print" /> Print
+                </Button>
+                <Button type="button" variant="outline" size="sm" onClick={shareToWhatsApp}>
+                  <Mdl2Icon name="share" /> Share on WhatsApp
                 </Button>
                 {(hasFilters || captureField) && (
                   <Button

@@ -9,7 +9,7 @@ let connectionMode: "local" | "remote" | undefined;
 const LOCAL_TAURI_COMMANDS = new Set([
   "connection:get", "connection:configure-remote", "connection:use-local",
   "connection:invoke-remote", "device:import-credential", "company:path-for-file",
-  "app:quit", "app:can-open-devtools", "app:menu-action",
+  "app:quit", "app:can-open-devtools", "app:open-external-url", "app:menu-action",
   "auth:download-bootstrap-request", "auth:authorize-bootstrap",
   "reports:export-pdf", "reports:export-excel",
   "reports:export-csv", "theme:wallpaper",
@@ -95,6 +95,9 @@ function makeForwarder(methodName: string): BridgeMethod {
       if (methodName === "app.canOpenDevTools") {
         return invoke<boolean>("app:can-open-devtools");
       }
+      if (methodName === "app.openExternalUrl") {
+        return invoke<void>("app:open-external-url", { url: args[0] });
+      }
       if (methodName === "app.wallpaperTheme") {
         return invoke("theme:wallpaper", {
           knownSignature: args[0] ?? null,
@@ -111,7 +114,7 @@ function makeForwarder(methodName: string): BridgeMethod {
       if (methodName === "company.pathForFile") {
         return invoke<string | null>("company:path-for-file");
       }
-      if (methodName === "reports.exportPdf") return invoke("reports:export-pdf", { fileName: args[0], landscape: args[1], content: args[2] });
+      if (methodName === "reports.exportPdf") return invoke("reports:export-pdf", { fileName: args[0], landscape: args[1], content: args[2], share: args[3] ?? false });
       if (methodName === "reports.run") return invoke("reports:run", { name: args[0], criteria: args[1] });
       if (methodName === "reports.exportCsv") return invoke("reports:export-csv", { fileName: args[0], title: args[1], subtitle: args[2], columns: args[3], rows: args[4] });
       if (methodName === "reports.exportExcel") return invoke("reports:export-excel", { fileName: args[0], title: args[1], subtitle: args[2], columns: args[3], rows: args[4] });

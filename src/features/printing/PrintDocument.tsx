@@ -14,6 +14,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import type { CompanyProfile } from "@/types";
+import { shareWhatsAppDocument } from "@/features/printing/share-whatsapp";
 
 function printDisplayTitle(title: string) {
   if (title === "Parchi Statement") return "Parchi Statement";
@@ -419,6 +420,21 @@ export function PrintPreviewDialog({
     window.setTimeout(onPrint, 160);
   };
 
+  const shareToWhatsApp = () => {
+    void shareWhatsAppDocument({
+      company,
+      title: printDisplayTitle(title),
+      subtitle,
+      reportFilters,
+      summaryFigures,
+      totalDetails,
+      total,
+      challan,
+      columns,
+      rows,
+    });
+  };
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="flex max-h-[96dvh] w-[98vw] max-w-[96rem] sm:max-w-[96rem] flex-col gap-0 overflow-hidden p-0">
@@ -526,6 +542,10 @@ export function PrintPreviewDialog({
               .format(new Date())
               .replaceAll("/", "-")}
           </p>
+          <Button variant="outline" onClick={shareToWhatsApp}>
+            <Mdl2Icon name="share" data-icon="inline-start" />
+            Share on WhatsApp
+          </Button>
           {onExportPdf && (
             <Button variant="outline" disabled={pdfExporting} onClick={() => void onExportPdf()}>
               {pdfExporting ? "Preparing PDF…" : "Export PDF"}

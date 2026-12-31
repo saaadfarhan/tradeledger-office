@@ -53,6 +53,7 @@ import {
   PrintPreviewDialog,
 } from "@/features/printing/PrintDocument";
 import { requestPrint } from "@/features/printing/request-print";
+import { shareWhatsAppDocument } from "@/features/printing/share-whatsapp";
 import { DatePicker } from "@/components/forms/DatePicker";
 import { FormSectionHeading } from "@/components/forms/FormSectionHeading";
 import {
@@ -328,143 +329,178 @@ export function ChallanPage({
   const accountChoices = useMemo(() => {
     return accounts;
   }, [accounts]);
-  const printParty = printChallan
-    ? (accounts.find((account) => account.code === printChallan.party)
-        ?.description ?? printChallan.party)
-    : "";
-  const sortedPrintLines = (printChallan?.lines ?? [])
-    .map((line) => ({
-      line,
-      item: items.find((candidate) => candidate.code === line.itemCode),
-    }))
-    .sort(
-      (left, right) =>
-        left.line.brand.localeCompare(right.line.brand, undefined, { sensitivity: "base" }) ||
-        left.line.category.localeCompare(right.line.category, undefined, { sensitivity: "base" }) ||
-        (left.item?.description ?? "").localeCompare(
-          right.item?.description ?? "",
-          undefined,
-          { sensitivity: "base" },
-        ),
-    );
-  const printRows = sortedPrintLines.map(({ line, item }, index) => {
-    const discountPercent =
-      line.discountPercent > 0
-        ? line.discountPercent
-        : Math.max(0, -line.additionalRatePercent);
-    const netRate =
-      line.quantity > 0 ? line.amount / line.quantity : line.rate;
-    const discountAmount = Math.max(0, Math.round(line.rate - netRate));
-    return [
-      String(index + 1),
-      line.brand || "—",
-      line.category || "—",
-      item?.description || "",
-      `${formatQuantity(line.quantity)}${(line.unit || item?.unit) && (line.unit || item?.unit) !== "Unit" ? ` ${line.unit || item?.unit}` : ""}`,
-      formatPakistaniNumber(Math.round(line.rate)),
-      formatPakistaniNumber(discountAmount),
-      `${discountPercent.toFixed(2)}%`,
-      formatPakistaniNumber(
-        line.quantity > 0
-          ? Math.round((line.amount / line.quantity) * 100) / 100
-          : line.rate,
-      ),
-      money(line.amount),
-    ];
-  });
-  const isManagementSalePreview = managementPreview && type === "SALE";
-  const printColumns = isManagementSalePreview
-    ? [
-        "#", "Brand", "Category", "Item", "Quantity", "Rate list", "Discount", "Disc. %", "Net rate", "Sales amount", "Purchase rate", "Purchase amount", "P/L", "P/L %",
-      ]
-    : [
-        "#",
-        "Brand",
-        "Category",
-        "Item",
-        "Quantity",
-        "Rate list",
-        "Discount",
-        "Disc. %",
-        "Net rate",
-        "Amount",
-      ];
-  const printProfitLines = isManagementSalePreview
-    ? sortedPrintLines.map(({ line, item }, index) => {
-        const purchaseRate = resolveSalePurchaseRate({
-          line,
-          item,
-          purchaseChallans: purchaseRows,
-          saleDate: printChallan?.date,
-        });
-        const purchaseAmount = purchaseRate * line.quantity;
-        const profit = line.amount - purchaseAmount;
-        const profitPercent =
-          purchaseAmount > 0 ? (profit * 100) / purchaseAmount : 0;
-        return {
-          index,
-          purchaseRate,
-          salesAmount: line.amount,
-          purchaseAmount,
-          profit,
-          profitPercent,
-        };
-      })
-    : null;
-  const previewRows = printProfitLines
-    ? printProfitLines.map((profitLine) => [
-        ...printRows[profitLine.index],
-        formatPakistaniNumber(profitLine.purchaseRate),
-        money(profitLine.purchaseAmount),
-        money(profitLine.profit),
-        `${profitLine.profitPercent.toFixed(2)}%`,
-      ])
-    : printRows;
-  const printProfitSummary = printProfitLines
-    ? printProfitLines.reduce(
-        (summary, line) => ({
-          salesAmount: summary.salesAmount + line.salesAmount,
-          purchaseAmount: summary.purchaseAmount + line.purchaseAmount,
-          profit: summary.profit + line.profit,
-        }),
-        { salesAmount: 0, purchaseAmount: 0, profit: 0 },
-      )
-    : null;
-  const printProfitPercent =
-    printProfitSummary && printProfitSummary.purchaseAmount > 0
-      ? (printProfitSummary.profit * 100) / printProfitSummary.purchaseAmount
-      : 0;
-  const printSummaryFigures = printChallan
-    ? [
-        {
-          label: "Grand quantity",
-          value: formatQuantity(
-            printChallan.lines.reduce((sum, line) => sum + line.quantity, 0),
+  const buildChallanPrintData = (
+    challan: Challan,
+    showManagementPreview: boolean,
+  ) => {
+    const party =
+      accounts.find((account) => account.code === challan.party)?.description ??
+      challan.party;
+    const sortedLines = challan.lines
+      .map((line) => ({
+        line,
+        item: items.find((candidate) => candidate.code === line.itemCode),
+      }))
+      .sort(
+        (left, right) =>
+          left.line.brand.localeCompare(right.line.brand, undefined, { sensitivity: "base" }) ||
+          left.line.category.localeCompare(right.line.category, undefined, { sensitivity: "base" }) ||
+          (left.item?.description ?? "").localeCompare(
+            right.item?.description ?? "",
+            undefined,
+            { sensitivity: "base" },
           ),
-        },
-        { label: "Grand total", value: money(printChallan.total) },
-        ...(printProfitSummary
-          ? [
-              {
-                label: "Total purchase amount",
-                value: money(printProfitSummary.purchaseAmount),
-              },
-              {
-                label: "Total sales amount",
-                value: money(printProfitSummary.salesAmount),
-              },
-              {
-                label: "Total profit",
-                value: money(printProfitSummary.profit),
-              },
-              {
-                label: "Avg profit %",
-                value: `${printProfitPercent.toFixed(2)}%`,
-              },
-            ]
-          : []),
-      ]
-    : [];
+      );
+    const rows = sortedLines.map(({ line, item }, index) => {
+      const discountPercent =
+        line.discountPercent > 0
+          ? line.discountPercent
+          : Math.max(0, -line.additionalRatePercent);
+      const netRate =
+        line.quantity > 0 ? line.amount / line.quantity : line.rate;
+      const discountAmount = Math.max(0, Math.round(line.rate - netRate));
+      return [
+        String(index + 1),
+        line.brand || "—",
+        line.category || "—",
+        item?.description || "",
+        `${formatQuantity(line.quantity)}${(line.unit || item?.unit) && (line.unit || item?.unit) !== "Unit" ? ` ${line.unit || item?.unit}` : ""}`,
+        formatPakistaniNumber(Math.round(line.rate)),
+        formatPakistaniNumber(discountAmount),
+        `${discountPercent.toFixed(2)}%`,
+        formatPakistaniNumber(
+          line.quantity > 0
+            ? Math.round((line.amount / line.quantity) * 100) / 100
+            : line.rate,
+        ),
+        money(line.amount),
+      ];
+    });
+    const isManagementSale = showManagementPreview && type === "SALE";
+    const columns = isManagementSale
+      ? [
+          "#", "Brand", "Category", "Item", "Quantity", "Rate list", "Discount", "Disc. %", "Net rate", "Sales amount", "Purchase rate", "Purchase amount", "P/L", "P/L %",
+        ]
+      : [
+          "#",
+          "Brand",
+          "Category",
+          "Item",
+          "Quantity",
+          "Rate list",
+          "Discount",
+          "Disc. %",
+          "Net rate",
+          "Amount",
+        ];
+    const profitLines = isManagementSale
+      ? sortedLines.map(({ line, item }, index) => {
+          const purchaseRate = resolveSalePurchaseRate({
+            line,
+            item,
+            purchaseChallans: purchaseRows,
+            saleDate: challan.date,
+          });
+          const purchaseAmount = purchaseRate * line.quantity;
+          const profit = line.amount - purchaseAmount;
+          const profitPercent =
+            purchaseAmount > 0 ? (profit * 100) / purchaseAmount : 0;
+          return {
+            index,
+            purchaseRate,
+            salesAmount: line.amount,
+            purchaseAmount,
+            profit,
+            profitPercent,
+          };
+        })
+      : null;
+    const displayRows = profitLines
+      ? profitLines.map((profitLine) => [
+          ...rows[profitLine.index],
+          formatPakistaniNumber(profitLine.purchaseRate),
+          money(profitLine.purchaseAmount),
+          money(profitLine.profit),
+          `${profitLine.profitPercent.toFixed(2)}%`,
+        ])
+      : rows;
+    const profitSummary = profitLines
+      ? profitLines.reduce(
+          (summary, line) => ({
+            salesAmount: summary.salesAmount + line.salesAmount,
+            purchaseAmount: summary.purchaseAmount + line.purchaseAmount,
+            profit: summary.profit + line.profit,
+          }),
+          { salesAmount: 0, purchaseAmount: 0, profit: 0 },
+        )
+      : null;
+    const profitPercent =
+      profitSummary && profitSummary.purchaseAmount > 0
+        ? (profitSummary.profit * 100) / profitSummary.purchaseAmount
+        : 0;
+    const summaryFigures = [
+      {
+        label: "Grand quantity",
+        value: formatQuantity(
+          challan.lines.reduce((sum, line) => sum + line.quantity, 0),
+        ),
+      },
+      { label: "Grand total", value: money(challan.total) },
+      ...(profitSummary
+        ? [
+            {
+              label: "Total purchase amount",
+              value: money(profitSummary.purchaseAmount),
+            },
+            {
+              label: "Total sales amount",
+              value: money(profitSummary.salesAmount),
+            },
+            {
+              label: "Total profit",
+              value: money(profitSummary.profit),
+            },
+            {
+              label: "Avg profit %",
+              value: `${profitPercent.toFixed(2)}%`,
+            },
+          ]
+        : []),
+    ];
+    return { party, columns, rows: displayRows, summaryFigures };
+  };
+  const printChallanData = printChallan
+    ? buildChallanPrintData(printChallan, managementPreview)
+    : null;
+  const printParty = printChallanData?.party ?? "";
+  const printColumns = printChallanData?.columns ?? [];
+  const previewRows = printChallanData?.rows ?? [];
+  const printSummaryFigures = printChallanData?.summaryFigures ?? [];
+  const challanPrintFilters = (challan: Challan) => [
+    `Challan No: ${challan.number}`,
+    `Date: ${formatDate(challan.date)}`,
+    `Due date: ${challan.dueDate ? formatDate(challan.dueDate) : "—"}`,
+    `Location: ${challan.location}`,
+  ];
+  const shareChallanToWhatsApp = (challan: Challan) => {
+    const data = buildChallanPrintData(challan, false);
+    void shareWhatsAppDocument({
+      company,
+      title: `${type === "PURCHASE" ? "Purchase" : "Sale"} Challan`,
+      subtitle: challan.description || undefined,
+      columns: data.columns,
+      rows: data.rows,
+      reportFilters: challanPrintFilters(challan),
+      summaryFigures: data.summaryFigures,
+      challan: {
+        number: challan.number,
+        date: challan.date,
+        party: data.party,
+        partyLabel: type === "SALE" ? "Customer" : "Supplier",
+        location: challan.location,
+      },
+    });
+  };
   const lineRate = (line: DraftLine) => Math.round(line.rate);
   const lineDiscount = (line: DraftLine) =>
     Math.round(Number(line.discountAmount) || 0);
@@ -1517,6 +1553,15 @@ export function ChallanPage({
                         <Button
                           variant="ghost"
                           size="icon-sm"
+                          title={`Share challan ${row.number} on WhatsApp`}
+                          aria-label={`Share challan ${row.number} on WhatsApp`}
+                          onClick={() => shareChallanToWhatsApp(row)}
+                        >
+                          <Mdl2Icon name="share" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
                           title={`Edit challan ${row.number}`}
                           aria-label={`Edit challan ${row.number}`}
                           onClick={() => beginEdit(row)}
@@ -1561,12 +1606,7 @@ export function ChallanPage({
             reportLayout
             pageSize="narrow"
             landscape={false}
-            reportFilters={[
-              `Challan No: ${printChallan.number}`,
-              `Date: ${formatDate(printChallan.date)}`,
-              `Due date: ${printChallan.dueDate ? formatDate(printChallan.dueDate) : "—"}`,
-              `Location: ${printChallan.location}`,
-            ]}
+            reportFilters={challanPrintFilters(printChallan)}
             summaryFigures={printSummaryFigures}
             columns={printColumns}
             rows={previewRows}
@@ -1604,12 +1644,7 @@ export function ChallanPage({
             pageSize="narrow"
             landscape={false}
             compactTable
-            reportFilters={[
-              `Challan No: ${printChallan.number}`,
-              `Date: ${formatDate(printChallan.date)}`,
-              `Due date: ${printChallan.dueDate ? formatDate(printChallan.dueDate) : "—"}`,
-              `Location: ${printChallan.location}`,
-            ]}
+            reportFilters={challanPrintFilters(printChallan)}
             summaryFigures={printSummaryFigures}
             columns={printColumns}
             rows={previewRows}

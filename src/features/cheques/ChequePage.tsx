@@ -22,6 +22,7 @@ import { BulkDeleteDialog, TableSelectionToolbar, toggleRowSelectionFromClick, u
 import type { CompanyProfile } from '@/types'
 import { PrintDocument, PrintPreviewDialog } from '@/features/printing/PrintDocument'
 import { requestPrint } from '@/features/printing/request-print'
+import { shareWhatsAppDocument } from '@/features/printing/share-whatsapp'
 import { HighlightedText } from '@/components/ui/highlighted-text'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 
@@ -203,6 +204,17 @@ export function ChequePage({ rows, accounts, company, logo, onSave, onDelete }: 
     money(row.amount),
   ])
   const printTotal = unclearedCheques.reduce((sum, row) => sum + row.amount, 0)
+  const shareUnclearedToWhatsApp = () => {
+    void shareWhatsAppDocument({
+      company,
+      title: 'Uncleared Cheques',
+      subtitle: 'Cheques waiting to clear',
+      columns: printColumns,
+      rows: printRows,
+      reportFilters: [`Printed: ${formatDate(today())}`, `Cheques: ${unclearedCheques.length}`],
+      totalDetails: [{ label: 'Outstanding total', value: money(printTotal) }],
+    })
+  }
   return <section className="space-y-5"><PageHeader title="Cheque Register" description="Track outstanding cheques and update their status as they clear." />
     <Dialog open={editorOpen} onOpenChange={setEditorOpen}><DialogContent className="flex max-h-[90vh] w-[min(92vw,48rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-none"><DialogHeader className="border-b px-6 py-5"><DialogTitle>{editing ? 'Edit cheque' : 'New cheque record'}</DialogTitle><DialogDescription>Record the check number, bank, party, amount, and current status.</DialogDescription></DialogHeader>
       <FieldGroup className="grid min-h-0 flex-1 content-start grid-cols-1 gap-x-5 gap-y-5 overflow-y-auto p-6 sm:grid-cols-2">
@@ -226,7 +238,7 @@ export function ChequePage({ rows, accounts, company, logo, onSave, onDelete }: 
       </FieldGroup>
       <DialogFooter className="mt-0 border-t px-6 py-5 pb-6"><Button type="button" variant="outline" onClick={() => setEditorOpen(false)}>Cancel</Button><Button className={!editing ? 'sr-only' : undefined} tabIndex={editing ? undefined : -1} data-operator-save title="Save cheque (Ctrl+S)" onClick={() => void submit()} disabled={saving || !bankName.trim() || !status}>{saving ? 'Saving…' : editing ? 'Save changes' : 'Save cheque'}</Button>{!editing && <Button variant="secondary" data-operator-save-and-add onClick={() => void submit(true)} disabled={saving || !bankName.trim() || !status}>{saving ? 'Saving…' : 'Save and add another'}</Button>}</DialogFooter>
     </DialogContent></Dialog>
-    <Card><CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"><div><CardTitle className="text-base">Cheque activity</CardTitle><CardDescription>{chequeTotals.count} records · {chequeTotals.pendingCount} awaiting clearance · {chequeTotals.clearedCount} cleared · {chequeTotals.bouncedCount} bounced</CardDescription></div><div className="flex flex-wrap gap-2"><Button variant="outline" disabled={unclearedCheques.length === 0} onClick={() => setPrintPreviewOpen(true)}><Mdl2Icon name="print" data-icon="inline-start" />Print uncleared</Button><Button data-operator-new title="New cheque (Ctrl+N)" disabled={reservingNumber || saving} onClick={() => void beginCreate()}><Mdl2Icon name="add" data-icon="inline-start" />{reservingNumber ? 'Preparing…' : 'New cheque'}</Button></div></CardHeader><CardContent className="grid gap-3">
+    <Card><CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"><div><CardTitle className="text-base">Cheque activity</CardTitle><CardDescription>{chequeTotals.count} records · {chequeTotals.pendingCount} awaiting clearance · {chequeTotals.clearedCount} cleared · {chequeTotals.bouncedCount} bounced</CardDescription></div><div className="flex flex-wrap gap-2"><Button variant="outline" disabled={unclearedCheques.length === 0} onClick={() => setPrintPreviewOpen(true)}><Mdl2Icon name="print" data-icon="inline-start" />Print uncleared</Button><Button variant="outline" disabled={unclearedCheques.length === 0} onClick={shareUnclearedToWhatsApp}><Mdl2Icon name="share" data-icon="inline-start" />Share on WhatsApp</Button><Button data-operator-new title="New cheque (Ctrl+N)" disabled={reservingNumber || saving} onClick={() => void beginCreate()}><Mdl2Icon name="add" data-icon="inline-start" />{reservingNumber ? 'Preparing…' : 'New cheque'}</Button></div></CardHeader><CardContent className="grid gap-3">
       <p className="text-sm text-muted-foreground">Outstanding amount: <span className="font-semibold tabular-nums text-foreground">{money(chequeTotals.pendingAmount)}</span><span className="sr-only"> · Total recorded: {money(chequeTotals.amount)}</span></p>
       <TableSelectionToolbar count={selectedIds.length} onClear={() => setSelectedIds([])} onDelete={() => setDeleteNumbers(selectedIds)} />
       <div className="grid gap-2 sm:grid-cols-[minmax(14rem,24rem)_12rem]">

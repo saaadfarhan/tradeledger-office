@@ -39,6 +39,7 @@ import type { Account, CompanyProfile, Item, ItemAttributes, PendingGood, Pendin
 import { ConfirmActionDialog } from "@/components/feedback/ConfirmActionDialog";
 import { PrintDocument, PrintPreviewDialog } from "@/features/printing/PrintDocument";
 import { requestPrint } from "@/features/printing/request-print";
+import { shareWhatsAppDocument } from "@/features/printing/share-whatsapp";
 import { FormSectionHeading } from "@/components/forms/FormSectionHeading";
 import { formatMoney as money, formatQuantity } from "@/lib/formatters";
 import {
@@ -891,6 +892,16 @@ export function PendingGoodsTable({
   const printSummaryFigures = [
     { label: "Total Quantity", value: formatQuantity(totalQuantity) },
   ];
+  const shareToWhatsApp = () => {
+    void shareWhatsAppDocument({
+      company,
+      title: "Pending Goods",
+      columns: printColumns,
+      rows: pendingPrintRows,
+      reportFilters: printFilters,
+      summaryFigures: printSummaryFigures,
+    });
+  };
   return (
     <>
     <MasterTable
@@ -898,15 +909,26 @@ export function PendingGoodsTable({
       title="Pending Goods"
       createLabel="Add pending goods"
       headerActions={
-        <Button
-          type="button"
-          variant="outline"
-          title="Print pending goods"
-          onClick={() => setPrintPreviewOpen(true)}
-        >
-          <Mdl2Icon name="print" data-icon="inline-start" />
-          Print
-        </Button>
+        <>
+          <Button
+            type="button"
+            variant="outline"
+            title="Print pending goods"
+            onClick={() => setPrintPreviewOpen(true)}
+          >
+            <Mdl2Icon name="print" data-icon="inline-start" />
+            Print
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            title="Share pending goods on WhatsApp"
+            onClick={shareToWhatsApp}
+          >
+            <Mdl2Icon name="share" data-icon="inline-start" />
+            Share on WhatsApp
+          </Button>
+        </>
       }
       toolbarStart={
         <div className="relative w-full max-w-sm">

@@ -321,6 +321,7 @@ export type OfficeBridge = {
   app: {
     quit: () => Promise<void>;
     canOpenDevTools: () => Promise<boolean>;
+    openExternalUrl: (url: string) => Promise<void>;
     menuAction: (
       action:
         | "reload"
@@ -429,6 +430,7 @@ export type OfficeBridge = {
       fileName: string,
       landscape: boolean,
       content?: string,
+      share?: boolean,
     ) => Promise<{ canceled: boolean; path?: string }>;
   };
   ids: {

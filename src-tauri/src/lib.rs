@@ -1482,12 +1482,25 @@ fn reports_run_impl(name:&str, criteria:ReportCriteria, db:&OfficeDb)->Result<se
 fn reports_run(name:String,criteria:ReportCriteria,db:tauri::State<'_,OfficeDb>,state:tauri::State<'_,AuthState>)->Result<serde_json::Value,String>{let auth=state.0.lock().map_err(|e|e.to_string())?;let session=auth.session.as_ref().ok_or("Please sign in to continue")?;if !session.permissions.iter().any(|p|p=="Reports"){return Err("Your account does not have permission for this operation".into())}drop(auth);reports_run_impl(&name,criteria,&db)}
 
 #[tauri::command(rename="reports:export-pdf")]
-async fn reports_export_pdf(file_name: String, landscape: bool, content: String, app: tauri::AppHandle, state: tauri::State<'_, AuthState>, remote:tauri::State<'_,RemoteAuthState>) -> Result<serde_json::Value, String> {
-  report_export_authorized(&app,&state,&remote).await?;
+async fn reports_export_pdf(file_name: String, landscape: bool, content: String, share: Option<bool>, app: tauri::AppHandle, state: tauri::State<'_, AuthState>, remote:tauri::State<'_,RemoteAuthState>) -> Result<serde_json::Value, String> {
+  if share.unwrap_or(false) {
+    let locally_signed_in=state.0.lock().map_err(|e|e.to_string())?.session.is_some();
+    let remotely_signed_in=remote.token.lock().map_err(|e|e.to_string())?.is_some();
+    if !locally_signed_in && !remotely_signed_in { return Err("Please sign in to continue".into()); }
+  } else {
+    report_export_authorized(&app,&state,&remote).await?;
+  }
   let safe=file_name.chars().map(|c| if c.is_ascii_alphanumeric()||c=='-'||c=='_' {c} else {'-'}).take(100).collect::<String>();
   tauri::async_runtime::spawn_blocking(move || {
-    let Some(path)=app.dialog().file().set_title("Export report as PDF").set_file_name(format!("{}.pdf",if safe.is_empty(){"report"}else{&safe})).add_filter("PDF document", &["pdf"]).blocking_save_file() else { return Ok(serde_json::json!({"canceled":true})); };
-    let path=path.into_path().map_err(|e|e.to_string())?;
+    let file_name=format!("{}.pdf",if safe.is_empty(){"report"}else{&safe});
+    let path=if share.unwrap_or(false) {
+      let directory=app.path().temp_dir().map_err(|e|e.to_string())?.join("purchase-sale-share");
+      std::fs::create_dir_all(&directory).map_err(|e|e.to_string())?;
+      directory.join(&file_name)
+    } else {
+      let Some(path)=app.dialog().file().set_title("Export report as PDF").set_file_name(&file_name).add_filter("PDF document", &["pdf"]).blocking_save_file() else { return Ok(serde_json::json!({"canceled":true})); };
+      path.into_path().map_err(|e|e.to_string())?
+    };
     let max_line_chars=if landscape{180}else{90};
     let mut text=Vec::new();
     for line in content.lines() {
@@ -2422,6 +2435,18 @@ fn app_can_open_dev_tools() -> bool {
   cfg!(debug_assertions)
 }
 
+#[tauri::command(rename = "app:open-external-url")]
+fn app_open_external_url(url: String, app: tauri::AppHandle) -> Result<(), String> {
+  let parsed = url::Url::parse(url.trim()).map_err(|_| "External link is invalid")?;
+  if parsed.scheme() != "https" || parsed.host_str() != Some("web.whatsapp.com") {
+    return Err("Only WhatsApp Web links can be opened".into());
+  }
+  app
+    .opener()
+    .open_url(parsed.as_str(), None::<&str>)
+    .map_err(|error| format!("Could not open WhatsApp Web: {error}"))
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct WallpaperThemeResult {
@@ -2743,6 +2768,7 @@ fn security_configure_admin_tools_password(value:serde_json::Value,db:tauri::Sta
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
   tauri::Builder::default()
+    .plugin(tauri_plugin_sharekit::init())
     .plugin(tauri_plugin_dialog::init())
     .plugin(tauri_plugin_opener::init())
     .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
@@ -2772,7 +2798,7 @@ pub fn run() {
       }
       Ok(())
     })
-    .invoke_handler(tauri::generate_handler![connection_get, connection_configure_remote, connection_use_local, connection_invoke_remote, server_start, server_stop, server_status, server_get_autostart, server_set_autostart, auth_status, auth_download_bootstrap_request, auth_authorize_bootstrap, auth_setup, auth_login, auth_logout, security_unlock_admin_tools, security_lock_admin_tools, security_configure_admin_tools_password, app_quit, app_can_open_dev_tools, app_menu_action, theme_wallpaper, presets_list, presets_save, presets_remove, audit_list, audit_dependencies, stock_locations, stock_quantity, stock_movements, stock_openings, items_attributes, items_categories, items_brand_usage, users_list, users_save, users_remove, devices_list, devices_create, devices_revoke, device_import_credential, dashboard_get, dashboard_preferences_get, dashboard_preferences_save, company_get, company_logo, accounts_list, items_list, challans_list, challans_post, challans_update, challans_remove, cheques_list, cheques_save, cheques_remove, vouchers_list, vouchers_save, vouchers_remove, database_backup_directory, database_backup, database_choose_backup_directory, database_export, database_open_backups, database_restore, database_verify, ids_next, company_save, company_path_for_file, reports_run, reports_export_pdf, reports_export_csv, reports_export_excel, locations_save, locations_remove, stock_add_opening, stock_update_opening, stock_remove_opening, stock_transfer, stock_transfer_update, stock_transfer_remove, accounts_save, accounts_remove, items_save_category, items_add_attribute, items_rename_brand, items_delete_brand, items_rename_category, items_delete_category, items_rename_unit, items_delete_unit, items_save, items_remove, pending_goods_list_command, pending_goods_save, pending_goods_remove])
+    .invoke_handler(tauri::generate_handler![connection_get, connection_configure_remote, connection_use_local, connection_invoke_remote, server_start, server_stop, server_status, server_get_autostart, server_set_autostart, auth_status, auth_download_bootstrap_request, auth_authorize_bootstrap, auth_setup, auth_login, auth_logout, security_unlock_admin_tools, security_lock_admin_tools, security_configure_admin_tools_password, app_quit, app_can_open_dev_tools, app_open_external_url, app_menu_action, theme_wallpaper, presets_list, presets_save, presets_remove, audit_list, audit_dependencies, stock_locations, stock_quantity, stock_movements, stock_openings, items_attributes, items_categories, items_brand_usage, users_list, users_save, users_remove, devices_list, devices_create, devices_revoke, device_import_credential, dashboard_get, dashboard_preferences_get, dashboard_preferences_save, company_get, company_logo, accounts_list, items_list, challans_list, challans_post, challans_update, challans_remove, cheques_list, cheques_save, cheques_remove, vouchers_list, vouchers_save, vouchers_remove, database_backup_directory, database_backup, database_choose_backup_directory, database_export, database_open_backups, database_restore, database_verify, ids_next, company_save, company_path_for_file, reports_run, reports_export_pdf, reports_export_csv, reports_export_excel, locations_save, locations_remove, stock_add_opening, stock_update_opening, stock_remove_opening, stock_transfer, stock_transfer_update, stock_transfer_remove, accounts_save, accounts_remove, items_save_category, items_add_attribute, items_rename_brand, items_delete_brand, items_rename_category, items_delete_category, items_rename_unit, items_delete_unit, items_save, items_remove, pending_goods_list_command, pending_goods_save, pending_goods_remove])
     .run({
       let mut context = tauri::generate_context!();
       if let Some(main_window) = context.config_mut().app.windows.iter_mut().find(|window| window.label == "main") {

@@ -36,6 +36,7 @@ import {
   PrintPreviewDialog,
 } from "@/features/printing/PrintDocument";
 import { requestPrint } from "@/features/printing/request-print";
+import { shareWhatsAppDocument } from "@/features/printing/share-whatsapp";
 import { Checkbox } from "@/components/ui/checkbox";
 import { BulkDeleteDialog, TableSelectionToolbar, toggleRowSelectionFromClick, useRowSelection, useTableActionShortcuts } from "@/components/tables/RowSelection";
 import {
@@ -453,27 +454,50 @@ export function VoucherEntryPage({
       setSaving(false);
     }
   };
-  const printColumns =
-    printVoucher?.type === "JOURNAL VOUCHER"
+  const voucherPrintColumns = (voucher: Voucher | null) =>
+    voucher?.type === "JOURNAL VOUCHER"
       ? ["Account", "Cash / Cheque", "Debit", "Credit", "Narration"]
       : ["Account", "Amount", "Narration"];
-  const printRows =
-    printVoucher?.lines.filter((line) => !line.systemGenerated).map((line) => [
-      `${line.accountCode} — ${accounts.find((account) => account.code === line.accountCode)?.description ?? ""}`,
-      ...(printVoucher.type === "JOURNAL VOUCHER"
-        ? [
-            line.paymentMethod === "CASH"
-              ? "Cash"
-              : line.paymentMethod === "CHEQUE"
-                ? `Cheque${line.chequeNumber ? ` · ${line.chequeNumber}` : ""}`
-                : "—",
-          ]
-        : []),
-      ...(printVoucher.type === "JOURNAL VOUCHER"
-        ? [money(line.debit), money(line.credit)]
-        : [money(Math.max(line.debit, line.credit))]),
-      line.narration || "—",
-    ]) ?? [];
+  const voucherPrintRows = (voucher: Voucher) =>
+    voucher.lines
+      .filter((line) => !line.systemGenerated)
+      .map((line) => [
+        `${line.accountCode} — ${accounts.find((account) => account.code === line.accountCode)?.description ?? ""}`,
+        ...(voucher.type === "JOURNAL VOUCHER"
+          ? [
+              line.paymentMethod === "CASH"
+                ? "Cash"
+                : line.paymentMethod === "CHEQUE"
+                  ? `Cheque${line.chequeNumber ? ` · ${line.chequeNumber}` : ""}`
+                  : "—",
+            ]
+          : []),
+        ...(voucher.type === "JOURNAL VOUCHER"
+          ? [money(line.debit), money(line.credit)]
+          : [money(Math.max(line.debit, line.credit))]),
+        line.narration || "—",
+      ]);
+  const voucherPrintFilters = (voucher: Voucher) => [
+    `Voucher No: ${voucher.number}`,
+    `Date: ${formatDate(voucher.date)}`,
+    ...(voucher.type !== "JOURNAL VOUCHER" && voucher.chequeNumber ? [`Cheque ID: ${voucher.chequeNumber}`] : []),
+    ...(voucher.reference ? [`Reference: ${voucher.reference}`] : []),
+    ...(voucher.narration ? [`Narration: ${voucher.narration}`] : []),
+  ];
+  const voucherPrintTotal = (voucher: Voucher) =>
+    money(
+      voucher.lines.reduce((sum, line) => sum + (line.systemGenerated ? 0 : Math.max(line.debit, line.credit)), 0),
+    );
+  const shareVoucherToWhatsApp = (voucher: Voucher) => {
+    void shareWhatsAppDocument({
+      company,
+      title: voucher.type,
+      reportFilters: voucherPrintFilters(voucher),
+      columns: voucherPrintColumns(voucher),
+      rows: voucherPrintRows(voucher),
+      total: voucherPrintTotal(voucher),
+    });
+  };
   const updateEntryLine = (
     index: number,
     method: "CASH" | "CHEQUE" | undefined,
@@ -1133,6 +1157,15 @@ export function VoucherEntryPage({
                           <Button
                             size="icon-sm"
                             variant="ghost"
+                            title={`Share voucher ${voucher.number} on WhatsApp`}
+                            aria-label={`Share voucher ${voucher.number} on WhatsApp`}
+                            onClick={() => shareVoucherToWhatsApp(voucher)}
+                          >
+                            <Mdl2Icon name="share" />
+                          </Button>
+                          <Button
+                            size="icon-sm"
+                            variant="ghost"
                             title={voucher.isAuto ? "Edit the linked challan to change this voucher" : "Edit voucher"}
                             aria-label="Edit voucher"
                             disabled={voucher.isAuto}
@@ -1246,18 +1279,10 @@ export function VoucherEntryPage({
             title={printVoucher.type}
             reportLayout
             pageSize={printVoucher.type === "JOURNAL VOUCHER" ? undefined : "narrow"}
-            reportFilters={[
-              `Voucher No: ${printVoucher.number}`,
-              `Date: ${formatDate(printVoucher.date)}`,
-              ...(printVoucher.type !== "JOURNAL VOUCHER" && printVoucher.chequeNumber ? [`Cheque ID: ${printVoucher.chequeNumber}`] : []),
-              ...(printVoucher.reference ? [`Reference: ${printVoucher.reference}`] : []),
-              ...(printVoucher.narration ? [`Narration: ${printVoucher.narration}`] : []),
-            ]}
-            columns={printColumns}
-            rows={printRows}
-            total={money(
-              printVoucher.lines.reduce((sum, line) => sum + (line.systemGenerated ? 0 : Math.max(line.debit, line.credit)), 0),
-            )}
+            reportFilters={voucherPrintFilters(printVoucher)}
+            columns={voucherPrintColumns(printVoucher)}
+            rows={voucherPrintRows(printVoucher)}
+            total={voucherPrintTotal(printVoucher)}
           />
           <PrintPreviewDialog
             open={printPreviewOpen}
@@ -1268,18 +1293,10 @@ export function VoucherEntryPage({
             title={printVoucher.type}
             reportLayout
             pageSize={printVoucher.type === "JOURNAL VOUCHER" ? undefined : "narrow"}
-            reportFilters={[
-              `Voucher No: ${printVoucher.number}`,
-              `Date: ${formatDate(printVoucher.date)}`,
-              ...(printVoucher.type !== "JOURNAL VOUCHER" && printVoucher.chequeNumber ? [`Cheque ID: ${printVoucher.chequeNumber}`] : []),
-              ...(printVoucher.reference ? [`Reference: ${printVoucher.reference}`] : []),
-              ...(printVoucher.narration ? [`Narration: ${printVoucher.narration}`] : []),
-            ]}
-            columns={printColumns}
-            rows={printRows}
-            total={money(
-              printVoucher.lines.reduce((sum, line) => sum + (line.systemGenerated ? 0 : Math.max(line.debit, line.credit)), 0),
-            )}
+            reportFilters={voucherPrintFilters(printVoucher)}
+            columns={voucherPrintColumns(printVoucher)}
+            rows={voucherPrintRows(printVoucher)}
+            total={voucherPrintTotal(printVoucher)}
           />
         </>
       )}
