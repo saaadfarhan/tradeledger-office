@@ -1,4 +1,5 @@
 import { officeBridge } from "@/api/officeBridge";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   lazy,
   Suspense,
@@ -383,6 +384,7 @@ export function App() {
       ? (wallpaperAccent ?? "default")
       : accentColor;
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [windowMaximized, setWindowMaximized] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState("");
   const [searchResultsQuery, setSearchResultsQuery] = useState("");
@@ -629,6 +631,28 @@ export function App() {
       cancelled = true;
     };
   }, [resolvedTheme]);
+
+  useEffect(() => {
+    if (!("__TAURI_INTERNALS__" in window)) return;
+    const currentWindow = getCurrentWindow();
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    void currentWindow.isMaximized().then((maximized) => {
+      if (!cancelled) setWindowMaximized(maximized);
+    });
+    void currentWindow.onResized(() => {
+      void currentWindow.isMaximized().then((maximized) => {
+        if (!cancelled) setWindowMaximized(maximized);
+      });
+    }).then((dispose) => {
+      if (cancelled) dispose();
+      else unlisten = dispose;
+    });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
 
   useEffect(() => {
     window.localStorage.setItem(SIDEBAR_PINNED_KEY, String(sidebarPinned));
@@ -1561,7 +1585,7 @@ export function App() {
     <>
       <div className="block min-h-svh select-text">
         <div className="flex h-svh min-h-0 flex-col overflow-hidden bg-canvas text-canvas-foreground">
-          <header className="flex h-12 shrink-0 items-center gap-1.5 border-b border-border bg-card px-2.5 text-foreground sm:gap-2 sm:px-3">
+          <header data-tauri-drag-region className="flex h-12 shrink-0 items-center gap-1.5 border-b border-border bg-card px-2.5 text-foreground sm:gap-2 sm:px-3">
             <Button
               className="min-[641px]:hidden"
               variant="ghost"
@@ -1705,6 +1729,37 @@ export function App() {
                 },
               ]}
             />
+            {"__TAURI_INTERNALS__" in window && (
+              <div className="ml-1 flex h-12 shrink-0 items-stretch" aria-label="Window controls">
+                <button
+                  type="button"
+                  aria-label="Minimize window"
+                  title="Minimize"
+                  className="grid w-11 place-items-center text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                  onClick={() => void getCurrentWindow().minimize()}
+                >
+                  <span aria-hidden="true" className="h-px w-3.5 bg-current" />
+                </button>
+                <button
+                  type="button"
+                  aria-label={windowMaximized ? "Restore window" : "Maximize window"}
+                  title={windowMaximized ? "Restore" : "Maximize"}
+                  className="grid w-11 place-items-center text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                  onClick={() => void getCurrentWindow().toggleMaximize()}
+                >
+                  <span aria-hidden="true" className={windowMaximized ? "relative size-3.5 border border-current before:absolute before:-top-1 before:left-1 before:size-3 before:border before:border-current before:bg-card" : "size-3.5 border border-current"} />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Close window"
+                  title="Close"
+                  className="grid w-11 place-items-center text-muted-foreground transition-colors hover:bg-destructive hover:text-destructive-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                  onClick={() => void getCurrentWindow().close()}
+                >
+                  <Mdl2Icon name="cancel" className="size-4" />
+                </button>
+              </div>
+            )}
           </header>
           <div className="flex min-h-0 flex-1">
             <Sheet open={mobileNavOpen} onOpenChange={setMobileNavOpen}>
