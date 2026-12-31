@@ -477,6 +477,7 @@ function DesktopWindowFrame({
         <div
           className="flex h-full shrink-0 items-center -mr-2.5"
           onPointerDown={(event) => event.stopPropagation()}
+          onDoubleClick={(event) => event.stopPropagation()}
         >
           <div className="mr-1 hidden items-center rounded border border-border/50 bg-background/50 px-0.5 sm:flex">
             <button
