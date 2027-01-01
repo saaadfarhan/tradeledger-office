@@ -24,7 +24,7 @@ export const DESKTOP_ICON_METRICS: Record<
 > = {
   small: { cellW: 78, cellH: 84 },
   medium: { cellW: 92, cellH: 98 },
-  large: { cellW: 100, cellH: 102 },
+  large: { cellW: 100, cellH: 108 },
 };
 
 export const DESKTOP_DISPLAY_METRICS: Record<

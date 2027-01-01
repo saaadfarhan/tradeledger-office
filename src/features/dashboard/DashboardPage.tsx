@@ -308,9 +308,8 @@ export function DashboardPage({
           <p className="text-xs font-medium text-muted-foreground">{localDate} · {localTime}</p>
           <h1 className="font-heading mt-1 text-2xl font-semibold tracking-tight [overflow-wrap:anywhere] sm:text-3xl">Home</h1>
         </div>
-        <Button type="button" variant="outline" size="sm" onClick={() => setPreferencesOpen(true)}>
-          <Mdl2Icon name="edit" data-icon="inline-start" />
-          Customize home
+        <Button type="button" variant="outline" size="icon-sm" aria-label="Customize home" onClick={() => setPreferencesOpen(true)}>
+          <Mdl2Icon name="edit" />
         </Button>
       </header>
       <div className="dashboard-overview-grid grid items-stretch gap-4">
@@ -457,7 +456,7 @@ export function DashboardPage({
                 </div>
               ))}
             </div>
-          ) : <p className="rounded-md bg-muted/60 px-4 py-8 text-center text-base text-muted-foreground">No sales or purchases recorded in the last seven days.</p>}
+          ) : <p className="grid flex-1 place-items-center rounded-md bg-muted/60 px-4 py-8 text-center text-base text-muted-foreground">No sales or purchases recorded in the last seven days.</p>}
         </CardContent>
       </Card>}
       {(allowedPages.includes("cheques") || allowedPages.includes("sale") || allowedPages.includes("purchase") || allowedPages.includes("items")) && (

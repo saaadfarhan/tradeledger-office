@@ -1626,12 +1626,12 @@ export function DesktopWorkspace({
               </span>
               <span
                 className={cn(
-                  "line-clamp-2 min-h-0 w-full font-medium drop-shadow-[0_1px_1px_rgba(0,0,0,0.08)]",
+                  "line-clamp-2 w-full shrink-0 font-medium drop-shadow-[0_1px_1px_rgba(0,0,0,0.08)]",
                   iconSize === "small"
-                    ? "text-[10.5px] leading-[15px]"
+                    ? "text-[0.625rem] leading-[1.2]"
                     : iconSize === "large"
-                      ? "text-[13px] leading-[19px]"
-                      : "text-[11px] leading-[16px]",
+                      ? "text-xs leading-[1.25]"
+                      : "text-[0.625rem] leading-[1.25]",
                 )}
               >
                 {shortcut.label}

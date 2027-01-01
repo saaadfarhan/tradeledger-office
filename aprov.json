@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "scope": "tradeledger-company-installation",
+  "requestId": "xenFcSZV54Rw1CSpLlRFjd6ptgPRI8W-",
+  "installationPublicKey": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAKD6FXjSlLNvw6pXkiixCKVo75nlqNEmqRHGWv6XxkxA=\n-----END PUBLIC KEY-----\n",
+  "firstAdminUsername": "Faisal Manai",
+  "issuedAt": 1798800504115,
+  "expiresAt": 1799059704115,
+  "signature": "bzjrRs9cvYIZgKxfClO4e/Y8iSTfLgFXsbjTBrmIGfNK/YYDExC1dmNzWR6wwOHKuM844CZhoRATr3ZtKtgmBw=="
+}
