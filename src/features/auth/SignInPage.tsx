@@ -17,7 +17,6 @@ import type {
   OfficeSession,
 } from "@/types";
 import { FormSectionHeading } from "@/components/forms/FormSectionHeading";
-import appLogo from "../../../image.png";
 import { Field } from "@/components/forms/Fields";
 
 import { readRememberedUsername } from "@/lib/preferences";
@@ -290,7 +289,7 @@ export function SignInPage({
           <CardHeader className="p-4 sm:p-6">
             <div className="mb-3 grid size-12 place-items-center overflow-hidden rounded-lg border bg-white p-1 shadow-xs">
               <img
-                src={appLogo}
+                src="/tradeledger-logo.svg"
                 alt="TradeLedger Office logo"
                 className="size-full object-contain"
               />

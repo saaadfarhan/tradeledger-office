@@ -1,6 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import appLogo from "../../../image.png";
 import { cn } from "@/lib/utils";
 
 const isTauriRuntime = () =>
@@ -298,7 +297,7 @@ export function TitleBar({
       >
         <img
           data-tauri-drag-region
-          src={iconSrc || appLogo}
+          src={iconSrc || "/tradeledger-logo.svg"}
           alt=""
           className="size-4 shrink-0 rounded-[3px] object-contain"
         />
