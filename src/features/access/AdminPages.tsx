@@ -41,9 +41,8 @@ import type {
 import { ConfirmActionDialog } from "@/components/feedback/ConfirmActionDialog";
 import { FormSectionHeading } from "@/components/forms/FormSectionHeading";
 import { pageNames, permissionPageNames, permissionPages } from "@/app/navigation";
-import { Field } from "@/components/forms/Fields";
+import { Field, FormSelect } from "@/components/forms/Fields";
 import { PageHeader } from "@/components/layout/PageHeader";
-import { focusNextFormControlAfterSelection } from "@/lib/form-navigation";
 import { formatDate, formatDateTime } from "@/lib/formatters";
 import { BulkDeleteDialog, TableSelectionToolbar, toggleRowSelectionFromClick, useRowSelection, useTableActionShortcuts } from "@/components/tables/RowSelection";
 
@@ -220,7 +219,13 @@ export function UserRightsPage({
   }
   async function issueDevice(event: React.FormEvent) {
     event.preventDefault();
-    if (!isAdministrator || !deviceUser || !deviceName.trim()) return;
+    if (!isAdministrator) return;
+    if (!deviceUser) {
+      toast.error("Select a user account");
+      document.getElementById("device-user")?.focus();
+      return;
+    }
+    if (!deviceName.trim()) return;
     setIssuingDevice(true);
     let credentialIssued = false;
     try {
@@ -546,24 +551,20 @@ export function UserRightsPage({
                 onSubmit={(event) => void issueDevice(event)}
                 className="grid min-w-0 gap-3 rounded-md border p-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-end"
               >
-                <Field label="User account" id="device-user">
-                  <select
+                <Field label="User account" id="device-user" required>
+                  <FormSelect
                     id="device-user"
-                    className="h-10 w-full min-w-0 rounded-md border bg-background px-4 text-base"
-                    required
                     value={deviceUser}
-                    onChange={(event) => {
-                      setDeviceUser(event.target.value);
-                      focusNextFormControlAfterSelection("device-user");
-                    }}
-                  >
-                    <option value="">Select user…</option>
-                    {users.map((user) => (
-                      <option key={user.username} value={user.username}>
-                        {user.username}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setDeviceUser}
+                    options={users.map((user) => ({
+                      value: user.username,
+                      label: user.username,
+                    }))}
+                    placeholder="Select user…"
+                    emptyHint="No matching user accounts."
+                    searchable
+                    clearable={false}
+                  />
                 </Field>
                 <Field label="Device name" id="device-name">
                   <Input
