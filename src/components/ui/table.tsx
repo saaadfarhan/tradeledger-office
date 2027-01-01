@@ -6,15 +6,8 @@ import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { readTablePageSize, TABLE_PAGE_SIZE_EVENT } from "@/lib/preferences"
-import { compareTableText } from "@/lib/table-sort"
+import { compareTableText, tableNodeText } from "@/lib/table-sort"
 import { HighlightedText } from "@/components/ui/highlighted-text"
-
-function rowText(node: React.ReactNode): string {
-  if (typeof node === "string" || typeof node === "number") return String(node)
-  if (Array.isArray(node)) return node.map(rowText).join(" ")
-  if (React.isValidElement<{ children?: React.ReactNode }>(node)) return rowText(node.props.children)
-  return ""
-}
 
 function isEmptyState(row: React.ReactNode) {
   if (!React.isValidElement<{ children?: React.ReactNode }>(row)) return false
@@ -113,7 +106,7 @@ function Table({
       if (key.startsWith(".$")) return key.slice(2)
       return key.startsWith(".") ? key.slice(1) : key
     }
-    return rowText(row)
+    return tableNodeText(row)
   }
   const summaryRowKey = (row: React.ReactNode) => {
     if (React.isValidElement<Record<string, unknown>>(row)) {
@@ -152,7 +145,7 @@ function Table({
             let index = 0
             React.Children.forEach(headerRow.props.children, (head) => {
               if (React.isValidElement<Record<string, unknown>>(head) && head.type === TableHead) {
-                const key = rowText(head.props.children as React.ReactNode).trim()
+                const key = tableNodeText(head.props.children as React.ReactNode).trim()
                 headers.push({
                   key,
                   index,
@@ -219,8 +212,8 @@ function Table({
         const summaryRows = remaining.filter(isSummaryGroupEnd)
         const sortableRows = remaining.filter((row) => !isSummaryGroupEnd(row))
         sortableRows.sort((aRow, bRow) => compareTableText(
-          rowText(cellsForRow(aRow)[header.index]),
-          rowText(cellsForRow(bRow)[header.index]),
+          tableNodeText(cellsForRow(aRow)[header.index]),
+          tableNodeText(cellsForRow(bRow)[header.index]),
           sort.direction,
         ))
         return [...startRows, ...sortableRows, ...summaryRows]
@@ -231,8 +224,8 @@ function Table({
           const bRow = b.find((row) => !isSummaryGroupEnd(row)) ?? b[0]
           if (!aRow || !bRow) return 0
           return compareTableText(
-            rowText(cellsForRow(aRow)[header.index]),
-            rowText(cellsForRow(bRow)[header.index]),
+            tableNodeText(cellsForRow(aRow)[header.index]),
+            tableNodeText(cellsForRow(bRow)[header.index]),
             sort.direction,
           )
         })
@@ -268,8 +261,8 @@ function Table({
       const summaryRows = remaining.filter(isSummaryGroupEnd)
       const sortableRows = remaining.filter((row) => !isSummaryGroupEnd(row))
       sortableRows.sort((aRow, bRow) => compareTableText(
-        rowText(cellsForRow(aRow)[header.index]),
-        rowText(cellsForRow(bRow)[header.index]),
+        tableNodeText(cellsForRow(aRow)[header.index]),
+        tableNodeText(cellsForRow(bRow)[header.index]),
         sort.direction,
       ))
       return [...startRows, ...sortableRows, ...summaryRows]
@@ -279,8 +272,8 @@ function Table({
       const bRow = b.find((row) => !isSummaryGroupEnd(row)) ?? b[0]
       if (!aRow || !bRow) return 0
       return compareTableText(
-        rowText(cellsForRow(aRow)[header.index]),
-        rowText(cellsForRow(bRow)[header.index]),
+        tableNodeText(cellsForRow(aRow)[header.index]),
+        tableNodeText(cellsForRow(bRow)[header.index]),
         sort.direction,
       )
     })
@@ -313,7 +306,7 @@ function Table({
       try { window.sessionStorage.removeItem(storageKey) } catch {}
     }
   }
-  const searchableRows = React.useMemo(() => orderedRows.map((row) => ({ row, text: rowText(row).toLowerCase() })), [orderedRows])
+  const searchableRows = React.useMemo(() => orderedRows.map((row) => ({ row, text: tableNodeText(row).toLowerCase() })), [orderedRows])
   const normalizedFilter = filter.trim().toLowerCase()
   const matching = React.useMemo(() => normalizedFilter
     ? searchableRows.filter(({ text }) => text.includes(normalizedFilter)).map(({ row }) => row)
@@ -370,7 +363,7 @@ function Table({
         const column = sortableHeaders.find((header) => header.index === cellIndex)?.key
         cellIndex++
         if (!column || !suppressRepeatedColumns.includes(column)) return cell
-        const value = rowText(cell.props.children as React.ReactNode)
+        const value = tableNodeText(cell.props.children as React.ReactNode)
         if (!value) return cell
         const previous = previousValues.get(column)
         previousValues.set(column, value)
@@ -400,7 +393,7 @@ function Table({
         let index = 0
         const heads = React.Children.map(headerRow.props.children, (head) => {
           if (!React.isValidElement<Record<string, unknown>>(head) || head.type !== TableHead) return head
-          const key = rowText(head.props.children as React.ReactNode).trim()
+          const key = tableNodeText(head.props.children as React.ReactNode).trim()
           const sortable = effectiveSorting && Boolean(key) && head.props.sortable !== false && !/^actions?$|^controls?$|^movement$/i.test(key)
           const cloned = React.cloneElement(head, { _sortKey: key, _sortIndex: index, _sortable: sortable })
           index++

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { compareTableText, parseTableDate, parseTableNumber } from "./table-sort.ts";
+import { createElement } from "react";
+import { compareTableText, parseTableDate, parseTableNumber, tableNodeText } from "./table-sort.ts";
 
 test("parseTableDate parses ISO, DD-MM-YYYY, and legacy DD/MM/YYYY dates and datetimes", () => {
   assert.equal(parseTableDate("2026-12-14"), Date.UTC(2026, 11, 14, 0, 0, 0));
@@ -34,6 +35,13 @@ test("compareTableText sorts accounting negatives and currency amounts numerical
 
 test("compareTableText sorts document codes naturally", () => {
   assert.ok(compareTableText("INV-2", "INV-10", "asc") < 0);
+});
+
+test("tableNodeText reads text props from display components used in table cells", () => {
+  const highlighted = createElement("mark", { text: "CHQ-10" });
+  const nested = createElement("span", { children: ["Cheque ", highlighted] });
+  assert.equal(tableNodeText(highlighted), "CHQ-10");
+  assert.equal(tableNodeText(nested).replace(/\s+/g, " ").trim(), "Cheque CHQ-10");
 });
 
 test("compareTableText places empty and dash placeholders at the bottom", () => {

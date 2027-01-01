@@ -1387,7 +1387,7 @@ export function MasterTable({
     .filter(({ row }) => treeRows?.find((control) => control.code === row[0])?.kind !== "group")
     .map(({ code }) => code);
   const selectedRecord =
-    idKind !== "account" && selectedCodes.length === 1
+    idKind === "item" && selectedCodes.length === 1
       ? records.find((record) => record.code === selectedCodes[0])
       : undefined;
   return (

@@ -228,8 +228,8 @@
   --muted-foreground: #cfcfcf;
   --accent: #18354a;
   --accent-foreground: #99ebff;
-  --destructive: #e81123;
-  --destructive-foreground: #ffffff;
+  --destructive: #ff6b6b;
+  --destructive-foreground: #000000;
   --border: #3a3a3a;
   --input: #9a9a9a;
   --ring: #4cc2ff;

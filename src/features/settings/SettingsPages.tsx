@@ -785,7 +785,7 @@ export function ManualPage() {
 export function KeybindingsPage() {
   return (
     <section className="win10-page mx-auto flex w-full max-w-5xl flex-col gap-6">
-      <PageHeader title="Keyboard shortcuts" description="Use keyboard commands to move around and complete common tasks. On macOS, Ctrl means Command." />
+      <PageHeader title="Keyboard shortcuts" description="Use Ctrl on Windows and Linux or Command on macOS. Windows may intercept Windows-key combinations before the app receives them." />
       <Card>
         <CardHeader>
           <CardTitle className="text-base">

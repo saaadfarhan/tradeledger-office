@@ -1,3 +1,15 @@
+import * as React from "react"
+
+export function tableNodeText(node: React.ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return String(node)
+  if (Array.isArray(node)) return node.map(tableNodeText).join(" ")
+  if (!React.isValidElement<{ children?: React.ReactNode; text?: unknown }>(node)) return ""
+  if (typeof node.props.text === "string" || typeof node.props.text === "number") {
+    return String(node.props.text)
+  }
+  return tableNodeText(node.props.children)
+}
+
 export function parseTableDate(value: string): number {
   const trimmed = value.trim()
   const iso = /^(\d{4})-(\d{2})-(\d{2})(?:[T\s](\d{2}):(\d{2})(?::(\d{2}))?)?$/.exec(trimmed)

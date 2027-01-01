@@ -260,6 +260,11 @@ const navigationGroups: Array<{
   pages: Page[];
 }> = [
   {
+    title: "Masters",
+    icon: "dashboard",
+    pages: ["accounts", "items", "rateList"],
+  },
+  {
     title: "Daily Work",
     icon: "calendarDay",
     pages: ["cheques", "payment", "purchase", "sale"],
@@ -270,11 +275,6 @@ const navigationGroups: Array<{
     pages: ["locations", "pendingGoods", "transfer"],
   },
   { title: "Reports", icon: "report", pages: ["reports"] },
-  {
-    title: "Masters",
-    icon: "dashboard",
-    pages: ["accounts", "items", "rateList"],
-  },
   {
     title: "Office Admin",
     icon: "admin",
@@ -1201,8 +1201,8 @@ export function App() {
             );
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
   });
 
   const canOpenAdminTools = () =>
