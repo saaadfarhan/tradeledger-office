@@ -3274,12 +3274,27 @@ export function App() {
                   currentUsername={session.username}
                   isAdministrator={isAdministrator}
                   users={users}
-                  onRefresh={() =>
-                    void officeBridge.users.list().then(setUsers)
-                  }
+                  onRefresh={() => {
+                    void officeBridge.users
+                      .list()
+                      .then(setUsers)
+                      .catch((error) =>
+                        toast.error(
+                          error instanceof Error
+                            ? error.message
+                            : "Could not refresh users",
+                        ),
+                      );
+                  }}
                   onSave={async (value) => {
                     const updated = await officeBridge.users.save(value);
-                    setUsers(await officeBridge.users.list());
+                    setUsers((current) =>
+                      current.some((user) => user.username === updated.username)
+                        ? current.map((user) =>
+                            user.username === updated.username ? updated : user,
+                          )
+                        : [...current, updated],
+                    );
                     if (updated.username === session.username)
                       setSession((current) =>
                         current
@@ -3290,7 +3305,9 @@ export function App() {
                   }}
                   onDelete={async (username) => {
                     await officeBridge.users.remove(username);
-                    setUsers(await officeBridge.users.list());
+                    setUsers((current) =>
+                      current.filter((user) => user.username !== username),
+                    );
                     toast.success("User deleted");
                   }}
                 />

@@ -47,6 +47,31 @@ import { focusNextFormControlAfterSelection } from "@/lib/form-navigation";
 import { formatDate, formatDateTime } from "@/lib/formatters";
 import { BulkDeleteDialog, TableSelectionToolbar, toggleRowSelectionFromClick, useRowSelection, useTableActionShortcuts } from "@/components/tables/RowSelection";
 
+type PermissionPageGroup = {
+  permission: string;
+  pages: typeof permissionPages;
+};
+
+function groupPermissionPages(
+  pages: typeof permissionPages,
+): PermissionPageGroup[] {
+  const groups: PermissionPageGroup[] = [];
+  for (const page of pages) {
+    const permission = permissionPageNames[page];
+    const group = groups.find((entry) => entry.permission === permission);
+    if (group) group.pages.push(page);
+    else groups.push({ permission, pages: [page] });
+  }
+  return groups;
+}
+
+const userPermissionGroups = groupPermissionPages(
+  permissionPages.filter((page) => page !== "database"),
+);
+const presetPermissionGroups = groupPermissionPages(
+  permissionPages.filter((page) => page !== "users" && page !== "database"),
+);
+
 export function UserRightsPage({
   currentUsername,
   isAdministrator,
@@ -122,11 +147,23 @@ export function UserRightsPage({
       void officeBridge.devices
         .list()
         .then(setDevices)
-        .catch(() => {});
+        .catch((error) =>
+          toast.error(
+            error instanceof Error
+              ? error.message
+              : "Could not refresh authorized devices",
+          ),
+        );
       void officeBridge.presets
         .list()
         .then(setPresets)
-        .catch(() => {});
+        .catch((error) =>
+          toast.error(
+            error instanceof Error
+              ? error.message
+              : "Could not refresh permission presets",
+          ),
+        );
     });
   }, [isAdministrator]);
   const selectUser = (user: OfficeUser) => {
@@ -185,12 +222,14 @@ export function UserRightsPage({
     event.preventDefault();
     if (!isAdministrator || !deviceUser || !deviceName.trim()) return;
     setIssuingDevice(true);
+    let credentialIssued = false;
     try {
       const issued = await officeBridge.devices.create({
         username: deviceUser,
         name: deviceName.trim(),
       });
-      setDevices(await officeBridge.devices.list());
+      credentialIssued = true;
+      setIssuedPassphrase(issued.passphrase);
       const file = new Blob([JSON.stringify(issued.bundle, null, 2)], {
         type: "application/json",
       });
@@ -199,17 +238,29 @@ export function UserRightsPage({
       link.href = url;
       link.download = `tradeledger-device-${issued.device.deviceId}.json`;
       link.click();
-      URL.revokeObjectURL(url);
-      setIssuedPassphrase(issued.passphrase);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       setDeviceName("");
       toast.success(
         "Device credential issued. Give its file and one-time passphrase to the user through separate trusted channels.",
       );
+      try {
+        setDevices(await officeBridge.devices.list());
+      } catch (error) {
+        toast.error(
+          error instanceof Error
+            ? `Credential issued, but device list could not refresh: ${error.message}`
+            : "Credential issued, but device list could not refresh",
+        );
+      }
     } catch (error) {
       toast.error(
-        error instanceof Error
-          ? error.message
-          : "Could not issue device credential",
+        credentialIssued
+          ? error instanceof Error
+            ? `Credential issued, but its file could not be downloaded: ${error.message}`
+            : "Credential issued, but its file could not be downloaded"
+          : error instanceof Error
+            ? error.message
+            : "Could not issue device credential",
       );
     } finally {
       setIssuingDevice(false);
@@ -218,11 +269,20 @@ export function UserRightsPage({
   async function revokeDevice(deviceId: string) {
     try {
       await officeBridge.devices.revoke(deviceId);
-      setDevices(await officeBridge.devices.list());
-      toast.success("Device access revoked");
     } catch (error) {
       toast.error(
         error instanceof Error ? error.message : "Could not revoke device",
+      );
+      return;
+    }
+    toast.success("Device access revoked");
+    try {
+      setDevices(await officeBridge.devices.list());
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? `Device access revoked, but device list could not refresh: ${error.message}`
+          : "Device access revoked, but device list could not refresh",
       );
     }
   }
@@ -518,7 +578,9 @@ export function UserRightsPage({
                 <Button
                   className="w-full sm:w-auto"
                   type="submit"
-                  disabled={issuingDevice || !users.length}
+                  disabled={
+                    issuingDevice || !users.length || Boolean(issuedPassphrase)
+                  }
                 >
                   <Mdl2Icon name="download" data-icon="inline-start" />
                   {issuingDevice ? "Issuing…" : "Issue credential"}
@@ -534,7 +596,8 @@ export function UserRightsPage({
                   </code>
                   <p className="mt-1 text-xs text-muted-foreground">
                     Share the file and this passphrase through separate trusted
-                    channels. It will not be shown again.
+                    channels. Dismiss this passphrase before issuing another
+                    credential. It will not be shown again.
                   </p>
                   <Button
                     className="mt-2"
@@ -662,7 +725,7 @@ export function UserRightsPage({
       </Tabs>
       <p className="text-xs text-muted-foreground">
         Passwords are stored as salted PBKDF2 hashes. Page access is checked by
-        the Electron data bridge as well as navigation.
+        the Tauri backend as well as navigation.
       </p>
       <Dialog
         open={isAdministrator && sheetOpen}
@@ -788,15 +851,15 @@ export function UserRightsPage({
                       *
                     </span>
                   </FieldLegend>
-                  {permissionPages.map((key) => (
+                  {userPermissionGroups.map(({ permission, pages }) => (
                     <label
-                      key={key}
+                      key={permission}
                       className="flex min-h-9 items-center gap-2 rounded-md border px-3 text-sm"
                     >
                       <input
                         className="size-4 accent-primary"
                         type="checkbox"
-                        checked={permissions.includes(permissionPageNames[key])}
+                        checked={permissions.includes(permission)}
                         disabled={
                           editing &&
                           username === currentUsername &&
@@ -806,14 +869,14 @@ export function UserRightsPage({
                           setActivePreset("");
                           setPermissions((current) =>
                             event.target.checked
-                              ? [...current, permissionPageNames[key]]
+                              ? [...current, permission]
                               : current.filter(
-                                  (entry) => entry !== permissionPageNames[key],
+                                  (entry) => entry !== permission,
                                 ),
                           );
                         }}
                       />
-                      {pageNames[key]}
+                      {pages.map((page) => pageNames[page]).join(" / ")}
                     </label>
                   ))}
                 </FieldSet>
@@ -919,30 +982,28 @@ export function UserRightsPage({
                     *
                   </span>
                 </FieldLegend>
-                {permissionPages
-                  .filter((key) => key !== "users" && key !== "database")
-                  .map((key) => (
-                    <label
-                      key={key}
-                      className="flex min-h-9 items-center gap-2 rounded-md border px-3 text-sm"
-                    >
-                      <input
-                        className="size-4 accent-primary"
-                        type="checkbox"
-                        checked={presetPermissions.includes(permissionPageNames[key])}
-                        onChange={(event) =>
-                          setPresetPermissions((current) =>
-                            event.target.checked
-                              ? [...current, permissionPageNames[key]]
-                              : current.filter(
-                                  (value) => value !== permissionPageNames[key],
-                                ),
-                          )
-                        }
-                      />
-                      {pageNames[key]}
-                    </label>
-                  ))}
+                {presetPermissionGroups.map(({ permission, pages }) => (
+                  <label
+                    key={permission}
+                    className="flex min-h-9 items-center gap-2 rounded-md border px-3 text-sm"
+                  >
+                    <input
+                      className="size-4 accent-primary"
+                      type="checkbox"
+                      checked={presetPermissions.includes(permission)}
+                      onChange={(event) =>
+                        setPresetPermissions((current) =>
+                          event.target.checked
+                            ? [...current, permission]
+                            : current.filter(
+                                (value) => value !== permission,
+                              ),
+                        )
+                      }
+                    />
+                    {pages.map((page) => pageNames[page]).join(" / ")}
+                  </label>
+                ))}
               </FieldSet>
               <p className="text-xs text-muted-foreground">
                 Administrator pages are controlled separately and cannot be

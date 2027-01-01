@@ -539,13 +539,13 @@ fn rpc_dispatch(channel:&str,args:&[serde_json::Value],session:&OfficeSession,db
   if channel=="database:open-backups" {let directory=database_backup_dir(app)?;std::fs::create_dir_all(&directory).map_err(|e|e.to_string())?;app.opener().open_path(directory.to_string_lossy(),None::<&str>).map_err(|e|format!("Could not open backup folder: {e}"))?;return Ok(serde_json::Value::Null);}
   if channel=="users:list" {let conn=db.lock().map_err(|e|e.to_string())?;let mut q=conn.prepare("SELECT username,permissions,mac_address,is_admin FROM users ORDER BY username").map_err(|e|e.to_string())?;let rows=q.query_map([],|r|Ok(OfficeUser{username:r.get(0)?,permissions:normalize_permissions(r.get::<_,String>(1)?),mac_address:r.get(2)?,is_administrator:r.get::<_,i64>(3)?!=0})).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;return serde_json::to_value(rows).map_err(|e|e.to_string());}
   if channel=="devices:list" {let conn=db.lock().map_err(|e|e.to_string())?;let mut q=conn.prepare("SELECT device_id,username,name,certificate_fingerprint,created_at,revoked_at FROM authorized_devices ORDER BY created_at DESC").map_err(|e|e.to_string())?;let rows=q.query_map([],|r|Ok(AuthorizedDevice{device_id:r.get(0)?,username:r.get(1)?,name:r.get(2)?,fingerprint:r.get(3)?,created_at:r.get(4)?,revoked_at:r.get(5)?})).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;return serde_json::to_value(rows).map_err(|e|e.to_string());}
-  if channel=="presets:list" {let conn=db.lock().map_err(|e|e.to_string())?;let mut q=conn.prepare("SELECT name,description,permissions FROM user_permission_presets ORDER BY name").map_err(|e|e.to_string())?;let rows=q.query_map([],|r|{let p:String=r.get(2)?;Ok(UserPermissionPreset{name:r.get(0)?,description:r.get(1)?,permissions:p.split('\u{1f}').filter(|v|!v.is_empty()).map(str::to_owned).collect()})}).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;return serde_json::to_value(rows).map_err(|e|e.to_string());}
+  if channel=="presets:list" {let rows=presets_list_impl(&OfficeDb(db.clone()))?;return serde_json::to_value(rows).map_err(|e|e.to_string());}
   if channel=="devices:create" {let value:serde_json::Value=rpc_decode_arg(args,0,"Device details are required")?;return devices_create_impl(value,app,&OfficeDb(db.clone()),&session.username);}
   if channel=="devices:revoke" {let device_id:String=rpc_decode_arg(args,0,"Device ID is required")?;let mut conn=db.lock().map_err(|e|e.to_string())?;let tx=conn.transaction().map_err(|e|e.to_string())?;let device:Option<(String,String)>=tx.query_row("SELECT name,username FROM authorized_devices WHERE device_id=?1 AND revoked_at=''",[&device_id],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|e|e.to_string())?;let (name,user)=device.ok_or("Device is already revoked or does not exist")?;tx.execute("UPDATE authorized_devices SET revoked_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE device_id=?1",[&device_id]).map_err(|e|e.to_string())?;audit(&tx,"DEVICE_REVOKE",&format!("{name} · {user}"))?;tx.execute("UPDATE audit_events SET username=?1 WHERE id=last_insert_rowid()",[&session.username]).map_err(|e|e.to_string())?;tx.commit().map_err(|e|e.to_string())?;return Ok(serde_json::Value::Null);}
   if channel=="users:save" {let value:serde_json::Value=rpc_decode_arg(args,0,"User value is required")?;let username=required(&json_string(&value,"username",""),"User name")?;if username.chars().count()>80{return Err("User name must be 80 characters or fewer".into());}let password=json_string(&value,"password","");let raw=json_string(&value,"macAddress","").trim().to_ascii_uppercase();let compact=raw.replace(':',"").replace('-',"");if !compact.is_empty()&&(compact.len()!=12||!compact.bytes().all(|b|b.is_ascii_hexdigit())||compact=="000000000000"||compact=="FFFFFFFFFFFF"){return Err("Enter a valid MAC address, such as 00:1A:2B:3C:4D:5E".into());}let mac=if compact.is_empty(){String::new()}else{compact.as_bytes().chunks(2).map(|p|std::str::from_utf8(p).unwrap_or("")).collect::<Vec<_>>().join(":")};let requested:Vec<String>=serde_json::from_value(value.get("permissions").cloned().unwrap_or_default()).map_err(|e|e.to_string())?;let permissions=encode_permissions(&requested);if permissions.len()<=2{return Err("Select at least one page permission".into());}if !password.is_empty()&&password.len()<8{return Err("Passwords must be at least 8 characters".into());}let mut conn=db.lock().map_err(|e|e.to_string())?;let tx=conn.transaction().map_err(|e|e.to_string())?;let existing:Option<(String,String)>=tx.query_row("SELECT password_hash,permissions FROM users WHERE username=?1",[&username],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|e|e.to_string())?;if existing.is_none()&&password.len()<8{return Err("New user passwords must be at least 8 characters".into());}if existing.as_ref().is_some_and(|(_,p)|p.split('\u{1f}').any(|v|v=="User Rights"))&&!permissions.iter().any(|p|p=="User Rights"){let count:i64=tx.query_row("SELECT COUNT(*) FROM users WHERE username<>?1 AND instr('|'||replace(permissions,char(31),'|')||'|','|User Rights|')>0",[&username],|r|r.get(0)).map_err(|e|e.to_string())?;if count==0{return Err("At least one user must retain User Rights".into());}}let hash=if password.is_empty(){existing.as_ref().map(|v|v.0.clone()).unwrap_or_default()}else{hash_password(&password)};let joined=permissions.join("\u{1f}");tx.execute("INSERT INTO users(username,password_hash,permissions,mac_address) VALUES(?1,?2,?3,?4) ON CONFLICT(username) DO UPDATE SET password_hash=excluded.password_hash,permissions=excluded.permissions,mac_address=excluded.mac_address",rusqlite::params![username,hash,joined,mac]).map_err(|e|e.to_string())?;audit(&tx,if existing.is_some(){"USER_UPDATE"}else{"USER_SAVE"},&username)?;tx.execute("UPDATE audit_events SET username=?1 WHERE id=last_insert_rowid()",[&session.username]).map_err(|e|e.to_string())?;let row=tx.query_row("SELECT username,permissions,mac_address,is_admin FROM users WHERE username=?1",[&username],|r|Ok(OfficeUser{username:r.get(0)?,permissions:normalize_permissions(r.get::<_,String>(1)?),mac_address:r.get(2)?,is_administrator:r.get::<_,i64>(3)?!=0})).map_err(|e|e.to_string())?;tx.commit().map_err(|e|e.to_string())?;return serde_json::to_value(row).map_err(|e|e.to_string());}
   if channel=="users:remove" {let username:String=rpc_decode_arg(args,0,"User name is required")?;if username==session.username{return Err("You cannot delete the signed-in user".into());}let mut conn=db.lock().map_err(|e|e.to_string())?;let tx=conn.transaction().map_err(|e|e.to_string())?;let count:i64=tx.query_row("SELECT COUNT(*) FROM users",[],|r|r.get(0)).map_err(|e|e.to_string())?;if count<=1{return Err("The last user account cannot be deleted".into());}let admin:Option<i64>=tx.query_row("SELECT is_admin FROM users WHERE username=?1",[&username],|r|r.get(0)).optional().map_err(|e|e.to_string())?;if admin.ok_or("User does not exist")?!=0{let other:i64=tx.query_row("SELECT COUNT(*) FROM users WHERE username<>?1 AND is_admin=1",[&username],|r|r.get(0)).map_err(|e|e.to_string())?;if other==0{return Err("At least one administrator account must remain".into());}}tx.execute("DELETE FROM users WHERE username=?1",[&username]).map_err(|e|e.to_string())?;tx.execute("UPDATE authorized_devices SET revoked_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE username=?1 AND revoked_at=''",[&username]).map_err(|e|e.to_string())?;audit(&tx,"USER_DELETE",&username)?;tx.execute("UPDATE audit_events SET username=?1 WHERE id=last_insert_rowid()",[&session.username]).map_err(|e|e.to_string())?;tx.commit().map_err(|e|e.to_string())?;return Ok(serde_json::Value::Null);}
-  if channel=="presets:remove" {let name:String=rpc_decode_arg(args,0,"Preset name is required")?;let mut conn=db.lock().map_err(|e|e.to_string())?;let tx=conn.transaction().map_err(|e|e.to_string())?;if tx.execute("DELETE FROM user_permission_presets WHERE name=?1",[&name]).map_err(|e|e.to_string())?==0{return Err("Permission preset does not exist".into());}audit(&tx,"PERMISSION_PRESET_REMOVE",&name)?;tx.execute("UPDATE audit_events SET username=?1 WHERE id=last_insert_rowid()",[&session.username]).map_err(|e|e.to_string())?;tx.commit().map_err(|e|e.to_string())?;let conn=db.lock().map_err(|e|e.to_string())?;let mut q=conn.prepare("SELECT name,description,permissions FROM user_permission_presets ORDER BY name").map_err(|e|e.to_string())?;let rows=q.query_map([],|r|{let p:String=r.get(2)?;Ok(UserPermissionPreset{name:r.get(0)?,description:r.get(1)?,permissions:p.split('\u{1f}').filter(|v|!v.is_empty()).map(str::to_owned).collect()})}).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;return serde_json::to_value(rows).map_err(|e|e.to_string());}
-  if channel=="presets:save" {let value:serde_json::Value=rpc_decode_arg(args,0,"Preset value is required")?;let name=required(&json_string(&value,"name",""),"Preset name")?;let original=json_string(&value,"originalName","").trim().to_owned();let description=json_string(&value,"description","");let requested:Vec<String>=serde_json::from_value(value.get("permissions").cloned().unwrap_or_default()).map_err(|e|e.to_string())?;let permissions=encode_permissions(&requested);let joined=permissions.join("\u{1f}");let mut conn=db.lock().map_err(|e|e.to_string())?;let tx=conn.transaction().map_err(|e|e.to_string())?;if !original.is_empty()&&original!=name{tx.execute("DELETE FROM user_permission_presets WHERE name=?1",[&original]).map_err(|e|e.to_string())?;}tx.execute("INSERT INTO user_permission_presets(name,description,permissions) VALUES(?1,?2,?3) ON CONFLICT(name) DO UPDATE SET description=excluded.description,permissions=excluded.permissions",rusqlite::params![name,description,joined]).map_err(|e|e.to_string())?;audit(&tx,"PERMISSION_PRESET_SAVE",&if !original.is_empty()&&original!=name{format!("{original} → {name}")}else{name.clone()})?;tx.execute("UPDATE audit_events SET username=?1 WHERE id=last_insert_rowid()",[&session.username]).map_err(|e|e.to_string())?;tx.commit().map_err(|e|e.to_string())?;return rpc_dispatch("presets:list",&[],session,db,admin_unlocks,app);}
+  if channel=="presets:remove" {let name:String=rpc_decode_arg(args,0,"Preset name is required")?;let rows=presets_remove_impl(&name,&OfficeDb(db.clone()),&session.username,"PERMISSION_PRESET_REMOVE")?;return serde_json::to_value(rows).map_err(|e|e.to_string());}
+  if channel=="presets:save" {let value:serde_json::Value=rpc_decode_arg(args,0,"Preset value is required")?;let rows=presets_save_impl(value,&OfficeDb(db.clone()),&session.username)?;return serde_json::to_value(rows).map_err(|e|e.to_string());}
   if channel=="reports:authorize-export" { return Ok(serde_json::Value::Null); }
   if channel=="reports:run" { let name=args.first().and_then(|v|v.as_str()).ok_or("Report name is required")?; let criteria:ReportCriteria=rpc_decode_arg(args,1,"Report criteria are required")?; return reports_run_impl(name,criteria,&OfficeDb(db.clone())); }
   if channel=="auth:logout"{let conn=db.lock().map_err(|e|e.to_string())?;conn.execute("INSERT INTO audit_events(event_time,username,action,details) VALUES(strftime('%Y-%m-%dT%H:%M:%fZ','now'),?1,'LOGOUT',?1)",[&session.username]).map_err(|e|e.to_string())?;return Ok(serde_json::Value::Null)}
@@ -780,7 +780,7 @@ fn encrypt_approval(key:&SigningKey,plain:&[u8])->Result<Vec<u8>,String>{let cip
 fn decrypt_approval(key:&SigningKey,data:&[u8])->Result<Vec<u8>,String>{if data.len()<24{return Err("Saved installation approval is invalid".into())}let cipher=XChaCha20Poly1305::new_from_slice(key.as_bytes()).map_err(|e|e.to_string())?;cipher.decrypt(XNonce::from_slice(&data[..24]),&data[24..]).map_err(|_|"Saved installation approval cannot be opened".to_string())}
 fn bootstrap_status(app:&tauri::AppHandle)->Result<InstallationApprovalStatus,String>{let (request,key)=bootstrap_identity(app)?;let path=bootstrap_approval_path(app)?;let mut authorized=false;let mut username=None;if path.exists(){let bytes=std::fs::read(path).map_err(|e|e.to_string())?;let value:serde_json::Value=serde_json::from_slice(&decrypt_approval(&key,&bytes)?).map_err(|e|e.to_string())?;let accepted=value["acceptedAt"].as_u64().unwrap_or(0);let saved:BootstrapRequest=serde_json::from_value(value["request"].clone()).unwrap_or(request.clone());if saved.request_id==request.request_id&&saved.installation_public_key==request.installation_public_key&&accepted<=now_ms()+300_000&&verify_bootstrap_grant(&value["grant"],&saved,accepted){authorized=true;username=saved.first_admin_username;}} Ok(InstallationApprovalStatus{authorized,request:Some(request),authorized_first_admin_username:username,error:None})}
 #[tauri::command(rename="auth:status")]
-fn auth_status(app:tauri::AppHandle,db:tauri::State<'_,OfficeDb>,state:tauri::State<'_,AuthState>)->Result<serde_json::Value,String>{let local=bootstrap_status(&app)?;let conn=db.0.lock().map_err(|e|e.to_string())?;let has_users:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM users)",[],|r|r.get(0)).map_err(|e|e.to_string())?;let has_company:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM company_profile WHERE id=1 AND name!='')",[],|r|r.get(0)).map_err(|e|e.to_string())?;let has_admin:bool=conn.query_row("SELECT admin_tools_password_hash!='' FROM app_security WHERE id=1",[],|r|r.get(0)).map_err(|e|e.to_string())?;let profile=if local.authorized{conn.query_row("SELECT name,address,phone,fiscal_year,'' FROM company_profile WHERE id=1",[],|r|Ok(CompanyProfile{name:r.get(0)?,address:r.get(1)?,phone:r.get(2)?,fiscal_year:r.get(3)?,logo_path:r.get(4)?})).optional().map_err(|e|e.to_string())?}else{None};let session=state.0.lock().map_err(|e|e.to_string())?.session.clone().filter(|_|local.authorized);Ok(serde_json::json!({"hasUsers":has_users,"hasCompanyProfile":local.authorized&&has_company,"hasAdminToolsPassword":has_admin,"adminToolsUnlockedUntil":null,"companyProfile":profile,"session":session,"localInstallation":local}))}
+fn auth_status(app:tauri::AppHandle,db:tauri::State<'_,OfficeDb>,state:tauri::State<'_,AuthState>)->Result<serde_json::Value,String>{let local=bootstrap_status(&app)?;let conn=db.0.lock().map_err(|e|e.to_string())?;let has_users:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM users)",[],|r|r.get(0)).map_err(|e|e.to_string())?;let has_company:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM company_profile WHERE id=1 AND name!='')",[],|r|r.get(0)).map_err(|e|e.to_string())?;let has_admin:bool=conn.query_row("SELECT admin_tools_password_hash!='' FROM app_security WHERE id=1",[],|r|r.get(0)).map_err(|e|e.to_string())?;let profile=if local.authorized{conn.query_row("SELECT name,address,phone,fiscal_year,'' FROM company_profile WHERE id=1",[],|r|Ok(CompanyProfile{name:r.get(0)?,address:r.get(1)?,phone:r.get(2)?,fiscal_year:r.get(3)?,logo_path:r.get(4)?})).optional().map_err(|e|e.to_string())?}else{None};drop(conn);let auth=state.0.lock().map_err(|e|e.to_string())?;let session=auth.session.clone().filter(|_|local.authorized);let admin_tools_unlocked_until=session.as_ref().and_then(|session|active_admin_unlock_expiry(&auth,&session.username,now_ms()));Ok(serde_json::json!({"hasUsers":has_users,"hasCompanyProfile":local.authorized&&has_company,"hasAdminToolsPassword":has_admin,"adminToolsUnlockedUntil":admin_tools_unlocked_until,"companyProfile":profile,"session":session,"localInstallation":local}))}
 #[tauri::command(rename="auth:download-bootstrap-request")]
 async fn auth_download_bootstrap_request(app:tauri::AppHandle,value:serde_json::Value)->Result<serde_json::Value,String>{
   let (base,_)=bootstrap_identity(&app)?;
@@ -1034,6 +1034,9 @@ fn authorize_admin(state: &tauri::State<'_, AuthState>, needs_unlock: bool) -> R
     return Err("Unlock admin-only pages with the separate admin-tools password first".into());
   }
   Ok(session.username.clone())
+}
+fn active_admin_unlock_expiry(data: &AuthData, username: &str, now: u64) -> Option<u64> {
+  data.admin_unlocks.get(username).copied().filter(|expires| *expires > now)
 }
 fn encode_permissions(values: &[String]) -> Vec<String> {
   let mut output = Vec::new();
@@ -1778,6 +1781,70 @@ fn vouchers_remove_impl(number:String,db:&OfficeDb)->Result<(),String>{let mut c
 mod accounting_tests {
   use super::*;
   #[test]
+  fn auth_status_reports_only_active_admin_tools_unlocks() {
+    let mut auth = AuthData::default();
+    auth.admin_unlocks.insert("admin".into(), 200);
+    assert_eq!(active_admin_unlock_expiry(&auth, "admin", 199), Some(200));
+    assert_eq!(active_admin_unlock_expiry(&auth, "admin", 200), None);
+    assert_eq!(active_admin_unlock_expiry(&auth, "other", 199), None);
+  }
+  #[test]
+  fn permission_preset_save_and_remove_return_updated_lists() {
+    let db = test_db();
+    let saved = presets_save_impl(
+      serde_json::json!({"name":"Operators","description":"","permissions":["Items"]}),
+      &db,
+      "admin",
+    ).expect("save permission preset");
+    assert_eq!(saved.len(), 1);
+    let removed = presets_remove_impl(
+      "Operators",
+      &db,
+      "admin",
+      "PERMISSION_PRESET_DELETE",
+    ).expect("remove permission preset");
+    assert!(removed.is_empty());
+  }
+  #[test]
+  fn permission_preset_create_and_rename_never_overwrite_another_preset() {
+    let db = test_db();
+    for (name, description) in [("Operators", "First"), ("Managers", "Second")] {
+      presets_save_impl(
+        serde_json::json!({"name":name,"description":description,"permissions":["Items"]}),
+        &db,
+        "admin",
+      ).expect("save initial preset");
+    }
+    let create_error = match presets_save_impl(
+      serde_json::json!({"name":"Managers","description":"Overwrite","permissions":["Reports"]}),
+      &db,
+      "admin",
+    ) {
+      Err(error) => error,
+      Ok(_) => panic!("duplicate preset name must be rejected"),
+    };
+    assert_eq!(create_error, "A permission preset with that name already exists");
+    let rename_error = match presets_save_impl(
+      serde_json::json!({"name":"Managers","originalName":"Operators","description":"Overwrite","permissions":["Reports"]}),
+      &db,
+      "admin",
+    ) {
+      Err(error) => error,
+      Ok(_) => panic!("rename to another preset must be rejected"),
+    };
+    assert_eq!(rename_error, "A permission preset with that name already exists");
+    let saved = presets_list_impl(&db).expect("list original presets");
+    assert_eq!(saved.len(), 2);
+    assert_eq!(
+      saved.iter().find(|preset| preset.name == "Operators").unwrap().description,
+      "First",
+    );
+    assert_eq!(
+      saved.iter().find(|preset| preset.name == "Managers").unwrap().description,
+      "Second",
+    );
+  }
+  #[test]
   fn rust_csv_export_quotes_and_protects_formula_cells() {
     let columns=vec!["Name".to_owned(),"Amount".to_owned()];
     let rows=vec![serde_json::json!({"Name":" =1+1","Amount":12})];
@@ -2325,9 +2392,7 @@ fn items_brand_usage(name: String, db: tauri::State<'_, OfficeDb>) -> Result<Ite
   Ok(ItemBrandUsage { items, challan_lines })
 }
 
-#[tauri::command(rename = "presets:list")]
-fn presets_list(db: tauri::State<'_, OfficeDb>, state: tauri::State<'_, AuthState>) -> Result<Vec<UserPermissionPreset>, String> {
-  authorize_admin(&state, true)?;
+fn presets_list_impl(db: &OfficeDb) -> Result<Vec<UserPermissionPreset>, String> {
   let connection = db.0.lock().map_err(|error| error.to_string())?;
   let mut statement = connection.prepare("SELECT name, description, permissions FROM user_permission_presets ORDER BY name").map_err(|error| error.to_string())?;
   let rows = statement.query_map([], |row| {
@@ -2340,22 +2405,119 @@ fn presets_list(db: tauri::State<'_, OfficeDb>, state: tauri::State<'_, AuthStat
   rows.collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())
 }
 
+fn ensure_preset_name_available(
+  tx: &rusqlite::Transaction<'_>,
+  original: &str,
+  name: &str,
+) -> Result<(), String> {
+  if !original.is_empty() {
+    let original_exists: bool = tx.query_row(
+      "SELECT EXISTS(SELECT 1 FROM user_permission_presets WHERE name=?1)",
+      [original],
+      |row| row.get(0),
+    ).map_err(|error| error.to_string())?;
+    if !original_exists {
+      return Err("Permission preset no longer exists".into());
+    }
+  }
+  if original != name {
+    let name_exists: bool = tx.query_row(
+      "SELECT EXISTS(SELECT 1 FROM user_permission_presets WHERE name=?1)",
+      [name],
+      |row| row.get(0),
+    ).map_err(|error| error.to_string())?;
+    if name_exists {
+      return Err("A permission preset with that name already exists".into());
+    }
+  }
+  Ok(())
+}
+
+fn presets_save_impl(
+  value: serde_json::Value,
+  db: &OfficeDb,
+  actor: &str,
+) -> Result<Vec<UserPermissionPreset>, String> {
+  let name = required(&json_string(&value, "name", ""), "Preset name")?;
+  let original = json_string(&value, "originalName", "").trim().to_owned();
+  let description = json_string(&value, "description", "");
+  let requested: Vec<String> = serde_json::from_value(
+    value.get("permissions").cloned().unwrap_or_default(),
+  ).map_err(|error| error.to_string())?;
+  let permissions = encode_permissions(&requested);
+  let joined = permissions.join("\u{1f}");
+  let mut connection = db.0.lock().map_err(|error| error.to_string())?;
+  let tx = connection.transaction().map_err(|error| error.to_string())?;
+  ensure_preset_name_available(&tx, &original, &name)?;
+  if !original.is_empty() && original != name {
+    tx.execute(
+      "DELETE FROM user_permission_presets WHERE name=?1",
+      [&original],
+    ).map_err(|error| error.to_string())?;
+  }
+  tx.execute(
+    "INSERT INTO user_permission_presets(name,description,permissions) VALUES(?1,?2,?3) ON CONFLICT(name) DO UPDATE SET description=excluded.description,permissions=excluded.permissions",
+    rusqlite::params![name, description, joined],
+  ).map_err(|error| error.to_string())?;
+  audit(
+    &tx,
+    "PERMISSION_PRESET_SAVE",
+    &if !original.is_empty() && original != name {
+      format!("{original} → {name}")
+    } else {
+      name.clone()
+    },
+  )?;
+  tx.execute(
+    "UPDATE audit_events SET username=?1 WHERE id=last_insert_rowid()",
+    [actor],
+  ).map_err(|error| error.to_string())?;
+  tx.commit().map_err(|error| error.to_string())?;
+  drop(connection);
+  presets_list_impl(db)
+}
+
+fn presets_remove_impl(
+  name: &str,
+  db: &OfficeDb,
+  actor: &str,
+  audit_action: &str,
+) -> Result<Vec<UserPermissionPreset>, String> {
+  let name = name.trim();
+  let mut connection = db.0.lock().map_err(|error| error.to_string())?;
+  let tx = connection.transaction().map_err(|error| error.to_string())?;
+  if tx.execute(
+    "DELETE FROM user_permission_presets WHERE name=?1",
+    [name],
+  ).map_err(|error| error.to_string())? == 0 {
+    return Err("Permission preset does not exist".into());
+  }
+  audit(&tx, audit_action, name)?;
+  tx.execute(
+    "UPDATE audit_events SET username=?1 WHERE id=last_insert_rowid()",
+    [actor],
+  ).map_err(|error| error.to_string())?;
+  tx.commit().map_err(|error| error.to_string())?;
+  drop(connection);
+  presets_list_impl(db)
+}
+
+#[tauri::command(rename = "presets:list")]
+fn presets_list(db: tauri::State<'_, OfficeDb>, state: tauri::State<'_, AuthState>) -> Result<Vec<UserPermissionPreset>, String> {
+  authorize_admin(&state, true)?;
+  presets_list_impl(&db)
+}
+
 #[tauri::command(rename = "presets:save")]
 fn presets_save(value: serde_json::Value, db: tauri::State<'_, OfficeDb>, state: tauri::State<'_, AuthState>) -> Result<Vec<UserPermissionPreset>, String> {
-  let actor=authorize_admin(&state,true)?;let name=required(&json_string(&value,"name",""),"Preset name")?;let original=json_string(&value,"originalName","").trim().to_owned();let description=json_string(&value,"description","");
-  let requested:Vec<String>=serde_json::from_value(value.get("permissions").cloned().unwrap_or_default()).map_err(|e|e.to_string())?;let permissions=encode_permissions(&requested);let joined=permissions.join("\u{1f}");
-  let mut conn=db.0.lock().map_err(|e|e.to_string())?;let tx=conn.transaction().map_err(|e|e.to_string())?;if !original.is_empty()&&original!=name{tx.execute("DELETE FROM user_permission_presets WHERE name=?1",[&original]).map_err(|e|e.to_string())?;}
-  tx.execute("INSERT INTO user_permission_presets(name,description,permissions) VALUES(?1,?2,?3) ON CONFLICT(name) DO UPDATE SET description=excluded.description,permissions=excluded.permissions",rusqlite::params![name,description,joined]).map_err(|e|e.to_string())?;
-  audit(&tx,"PERMISSION_PRESET_SAVE",&if !original.is_empty()&&original!=name{format!("{original} → {name}")}else{name.clone()})?;tx.execute("UPDATE audit_events SET username=?1 WHERE id=last_insert_rowid()",[actor]).map_err(|e|e.to_string())?;tx.commit().map_err(|e|e.to_string())?;
-  let c=db.0.lock().map_err(|e|e.to_string())?;let mut st=c.prepare("SELECT name,description,permissions FROM user_permission_presets ORDER BY name").map_err(|e|e.to_string())?;let rows=st.query_map([],|r|{let p:String=r.get(2)?;Ok(UserPermissionPreset{name:r.get(0)?,description:r.get(1)?,permissions:p.split('\u{1f}').filter(|x|!x.is_empty()).map(str::to_owned).collect()})}).map_err(|e|e.to_string())?;rows.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())
+  let actor = authorize_admin(&state, true)?;
+  presets_save_impl(value, &db, &actor)
 }
 
 #[tauri::command(rename = "presets:remove")]
 fn presets_remove(name: String, db: tauri::State<'_, OfficeDb>, state: tauri::State<'_, AuthState>) -> Result<Vec<UserPermissionPreset>, String> {
-  let actor=authorize_admin(&state,true)?;let name=name.trim().to_owned();let mut conn=db.0.lock().map_err(|e|e.to_string())?;let tx=conn.transaction().map_err(|e|e.to_string())?;
-  if tx.execute("DELETE FROM user_permission_presets WHERE name=?1",[&name]).map_err(|e|e.to_string())?==0{return Err("Permission preset does not exist".into())}
-  audit(&tx,"PERMISSION_PRESET_DELETE",&name)?;tx.execute("UPDATE audit_events SET username=?1 WHERE id=last_insert_rowid()",[actor]).map_err(|e|e.to_string())?;tx.commit().map_err(|e|e.to_string())?;
-  let c=db.0.lock().map_err(|e|e.to_string())?;let mut st=c.prepare("SELECT name,description,permissions FROM user_permission_presets ORDER BY name").map_err(|e|e.to_string())?;let rows=st.query_map([],|r|{let p:String=r.get(2)?;Ok(UserPermissionPreset{name:r.get(0)?,description:r.get(1)?,permissions:p.split('\u{1f}').filter(|x|!x.is_empty()).map(str::to_owned).collect()})}).map_err(|e|e.to_string())?;rows.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())
+  let actor = authorize_admin(&state, true)?;
+  presets_remove_impl(&name, &db, &actor, "PERMISSION_PRESET_DELETE")
 }
 
 #[tauri::command(rename = "audit:list")]
