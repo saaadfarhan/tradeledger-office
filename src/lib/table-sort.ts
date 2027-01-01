@@ -36,6 +36,32 @@ export function parseTableDate(value: string): number {
   return Number.NaN
 }
 
+export type TableFilterKind = "date" | "choice"
+
+export function inferTableFilterKind(header: string): TableFilterKind | null {
+  if (/\b(date|issued|created|updated|due|received|expiry|expires)\b/i.test(header)) {
+    return "date"
+  }
+  if (/\b(status|state|type|category|brand|customer|supplier|vendor|account|party|warehouse|payment|method)\b/i.test(header)) {
+    return "choice"
+  }
+  return null
+}
+
+export function isTableDateWithinRange(
+  value: string,
+  from: string,
+  to: string,
+): boolean {
+  const timestamp = parseTableDate(value)
+  if (!Number.isFinite(timestamp)) return false
+  const fromTimestamp = from ? parseTableDate(from) : Number.NEGATIVE_INFINITY
+  const toTimestamp = to
+    ? parseTableDate(to) + 24 * 60 * 60 * 1000 - 1
+    : Number.POSITIVE_INFINITY
+  return timestamp >= fromTimestamp && timestamp <= toTimestamp
+}
+
 export function parseTableNumber(value: string): number | null {
   const trimmed = value.trim()
   if (!trimmed) return null

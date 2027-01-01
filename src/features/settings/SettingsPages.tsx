@@ -344,8 +344,8 @@ export function SettingsPage({
               TradeLedger Office updates
             </p>
             <p className="text-xs text-muted-foreground">
-              Windows updates are signature-verified. Download and installation
-              start only after your confirmation.
+              TradeLedger Office updates are signature-verified. Downloads and
+              installation start only after you confirm.
             </p>
             {installingUpdate && (
               <p className="mt-1 text-xs text-muted-foreground" role="status">

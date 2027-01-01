@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   MAX_WHATSAPP_SHARE_MESSAGE_LENGTH,
+  buildShareFileInput,
   buildShareFileUrl,
   buildWhatsAppShareMessage,
   buildWhatsAppWebUrl,
@@ -91,6 +92,14 @@ test("converts Windows paths to ShareKit file URLs", () => {
     buildShareFileUrl("C:\\Users\\Acme\\My Documents\\sale #1.pdf"),
     "file:///C:/Users/Acme/My%20Documents/sale%20%231.pdf",
   );
+});
+
+test("passes Windows filesystem paths to ShareKit", () => {
+  assert.equal(
+    buildShareFileInput("C:\\Users\\Acme\\AppData\\Local\\Temp\\sale.pdf"),
+    "C:\\Users\\Acme\\AppData\\Local\\Temp\\sale.pdf",
+  );
+  assert.equal(buildShareFileInput("/tmp/sale.pdf"), "file:///tmp/sale.pdf");
 });
 
 test("preserves existing file URLs and converts POSIX paths", () => {

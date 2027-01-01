@@ -756,6 +756,7 @@ function PrintSheet({
     .replaceAll("/", "-");
 
   const sheetClassName = `print-sheet${preview ? " print-preview-sheet" : ""}${title === "Party Ledger" ? " print-party-ledger" : ""}${title === "Stock Ledger" ? " print-stock-ledger" : ""}${title === "Rate List" ? " print-rate-list" : ""}${title === "Pending Goods" ? " print-pending-goods" : ""}${pageSize === "narrow" || title === "Sales Profitability Report" ? " print-narrow-page" : ""}${title === "Yearly Report" ? " print-yearly-page" : ""}${challan ? " print-challan" : ""}${title === "Party Wise Item Detail" ? " print-challan-register" : ""}${title === "Parchi Statement" ? " print-parchi-statement" : ""}${title === "Uncleared Cheques" ? " print-uncleared-cheques" : ""}${landscape ? " print-landscape" : ""}${reportLayout ? " print-report" : ""}${preview && compactTable ? " print-report-compact" : ""}`;
+  const printLogo = logo || "/tradeledger-logo.png";
   const visibleReportFilters = reportFilters;
   const previewReportFilters = reportFilters.filter((filter) => {
     const separator = filter.indexOf(":");
@@ -765,7 +766,7 @@ function PrintSheet({
   const sheetHeader = (
     <header className="print-company">
       <div className={reportLayout ? "print-report-brand" : "print-brand"}>
-        {logo && <img className="print-logo" src={logo} alt="" />}
+        <img className="print-logo" src={printLogo} alt="" />
         <div className="print-company-copy">
           <h1>{companyName}</h1>
           {companyDetails.length > 0 && (

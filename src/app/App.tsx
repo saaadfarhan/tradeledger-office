@@ -3029,7 +3029,6 @@ export function App() {
       <div className="flex h-svh min-h-0 flex-col overflow-hidden bg-canvas text-canvas-foreground">
             <TitleBar
               tall
-              iconSrc={companyLogo}
               title={companyProfile?.name || "TradeLedger Office"}
               subtitle={pageNames[page]}
             left={

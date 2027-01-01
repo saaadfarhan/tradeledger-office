@@ -133,3 +133,9 @@ export function buildShareFileUrl(filePath: string) {
   }
   return `file://${encodedPath.startsWith("/") ? "" : "/"}${encodedPath}`;
 }
+
+export function buildShareFileInput(filePath: string) {
+  const trimmed = filePath.trim();
+  if (/^[A-Za-z]:[\\/]/.test(trimmed)) return trimmed;
+  return buildShareFileUrl(trimmed);
+}

@@ -1,13 +1,87 @@
 "use client"
 
 import * as React from "react"
+import { defaultFilter } from "cmdk"
 import { Mdl2Icon } from "@/components/ui/mdl2-icon"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { Checkbox } from "@/components/ui/checkbox"
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command"
 import { readTablePageSize, TABLE_PAGE_SIZE_EVENT } from "@/lib/preferences"
-import { compareTableText, tableNodeText } from "@/lib/table-sort"
+import { compareTableText, inferTableFilterKind, isTableDateWithinRange, parseTableDate, tableNodeText, type TableFilterKind } from "@/lib/table-sort"
 import { HighlightedText } from "@/components/ui/highlighted-text"
+
+type TableFilterColumn = {
+  key: string
+  index: number
+  sortable: boolean
+  kind: TableFilterKind
+  options: string[]
+}
+
+function TableFacetFilter({
+  label,
+  options,
+  selected,
+  onToggle,
+  onClear,
+}: {
+  label: string
+  options: string[]
+  selected: string[]
+  onToggle: (value: string) => void
+  onClear: () => void
+}) {
+  const [query, setQuery] = React.useState("")
+  const searchable = options.length > 10
+  const matchingCount = options.filter((option) => defaultFilter(option, query.trim()) > 0).length
+  return (
+    <Popover onOpenChange={(open) => { if (!open) setQuery("") }}>
+      <PopoverTrigger
+        render={
+          <Button type="button" variant="outline" size="sm" className="justify-between gap-2">
+            <span className="truncate">{label}</span>
+            {selected.length > 0 && <span className="shrink-0 text-muted-foreground">{selected.length}</span>}
+          </Button>
+        }
+      />
+      <PopoverContent
+        align="start"
+        className={`${searchable ? "w-[min(32rem,calc(100vw-2rem))]" : "w-64"} p-2`}
+      >
+        <div className="flex items-center justify-between gap-2 px-2">
+          <span className="font-medium">Filter by {label}</span>
+          {selected.length > 0 && (
+            <Button type="button" variant="ghost" size="sm" onClick={onClear}>
+              Clear
+            </Button>
+          )}
+        </div>
+        <Command>
+          {searchable && <CommandInput placeholder={`Search ${label.toLowerCase()}…`} value={query} onValueChange={setQuery} />}
+          {searchable && (
+            <p className="px-3 py-1 text-xs text-muted-foreground" aria-live="polite">
+              {query.trim() ? `${matchingCount} of ${options.length} values` : `${options.length} values. Search to narrow results.`}
+            </p>
+          )}
+          <CommandList>
+            <CommandEmpty>No matching values.</CommandEmpty>
+            <CommandGroup>
+              {options.map((option) => (
+                <CommandItem key={option} value={option} onSelect={() => onToggle(option)}>
+                  <Checkbox checked={selected.includes(option)} tabIndex={-1} aria-hidden="true" className="pointer-events-none" />
+                  <span className="min-w-0 truncate">{option}</span>
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          </CommandList>
+        </Command>
+      </PopoverContent>
+    </Popover>
+  )
+}
 
 function isEmptyState(row: React.ReactNode) {
   if (!React.isValidElement<{ children?: React.ReactNode }>(row)) return false
@@ -37,7 +111,7 @@ function Table({
   renderSummary,
   sortScope,
   defaultSort,
-  sorting = true,
+  sorting = managed,
   preserveOrder = false,
   sortWithinSingleGroup = false,
   sortGroupsByColumn,
@@ -63,8 +137,10 @@ function Table({
 }) {
   const [filter, setFilter] = React.useState("")
   const [page, setPage] = React.useState(0)
+  const [facetFilters, setFacetFilters] = React.useState<Record<number, string[]>>({})
+  const [dateFilters, setDateFilters] = React.useState<Record<number, { from: string; to: string }>>({})
   const [pageSize, setPageSize] = React.useState(readTablePageSize)
-  const effectiveSorting = managed && sorting && !preserveOrder
+  const effectiveSorting = sorting && !preserveOrder
   const storageKey = sortScope ? `purchase-sale-table-sort:${sortScope}` : null
   const [sort, setSort] = React.useState<TableSort | null>(() => {
     if (!effectiveSorting) return null
@@ -163,6 +239,24 @@ function Table({
     return headers
   }
   const sortableHeaders = React.useMemo(findHeaders, [children, effectiveSorting])
+  const filterColumns = React.useMemo<TableFilterColumn[]>(() => {
+    const columns: TableFilterColumn[] = []
+    for (const header of sortableHeaders) {
+      const kind = inferTableFilterKind(header.key)
+      if (!kind) continue
+      if (kind === "date") {
+        const hasDates = dataRows.some((row) => Number.isFinite(parseTableDate(tableNodeText(cellsForRow(row)[header.index]))))
+        if (hasDates) columns.push({ ...header, kind, options: [] })
+        continue
+      }
+      const options = [...new Set(dataRows
+        .map((row) => tableNodeText(cellsForRow(row)[header.index]).replace(/\s+/g, " ").trim())
+        .filter(Boolean))]
+        .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }))
+      if (options.length > 1) columns.push({ ...header, kind, options })
+    }
+    return columns
+  }, [sortableHeaders, dataRows])
   const resolveDefaultSort = (): TableSort | null => {
     if (defaultSort && sortableHeaders.some(({ key, sortable }) => sortable && key === defaultSort.key)) {
       return { ...defaultSort }
@@ -308,9 +402,62 @@ function Table({
   }
   const searchableRows = React.useMemo(() => orderedRows.map((row) => ({ row, text: tableNodeText(row).toLowerCase() })), [orderedRows])
   const normalizedFilter = filter.trim().toLowerCase()
-  const matching = React.useMemo(() => normalizedFilter
-    ? searchableRows.filter(({ text }) => text.includes(normalizedFilter)).map(({ row }) => row)
-    : orderedRows, [orderedRows, normalizedFilter, searchableRows])
+  const hasActiveColumnFilters = filterColumns.some((column) => column.kind === "date"
+    ? Boolean(dateFilters[column.index]?.from || dateFilters[column.index]?.to)
+    : Boolean(facetFilters[column.index]?.length))
+  const matching = React.useMemo(() => {
+    const matchesColumnFilters = (row: React.ReactNode) => filterColumns.every((column) => {
+      const value = tableNodeText(cellsForRow(row)[column.index]).replace(/\s+/g, " ").trim()
+      if (column.kind === "date") {
+        const range = dateFilters[column.index]
+        return (!range?.from && !range?.to) || isTableDateWithinRange(value, range.from, range.to)
+      }
+      const selected = facetFilters[column.index] ?? []
+      return selected.length === 0 || selected.includes(value)
+    })
+    if (!hasActiveColumnFilters) {
+      return searchableRows
+        .filter(({ text }) => !normalizedFilter || text.includes(normalizedFilter))
+        .map(({ row }) => row)
+    }
+
+    const groupStartKeys = new Set(groupStartIndices
+      .map((index) => dataRows[index])
+      .filter((row) => row !== undefined)
+      .map(rowKey))
+    if (!groupStartKeys.size && !orderedRows.some(isGroupStartRow) && !orderedRows.some(isSummaryGroupEnd)) {
+      return searchableRows
+        .filter(({ row, text }) =>
+          matchesColumnFilters(row) && (!normalizedFilter || text.includes(normalizedFilter)),
+        )
+        .map(({ row }) => row)
+    }
+    const groups: React.ReactNode[][] = []
+    let group: React.ReactNode[] = []
+    const saveGroup = () => {
+      if (group.length) groups.push(group)
+      group = []
+    }
+    for (const row of orderedRows) {
+      if ((groupStartKeys.has(rowKey(row)) || isGroupStartRow(row)) && group.length) saveGroup()
+      group.push(row)
+      if (isSummaryGroupEnd(row)) saveGroup()
+    }
+    saveGroup()
+    return groups
+      .filter((rows) =>
+        rows.some(matchesColumnFilters)
+        && (!normalizedFilter || rows.some((row) => tableNodeText(row).toLowerCase().includes(normalizedFilter))),
+      )
+      .flat()
+  }, [searchableRows, orderedRows, dataRows, normalizedFilter, filterColumns, dateFilters, facetFilters, hasActiveColumnFilters, groupStartIndices])
+  const activeFilterCount = Object.values(facetFilters).reduce((count, values) => count + values.length, 0)
+    + Object.values(dateFilters).filter(({ from, to }) => Boolean(from || to)).length
+  const clearColumnFilters = () => {
+    setFacetFilters({})
+    setDateFilters({})
+    setPage(0)
+  }
   const hasSummaryGroups = matching.some(isSummaryGroupEnd)
   const matchingGroups = React.useMemo(() => {
     if (!hasSummaryGroups) return matching.map((row) => [row])
@@ -381,6 +528,10 @@ function Table({
   const transformed = (node: React.ReactNode): React.ReactNode => React.Children.map(node, (child) => {
     if (!React.isValidElement<{ children?: React.ReactNode }>(child)) return child
     if (child.type === TableBody) {
+      if (!managed) {
+        const resultRows = orderedRows.length ? orderedRows : emptyRow ? [emptyRow] : []
+        return React.cloneElement(child, {}, [...resultRows, ...pinnedSummaryRows])
+      }
       const fallbackRow = noMatchRow ?? emptyRow
       const resultRows = matching.length
         ? displayedRows
@@ -414,16 +565,92 @@ function Table({
     ? matchingGroups.slice(0, currentPage * pageSize).reduce((count, group) => count + group.length, 0) + 1
     : 0
   const to = visibleRows.length ? from + visibleRows.length - 1 : 0
-  // Header behavior is shared by managed and caller-managed tables. Only body
-  // sorting/filtering/pagination belongs to managed mode; skipping the header
-  // transform hid sort affordances on report tables.
-  const content = managed ? transformed(children) : transformedHeaders(children)
+  // Caller-managed tables can opt into body sorting without taking over
+  // their filtering and pagination.
+  const content = managed || effectiveSorting ? transformed(children) : transformedHeaders(children)
   return (
     <TableSortContext.Provider value={{ sort, onSort }}>
     <div className="flex w-full flex-col gap-3">
       {managed && <div className="flex flex-wrap items-center justify-between gap-2">
         {toolbarStart ?? (filterable ? <div className="relative min-w-48 flex-1 sm:max-w-sm"><Mdl2Icon name="search" className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" /><Input data-operator-search title="Focus search (Ctrl+F)" aria-label="Filter table rows" className="h-10 min-w-0 pl-10 focus-visible:ring-0" placeholder="Filter these records…" value={filter} onChange={(event) => { setFilter(event.target.value); setPage(0) }} /></div> : <span />)}
         <div className="flex flex-wrap items-center justify-end gap-2 text-sm text-muted-foreground">
+          {filterable && filterColumns.length > 0 && (
+            <Popover>
+              <PopoverTrigger
+                render={
+                  <Button type="button" variant="outline" size="sm" aria-label="Open table filters">
+                    Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}
+                  </Button>
+                }
+              />
+              <PopoverContent align="end" className="w-[min(42rem,calc(100vw-2rem))] p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium">Filter records</span>
+                  <Button type="button" variant="ghost" size="sm" disabled={activeFilterCount === 0} onClick={clearColumnFilters}>
+                    Clear all
+                  </Button>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {filterColumns.map((column) => column.kind === "date" ? (
+                    <fieldset key={column.index} className="grid gap-2">
+                      <legend className="text-sm font-medium">{column.key}</legend>
+                      <div className="grid grid-cols-2 gap-2">
+                        <label className="grid gap-1 text-xs text-muted-foreground">
+                          From
+                          <Input
+                            type="date"
+                            aria-label={`${column.key} from`}
+                            max={dateFilters[column.index]?.to || undefined}
+                            value={dateFilters[column.index]?.from ?? ""}
+                            onChange={(event) => {
+                              setDateFilters((current) => ({ ...current, [column.index]: { from: event.target.value, to: current[column.index]?.to ?? "" } }))
+                              setPage(0)
+                            }}
+                          />
+                        </label>
+                        <label className="grid gap-1 text-xs text-muted-foreground">
+                          To
+                          <Input
+                            type="date"
+                            aria-label={`${column.key} to`}
+                            min={dateFilters[column.index]?.from || undefined}
+                            value={dateFilters[column.index]?.to ?? ""}
+                            onChange={(event) => {
+                              setDateFilters((current) => ({ ...current, [column.index]: { from: current[column.index]?.from ?? "", to: event.target.value } }))
+                              setPage(0)
+                            }}
+                          />
+                        </label>
+                      </div>
+                    </fieldset>
+                  ) : (
+                    <div key={column.index} className="grid gap-2">
+                      <span className="text-sm font-medium">{column.key}</span>
+                      <TableFacetFilter
+                        label={column.key}
+                        options={column.options}
+                        selected={facetFilters[column.index] ?? []}
+                        onClear={() => {
+                          setFacetFilters((current) => ({ ...current, [column.index]: [] }))
+                          setPage(0)
+                        }}
+                        onToggle={(value) => {
+                          setFacetFilters((current) => {
+                            const selected = current[column.index] ?? []
+                            const next = selected.includes(value)
+                              ? selected.filter((item) => item !== value)
+                              : [...selected, value]
+                            return { ...current, [column.index]: next }
+                          })
+                          setPage(0)
+                        }}
+                      />
+                    </div>
+                  ))}
+                </div>
+              </PopoverContent>
+            </Popover>
+          )}
           <span>{from}–{to} of {matching.length}</span>
           {effectiveSorting && sortableHeaders.length > 0 && (
             <Button

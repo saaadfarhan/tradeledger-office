@@ -2818,14 +2818,6 @@ export function ReportsPage({
           if (result.canceled || !result.path) return;
           await shareNativePdf(result.path, displayReportName(reportName));
         } catch (error) {
-          await shareToWhatsAppWeb({
-            company,
-            title: displayReportName(reportName),
-            subtitle: printSubtitle || undefined,
-            columns: printableColumns,
-            rows: printRows,
-            reportFilters: reportPrintFilters,
-          });
           toast.error(error instanceof Error ? error.message : "Could not share report PDF");
         } finally {
           setPdfExporting(false);
@@ -3346,7 +3338,7 @@ export function ReportsPage({
                       <h3>Selected Month Profitability</h3>
                       <span className="yearly-report-metrics-sales">Sales: {money(yearlySales)}</span>
                     </div>
-                    <Table managed={false} className="purchase-profit-screen-table yearly-report-screen-table">
+                    <Table managed={false} sorting={false} className="purchase-profit-screen-table yearly-report-screen-table">
                       <TableHeader><TableRow><TableHead>Measure</TableHead><TableHead>Amount</TableHead><TableHead>% of Sales</TableHead></TableRow></TableHeader>
                       <TableBody>
                         {yearlyProfitabilityRows.map(({ measure, amount, percent }, index) => (
@@ -3362,7 +3354,7 @@ export function ReportsPage({
                 </div>
                 <div className="yearly-report-month-table overflow-x-auto">
                   <h3 className="mb-2 text-sm font-semibold text-foreground">Monthly</h3>
-                  <Table managed={false} className="purchase-profit-screen-table yearly-report-screen-table">
+                  <Table managed={false} sorting={false} className="purchase-profit-screen-table yearly-report-screen-table">
                     <colgroup>
                       <col style={{ width: "34%" }} />
                       <col style={{ width: "33%" }} />
@@ -3400,11 +3392,11 @@ export function ReportsPage({
                 <section className="yearly-report-brand-table grid gap-2" aria-label="Stock by brand">
                   <h3 className="text-sm font-semibold text-foreground">Stock by Brand</h3>
                   <div className="overflow-x-auto">
-                    <Table managed={false} className="purchase-profit-screen-table yearly-report-screen-table">
+                    <Table managed={false} sorting className="purchase-profit-screen-table yearly-report-screen-table">
                       <TableHeader><TableRow><TableHead>Brand</TableHead><TableHead>Quantity</TableHead><TableHead>Stock Value</TableHead></TableRow></TableHeader>
                       <TableBody>
                         {yearlyBrandStock.length ? yearlyBrandStock.map((entry, index) => <TableRow key={String(index)}><TableCell>{entry.brand || "Unspecified"}</TableCell><TableCell className="text-right tabular-nums">{formatQuantity(entry.quantity)}</TableCell><TableCell className="text-right tabular-nums">{formatValue("Total", entry.amount)}</TableCell></TableRow>) : <TableRow><TableCell colSpan={3} className="text-center text-muted-foreground">No stock</TableCell></TableRow>}
-                        <TableRow className="purchase-profit-total yearly-report-brand-total"><TableCell>Total</TableCell><TableCell className="text-right tabular-nums">{formatQuantity(yearlyBrandStockTotals.quantity)}</TableCell><TableCell className="text-right tabular-nums">{formatValue("Total", yearlyBrandStockTotals.amount)}</TableCell></TableRow>
+                        <TableRow data-summary-row="true" className="purchase-profit-total yearly-report-brand-total"><TableCell>Total</TableCell><TableCell className="text-right tabular-nums">{formatQuantity(yearlyBrandStockTotals.quantity)}</TableCell><TableCell className="text-right tabular-nums">{formatValue("Total", yearlyBrandStockTotals.amount)}</TableCell></TableRow>
                       </TableBody>
                     </Table>
                   </div>
@@ -3420,7 +3412,7 @@ export function ReportsPage({
                 <section className="grid gap-2" aria-label={sectionTitle}>
                   <h3 className="text-sm font-semibold text-foreground">{sectionTitle}</h3>
                   <div className="overflow-x-auto border border-border">
-                    <Table managed={false} className="w-full">
+                    <Table managed={false} sorting={false} className="w-full">
                       <TableHeader>
                         <TableRow>
                           {agingColumns.map((column) => (
@@ -3534,11 +3526,11 @@ export function ReportsPage({
                 const cellTarget = resolveReportCellTarget(column, value, row);
                 return <TableCell key={column} className={`${column === "Qty" || column === "Bal. Qty" ? "text-center tabular-nums" : isNumericColumn(column) ? "text-right tabular-nums" : "text-center"}`}>{typeof value === "number" ? formatValue(column, value) : cellTarget ? renderInspectLink(String(value ?? ""), cellTarget) : String(value ?? "")}</TableCell>;
               })}</TableRow>);
-              const table = (sectionColumns: string[], body: React.ReactNode) => <Table managed={false} className="purchase-profit-screen-table"><colgroup>{sectionColumns.map((column) => <col key={column} style={{ width: columnWidths[column as keyof typeof columnWidths] ?? "20.5%" }} />)}</colgroup><TableHeader><TableRow>{sectionColumns.map((column) => <TableHead key={column}>{column}</TableHead>)}</TableRow></TableHeader><TableBody>{body}</TableBody></Table>;
+              const table = (sectionColumns: string[], body: React.ReactNode[]) => <Table managed={false} sorting className="purchase-profit-screen-table"><colgroup>{sectionColumns.map((column) => <col key={column} style={{ width: columnWidths[column as keyof typeof columnWidths] ?? "20.5%" }} />)}</colgroup><TableHeader><TableRow>{sectionColumns.map((column) => <TableHead key={column}>{column}</TableHead>)}</TableRow></TableHeader><TableBody>{body}</TableBody></Table>;
               const totalCellClass = "text-right tabular-nums";
               const totalQtyCellClass = "text-center tabular-nums";
-              const purchaseTotalCells = <TableRow className="purchase-profit-total"><TableCell>Total:</TableCell><TableCell /><TableCell className={totalQtyCellClass}>{formatValue("Qty", purchaseReportTotals.purchaseQty)}</TableCell><TableCell /><TableCell className={totalCellClass}>{formatValue("Amount", purchaseReportTotals.purchase)}</TableCell><TableCell /><TableCell className={totalCellClass}>{formatValue("Balance Amount", purchaseReportTotals.balance)}</TableCell></TableRow>;
-              const saleTotalCells = <TableRow className="purchase-profit-total"><TableCell>Total:</TableCell><TableCell /><TableCell /><TableCell /><TableCell className={totalQtyCellClass}>{formatValue("Qty", purchaseReportTotals.soldQty)}</TableCell><TableCell /><TableCell className={totalCellClass}>{formatValue("Amount", purchaseReportTotals.sold)}</TableCell></TableRow>;
+              const purchaseTotalCells = <TableRow key="purchase-total" data-summary-row="true" className="purchase-profit-total"><TableCell>Total:</TableCell><TableCell /><TableCell className={totalQtyCellClass}>{formatValue("Qty", purchaseReportTotals.purchaseQty)}</TableCell><TableCell /><TableCell className={totalCellClass}>{formatValue("Amount", purchaseReportTotals.purchase)}</TableCell><TableCell /><TableCell className={totalCellClass}>{formatValue("Balance Amount", purchaseReportTotals.balance)}</TableCell></TableRow>;
+              const saleTotalCells = <TableRow key="sale-total" data-summary-row="true" className="purchase-profit-total"><TableCell>Total:</TableCell><TableCell /><TableCell /><TableCell /><TableCell className={totalQtyCellClass}>{formatValue("Qty", purchaseReportTotals.soldQty)}</TableCell><TableCell /><TableCell className={totalCellClass}>{formatValue("Amount", purchaseReportTotals.sold)}</TableCell></TableRow>;
               return <div className="grid gap-4">
                 {visibleFilters.length > 0 && (
                   <div className="flex min-w-0 flex-wrap items-center gap-1.5" aria-label="Applied report filters">
@@ -3560,8 +3552,8 @@ export function ReportsPage({
                   </div>
                 )}
                 <div className="grid gap-5">
-                  {table(purchaseColumns, <>{renderRows(purchaseRows, purchaseColumns)}{purchaseTotalCells}</>)}
-                  {table(saleColumns, <>{saleRows.length ? renderRows(saleRows, saleColumns) : <TableRow><TableCell colSpan={saleColumns.length} className="py-5 text-center text-muted-foreground">No sale challans contain these items.</TableCell></TableRow>}{saleTotalCells}</>)}
+                  {table(purchaseColumns, [...renderRows(purchaseRows, purchaseColumns), purchaseTotalCells])}
+                  {table(saleColumns, [...(saleRows.length ? renderRows(saleRows, saleColumns) : [<TableRow key="no-sales"><TableCell colSpan={saleColumns.length} className="py-5 text-center text-muted-foreground">No sale challans contain these items.</TableCell></TableRow>]), saleTotalCells])}
                 </div>
                 <dl className="purchase-profit-summary">{printSummaryFigures.map((figure) => <div key={figure.label}><dt>{figure.label}</dt><dd>{figure.value}</dd></div>)}</dl>
               </div>;

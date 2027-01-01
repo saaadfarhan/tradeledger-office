@@ -336,6 +336,12 @@
     -webkit-appearance: none;
     margin: 0;
   }
+  input[type="password"]::-ms-reveal,
+  input[type="password"]::-ms-clear,
+  input[type="password"]::-webkit-textfield-decoration-container,
+  input[type="password"]::-webkit-credentials-auto-fill-button {
+    display: none;
+  }
   [data-slot="table-container"] {
     scrollbar-color: color-mix(in oklch, var(--muted-foreground) 28%, transparent) transparent;
     scrollbar-width: thin;
@@ -855,12 +861,12 @@
   display: block;
   flex: 0 1 auto;
   width: auto;
-  max-width: 24mm;
+  max-width: 30mm;
   height: auto;
-  max-height: 22mm;
+  max-height: 28mm;
   background-color: #fff;
   object-fit: contain;
-  filter: grayscale(1);
+  image-rendering: auto;
 }
 .print-company-copy {
   min-width: 0;
@@ -1343,8 +1349,8 @@ section.print-report-summary.print-report-summary-purchase-profit dl div {
   gap: 2mm;
 }
 .print-report .print-logo {
-  max-width: 16mm;
-  max-height: 15mm;
+  max-width: 20mm;
+  max-height: 18mm;
 }
 .print-report .print-company-details {
   display: grid;
@@ -1598,8 +1604,8 @@ section.print-report-summary.print-report-summary-purchase-profit dl div {
   gap: 2mm;
 }
 .print-challan.print-report .print-logo {
-  max-width: 16mm;
-  max-height: 15mm;
+  max-width: 20mm;
+  max-height: 18mm;
 }
 .print-challan.print-report .print-company h1 {
   margin: 0 0 1mm;

@@ -257,7 +257,6 @@ export function WindowControls({
 export function TitleBar({
   title = "TradeLedger Office",
   subtitle,
-  iconSrc,
   left,
   center,
   right,
@@ -266,7 +265,6 @@ export function TitleBar({
 }: {
   title?: string;
   subtitle?: string;
-  iconSrc?: string | null;
   left?: ReactNode;
   center?: ReactNode;
   right?: ReactNode;
@@ -295,12 +293,6 @@ export function TitleBar({
           focused ? "opacity-100" : "opacity-55",
         )}
       >
-        <img
-          data-tauri-drag-region
-          src={iconSrc || "/tradeledger-logo.svg"}
-          alt=""
-          className="size-4 shrink-0 rounded-[3px] object-contain dark:bg-white"
-        />
         <span
           data-tauri-drag-region
           className={cn(

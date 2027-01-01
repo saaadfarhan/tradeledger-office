@@ -299,6 +299,9 @@ export function FormSelect({
     (option) => option.value === value,
   );
   const searchLabel = placeholder.replace(/^select /i, "").toLowerCase();
+  const matchingOptionCount = selectableOptions.filter((option) =>
+    defaultFilter(`${option.label} ${option.value}`, searchQuery.trim()) > 0,
+  ).length;
   const selectControl = shouldSearch ? (
     <Popover open={open} onOpenChange={(nextOpen) => { setOpen(nextOpen); if (!nextOpen) setSearchQuery(""); }}>
       <PopoverTrigger
@@ -330,10 +333,17 @@ export function FormSelect({
       <PopoverContent
         align="start"
         side={side}
-        className="w-[min(28rem,calc(100vw-2rem))] p-0"
+        className={`${selectableOptions.length > 10 ? "w-[min(36rem,calc(100vw-2rem))]" : "w-[min(28rem,calc(100vw-2rem))]"} p-0`}
       >
         <Command>
           <CommandInput placeholder={`Search ${searchLabel}…`} value={searchQuery} onValueChange={setSearchQuery} />
+          {selectableOptions.length > 10 && (
+            <p className="px-3 py-1 text-xs text-muted-foreground" aria-live="polite">
+              {searchQuery.trim()
+                ? `${matchingOptionCount} of ${selectableOptions.length} options`
+                : `${selectableOptions.length} options. Search by label or value.`}
+            </p>
+          )}
           <CommandList>
             <CommandEmpty>
               {emptyHint ?? `No matching ${searchLabel}.`}

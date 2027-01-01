@@ -42,6 +42,7 @@ export function DatabaseToolsPage({
   const [serverWorking, setServerWorking] = useState(false);
   const [autoStart, setAutoStart] = useState(false);
   const [backupDirectory, setBackupDirectory] = useState("");
+  const isRemoteConnection = connection.mode === "remote";
 
   if (!isAdministrator)
     return (
@@ -57,7 +58,12 @@ export function DatabaseToolsPage({
     void officeBridge.database
       .backupDirectory()
       .then((result) => setBackupDirectory(result.directory))
-      .catch(() => {});
+      .catch((error) => {
+        setBackupDirectory("Backup folder unavailable");
+        toast.error(
+          error instanceof Error ? error.message : "Could not load backup folder",
+        );
+      });
     if (connection.mode === "local") {
       void officeBridge.server
         .status()
@@ -129,7 +135,8 @@ export function DatabaseToolsPage({
             </p>
             <p className="text-muted-foreground">
               Backups and verification run on the host computer. Do not use
-              local database copies for shared work.
+              local database copies for shared work. Change or open the backup
+              folder and export data from the host computer.
             </p>
           </CardContent>
         </Card>
@@ -312,7 +319,7 @@ export function DatabaseToolsPage({
               </Button>
               <Button
                 variant="outline"
-                disabled={working !== null}
+                disabled={working !== null || isRemoteConnection}
                 onClick={() =>
                   void officeBridge.database
                     .chooseBackupDirectory()
@@ -336,7 +343,7 @@ export function DatabaseToolsPage({
               </Button>
               <Button
                 variant="outline"
-                disabled={working !== null}
+                disabled={working !== null || isRemoteConnection}
                 onClick={() =>
                   void officeBridge.database
                     .openBackups()
@@ -372,7 +379,7 @@ export function DatabaseToolsPage({
             <Button
               className="mt-auto self-start"
               variant="outline"
-              disabled={working !== null}
+              disabled={working !== null || isRemoteConnection}
               onClick={() =>
                 void run(
                   "export",

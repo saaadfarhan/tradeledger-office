@@ -1,7 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createElement } from "react";
-import { compareTableText, parseTableDate, parseTableNumber, tableNodeText } from "./table-sort.ts";
+import {
+  compareTableText,
+  inferTableFilterKind,
+  isTableDateWithinRange,
+  parseTableDate,
+  parseTableNumber,
+  tableNodeText,
+} from "./table-sort.ts";
 
 test("parseTableDate parses ISO, DD-MM-YYYY, and legacy DD/MM/YYYY dates and datetimes", () => {
   assert.equal(parseTableDate("2026-12-14"), Date.UTC(2026, 11, 14, 0, 0, 0));
@@ -26,6 +33,20 @@ test("compareTableText sorts DD-MM-YYYY dates chronologically rather than as int
   assert.ok(compareTableText("31-01-2026", "14-12-2026", "asc") < 0);
   assert.ok(compareTableText("31-01-2026", "14-12-2026", "desc") > 0);
   assert.ok(compareTableText("31/01/2026", "14/12/2026", "asc") < 0);
+});
+
+test("inferTableFilterKind identifies common date and choice columns", () => {
+  assert.equal(inferTableFilterKind("Issued Date"), "date");
+  assert.equal(inferTableFilterKind("Status"), "choice");
+  assert.equal(inferTableFilterKind("Voucher Type"), "choice");
+  assert.equal(inferTableFilterKind("Amount"), null);
+});
+
+test("isTableDateWithinRange compares displayed dates inclusively", () => {
+  assert.equal(isTableDateWithinRange("31-01-2026", "2026-01-01", "2026-01-31"), true);
+  assert.equal(isTableDateWithinRange("2026-01-31T23:59:00", "2026-01-01", "2026-01-31"), true);
+  assert.equal(isTableDateWithinRange("01-02-2026", "2026-01-01", "2026-01-31"), false);
+  assert.equal(isTableDateWithinRange("INV-001", "2026-01-01", ""), false);
 });
 
 test("compareTableText sorts accounting negatives and currency amounts numerically", () => {

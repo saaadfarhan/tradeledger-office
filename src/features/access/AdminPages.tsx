@@ -40,7 +40,7 @@ import type {
 } from "@/types";
 import { ConfirmActionDialog } from "@/components/feedback/ConfirmActionDialog";
 import { FormSectionHeading } from "@/components/forms/FormSectionHeading";
-import { pageNames, permissionPageNames, permissionPages } from "@/app/navigation";
+import { pageNames, permissionPageNames, permissionPages, type Page } from "@/app/navigation";
 import { Field, FormSelect } from "@/components/forms/Fields";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { formatDate, formatDateTime } from "@/lib/formatters";
@@ -67,9 +67,16 @@ function groupPermissionPages(
 const userPermissionGroups = groupPermissionPages(
   permissionPages.filter((page) => page !== "database"),
 );
-const presetPermissionGroups = groupPermissionPages(
-  permissionPages.filter((page) => page !== "users" && page !== "database"),
+const adminOnlyPermissionPages = new Set<Page>(["company", "users", "database"]);
+const adminOnlyPresetPermissions = new Set(
+  [...adminOnlyPermissionPages].map((page) => permissionPageNames[page]),
 );
+const presetPermissionGroups = groupPermissionPages(
+  permissionPages.filter((page) => !adminOnlyPermissionPages.has(page)),
+);
+const defaultPresetPermissions = presetPermissionGroups.map(({ permission }) => permission);
+const filterPresetPermissions = (permissions: string[]) =>
+  permissions.filter((permission) => !adminOnlyPresetPermissions.has(permission));
 
 export function UserRightsPage({
   currentUsername,
@@ -295,7 +302,11 @@ export function UserRightsPage({
     setPresetEditingName(preset?.name || "");
     setPresetName(preset?.name || "");
     setPresetDescription(preset?.description || "");
-    setPresetPermissions(preset?.permissions || []);
+    setPresetPermissions(
+      preset
+        ? filterPresetPermissions(preset.permissions)
+        : [...defaultPresetPermissions],
+    );
     setPresetDialogOpen(true);
   }
   async function savePreset(event: React.FormEvent) {
@@ -306,7 +317,7 @@ export function UserRightsPage({
           name: presetName,
           originalName: presetEditingName || undefined,
           description: presetDescription,
-          permissions: presetPermissions,
+          permissions: filterPresetPermissions(presetPermissions),
         }),
       );
       setPresetDialogOpen(false);
@@ -891,7 +902,7 @@ export function UserRightsPage({
                   )}
               </FieldGroup>
             </div>
-            <DialogFooter className="mt-0 flex-col-reverse items-stretch gap-2 border-t px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-6 sm:py-4">
+            <DialogFooter className="mt-0 flex-col-reverse items-stretch gap-2 border-t px-4 py-3 pb-6 sm:flex-row sm:items-center sm:justify-between sm:px-6 sm:py-4 sm:pb-6">
               {editing && username !== currentUsername ? (
                 <Button
                   className="w-full sm:w-auto"
@@ -1011,7 +1022,7 @@ export function UserRightsPage({
                 included in presets.
               </p>
             </div>
-            <DialogFooter className="mt-0 flex-col-reverse items-stretch gap-2 border-t px-4 py-3 sm:flex-row sm:justify-end sm:px-6">
+            <DialogFooter className="mt-0 flex-col-reverse items-stretch gap-2 border-t px-4 py-3 pb-6 sm:flex-row sm:justify-end sm:px-6 sm:pb-6">
               <Button
                 type="button"
                 variant="outline"

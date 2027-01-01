@@ -711,12 +711,8 @@ export function CompanyBusinessCard({
         className="flex min-w-0 items-start gap-2"
         aria-label="Company information"
       >
-        <span className="mt-0.5 grid size-8 shrink-0 place-items-center overflow-hidden rounded-md bg-muted text-muted-foreground [&_[data-mdl2-icon]]:translate-y-0">
-          {logo ? (
-            <img src={logo} alt="" className="size-full object-contain p-1 dark:bg-white" />
-          ) : (
-            <Mdl2Icon name="building" className="size-4" />
-          )}
+        <span className="mt-0.5 grid size-8 shrink-0 place-items-center overflow-hidden rounded-md bg-white text-muted-foreground [&_[data-mdl2-icon]]:translate-y-0">
+          <img src={logo || "/tradeledger-logo.png"} alt="" className="size-full object-contain p-1" />
         </span>
         <div className="grid min-w-0 gap-1">
           <p className="break-words text-sm font-medium">{name}</p>
@@ -742,12 +738,8 @@ export function CompanyBusinessCard({
   return (
     <Card className="w-full">
       <CardHeader className="flex flex-row items-center gap-4 p-5 sm:p-6">
-        <span className="grid size-16 shrink-0 place-items-center overflow-hidden rounded-md border bg-muted/50 text-muted-foreground [&_[data-mdl2-icon]]:translate-y-0">
-          {logo ? (
-            <img src={logo} alt="" className="size-full object-contain p-2 dark:bg-white" />
-          ) : (
-            <Mdl2Icon name="building" className="size-8" />
-          )}
+        <span className="grid size-24 shrink-0 place-items-center overflow-hidden rounded-md border border-white/20 bg-white text-muted-foreground [&_[data-mdl2-icon]]:translate-y-0">
+          <img src={logo || "/tradeledger-logo.png"} alt="" className="size-full object-contain p-1.5" />
         </span>
         <CardTitle className="min-w-0 break-words text-lg leading-snug sm:text-xl">
           {name}

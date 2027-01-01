@@ -859,21 +859,23 @@ struct RecentChallan { number: String, #[serde(rename = "type")] kind: String, d
 struct Dashboard { today: String, counts: DashboardCounts, brand_totals: Vec<BrandTotal>, recent: Vec<RecentChallan>, can_see_recent: bool, stocked_items: Option<i64> }
 
 fn db_path(app: &tauri::App) -> Result<PathBuf, String> {
-  if let Some(explicit) = std::env::var_os("PURCHASE_SALE_TAURI_DB_PATH") {
-    let requested = PathBuf::from(explicit);
-    let path = if requested.is_absolute() {
-      requested
-    } else {
-      PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join(requested)
-    };
-    if let Some(directory) = path.parent() {
-      std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
-    }
-    return Ok(path);
-  }
   let directory = app.path().app_data_dir().map_err(|error| error.to_string())?;
-  std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
-  Ok(directory.join("tauri-office.sqlite3"))
+  let path = resolve_db_path(&directory, std::env::var_os("PURCHASE_SALE_TAURI_DB_PATH").map(PathBuf::from));
+  if let Some(parent) = path.parent() {
+    std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+  }
+  Ok(path)
+}
+
+fn resolve_db_path(app_data_dir: &Path, explicit: Option<PathBuf>) -> PathBuf {
+  let Some(requested) = explicit else {
+    return app_data_dir.join("tauri-office.sqlite3");
+  };
+  if requested.is_absolute() {
+    requested
+  } else {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join(requested)
+  }
 }
 
 fn migrate_legacy_electron_data(_app: &tauri::App, target: &Path) -> Result<(), String> {
@@ -2095,6 +2097,47 @@ mod accounting_tests {
     assert_eq!(allocation_count, 1);
   }
 
+  #[test]
+  fn database_path_resolver_matches_startup_and_restore_paths() {
+    let app_data_dir = Path::new("/office/app-data");
+    assert_eq!(
+      resolve_db_path(app_data_dir, None),
+      app_data_dir.join("tauri-office.sqlite3")
+    );
+    assert_eq!(
+      resolve_db_path(app_data_dir, Some(PathBuf::from("build/showcase-data.sqlite"))),
+      PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("build/showcase-data.sqlite")
+    );
+  }
+
+  #[test]
+  fn database_snapshot_includes_committed_wal_data() {
+    let directory = std::env::temp_dir().join(format!(
+      "tradeledger-backup-test-{}",
+      rand::random::<u64>()
+    ));
+    std::fs::create_dir_all(&directory).expect("create test directory");
+    let source_path = directory.join("source.sqlite");
+    let backup_path = directory.join("backup.sqlite");
+    let writer = Connection::open(&source_path).expect("open source database");
+    writer.pragma_update(None, "journal_mode", "WAL").expect("enable WAL");
+    writer.execute_batch("CREATE TABLE backup_probe(value TEXT); INSERT INTO backup_probe VALUES('wal snapshot');").expect("write source row");
+    let reader = Connection::open_with_flags(&source_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+      .expect("open read-only WAL source");
+    backup_connection(&reader, &backup_path).expect("snapshot source database");
+    reader.close().expect("close source reader");
+    drop(writer);
+
+    let backup = Connection::open(&backup_path).expect("open backup");
+    let value: String = backup.query_row("SELECT value FROM backup_probe", [], |row| row.get(0))
+      .expect("read backup row");
+    assert_eq!(value, "wal snapshot");
+    backup.close().expect("close backup");
+    std::fs::remove_dir_all(directory).expect("remove test directory");
+  }
+
 }
 
 #[tauri::command(rename = "database:backup-directory")]
@@ -2160,10 +2203,10 @@ fn database_export(app:tauri::AppHandle,db:tauri::State<'_,OfficeDb>,state:tauri
 fn database_open_backups(app:tauri::AppHandle,state:tauri::State<'_,AuthState>)->Result<(),String>{authorize_admin(&state,true)?;let dir=database_backup_dir(&app)?;std::fs::create_dir_all(&dir).map_err(|e|e.to_string())?;app.opener().open_path(dir.to_string_lossy(),None::<&str>).map_err(|e|format!("Could not open backup folder: {e}"))}
 #[tauri::command(rename="database:restore")]
 fn database_restore(app:tauri::AppHandle,db:tauri::State<'_,OfficeDb>,state:tauri::State<'_,AuthState>)->Result<serde_json::Value,String>{
-  let actor=authorize_admin(&state,true)?;let Some(selected)=app.dialog().file().add_filter("SQLite database",&["sqlite","sqlite3","db"]).blocking_pick_file() else{return Ok(serde_json::json!({"canceled":true}))};let source=selected.into_path().map_err(|e|e.to_string())?;let active=app.path().app_data_dir().map_err(|e|e.to_string())?.join("tauri-office.sqlite3");if source.canonicalize().ok()==active.canonicalize().ok(){return Err("Choose a separate SQLite database file to restore".into())}validate_restore_database(&source)?;
+  let actor=authorize_admin(&state,true)?;let Some(selected)=app.dialog().file().add_filter("SQLite database",&["sqlite","sqlite3","db"]).blocking_pick_file() else{return Ok(serde_json::json!({"canceled":true}))};let source=selected.into_path().map_err(|e|e.to_string())?;let app_data_dir=app.path().app_data_dir().map_err(|e|e.to_string())?;let active=resolve_db_path(&app_data_dir,std::env::var_os("PURCHASE_SALE_TAURI_DB_PATH").map(PathBuf::from));if source.canonicalize().ok().zip(active.canonicalize().ok()).is_some_and(|(source,active)|source==active){return Err("Choose a separate SQLite database file to restore".into())}validate_restore_database(&source)?;
   let confirm=app.dialog().message("The selected database will replace the current office data. A timestamped safety backup will be created first.").title("Restore office database?").kind(tauri_plugin_dialog::MessageDialogKind::Warning).buttons(tauri_plugin_dialog::MessageDialogButtons::OkCancel).blocking_show();if !confirm{return Ok(serde_json::json!({"canceled":true}))}
   let dir=database_backup_dir(&app)?;std::fs::create_dir_all(&dir).map_err(|e|e.to_string())?;let safety=dir.join(format!("purchase-sale-pre-restore-{}.sqlite",database_timestamp()));let mut connection=db.0.lock().map_err(|e|e.to_string())?;
-  backup_connection(&connection,&safety)?;let token=database_timestamp();let staged=active.with_extension(format!("restore-{token}"));let previous=active.with_extension(format!("previous-{token}"));std::fs::copy(&source,&staged).map_err(|e|e.to_string())?;validate_restore_database(&staged)?;
+  backup_connection(&connection,&safety)?;let token=database_timestamp();let staged=active.with_extension(format!("restore-{token}"));let previous=active.with_extension(format!("previous-{token}"));let source_connection=Connection::open_with_flags(&source,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e|e.to_string())?;backup_connection(&source_connection,&staged)?;source_connection.close().map_err(|(_,e)|e.to_string())?;validate_restore_database(&staged)?;
   let placeholder=Connection::open_in_memory().map_err(|e|e.to_string())?;let old=std::mem::replace(&mut *connection,placeholder);if let Err((_,error))=old.close(){*connection=open_app_database(&active)?;return Err(error.to_string())}
   for suffix in ["-wal","-shm","-journal"] {let sidecar=PathBuf::from(format!("{}{}",active.to_string_lossy(),suffix));let _=std::fs::remove_file(sidecar);}
   if let Err(error)=std::fs::rename(&active,&previous){let restored=open_app_database(&active)?;*connection=restored;return Err(error.to_string())}
