@@ -106,6 +106,28 @@ test("resolveIconGridPositions places icons in clear column-major grid without c
   assert.deepEqual(resolved.cheques, { col: 0, row: 3 });
 });
 
+test("icon grid uses conventional spacing and avoids widget areas", () => {
+  const stage = { width: 1440, height: 800 };
+  const obstacle = { x: 1150, y: 10, width: 276, height: 164 };
+  assert.deepEqual(iconGridToPixel({ col: 1, row: 1 }, "medium", stage), {
+    x: 112,
+    y: 125,
+  });
+  const bottomRow = iconGridToPixel({ col: 0, row: 6 }, "medium", stage);
+  assert.equal(bottomRow.y + 98, stage.height - 12);
+  const blocked = resolveIconGridPositions(
+    ["home"],
+    { home: { col: 12, row: 0 } },
+    stage,
+    "medium",
+    [obstacle],
+  );
+  assert.deepEqual(blocked.home, { col: 0, row: 0 });
+  const below = pixelToIconGrid(1200, 400, stage, "medium", [obstacle]);
+  const belowPx = iconGridToPixel(below, "medium", stage);
+  assert.ok(belowPx.y >= obstacle.y + obstacle.height);
+});
+
 test("moveIconInGrid swaps icons when dropped on an occupied cell and converts pixel/grid", () => {
   const stage = { width: 1200, height: 600 };
   const next = moveIconInGrid(
@@ -117,8 +139,8 @@ test("moveIconInGrid swaps icons when dropped on an occupied cell and converts p
   );
   assert.deepEqual(next.home, { col: 0, row: 1 });
   assert.deepEqual(next.purchase, { col: 0, row: 0 });
-  const px = iconGridToPixel({ col: 1, row: 2 });
-  assert.deepEqual(pixelToIconGrid(px.x, px.y, stage), { col: 1, row: 2 });
+  const px = iconGridToPixel({ col: 1, row: 2 }, "medium", stage);
+  assert.deepEqual(pixelToIconGrid(px.x, px.y, stage, "medium"), { col: 1, row: 2 });
 });
 
 test("resolveWidgetGridPositions and moveWidgetInGrid snap and swap strictly on grid", () => {

@@ -3544,7 +3544,6 @@ export function App() {
               permittedNav={permittedNav}
               navigationGroups={navigationGroups}
               companyName={companyProfile?.name || "TradeLedger Office"}
-              companyLogo={companyLogo}
               connection={officeConnection}
               dashboard={dashboard}
               cheques={cheques}

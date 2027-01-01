@@ -33,14 +33,14 @@ export interface DesktopWidgetPlacement {
   row?: number;
 }
 
-export const DESKTOP_WIDGET_GAP = 12;
-export const DESKTOP_WIDGET_PAD_X = 16;
-export const DESKTOP_WIDGET_PAD_Y = 12;
+export const DESKTOP_WIDGET_GAP = 8;
+export const DESKTOP_WIDGET_PAD_X = 14;
+export const DESKTOP_WIDGET_PAD_Y = 10;
 
 export const DESKTOP_WIDGET_CELL_HEIGHT: Record<DesktopDisplaySize, number> = {
-  small: 158,
-  medium: 176,
-  large: 196,
+  small: 148,
+  medium: 164,
+  large: 180,
 };
 
 export const DESKTOP_WIDGET_CATALOG: DesktopWidgetDefinition[] = [
@@ -126,22 +126,30 @@ export function sanitizeDesktopWidgets(raw: unknown): DesktopWidgetPlacement[] {
   return defaults.map((def) => byId.get(def.id) ?? def);
 }
 
+export function getWidgetGridSteps(
+  stage: StageSize,
+  displaySize: DesktopDisplaySize = "large",
+): { maxCols: number; maxRows: number; stepX: number; stepY: number } {
+  const cellW = DESKTOP_DISPLAY_METRICS[displaySize].widgetWidth;
+  const cellH = DESKTOP_WIDGET_CELL_HEIGHT[displaySize];
+  const minStepX = cellW + DESKTOP_WIDGET_GAP;
+  const minStepY = cellH + DESKTOP_WIDGET_GAP;
+  const maxCols = Math.max(
+    1,
+    Math.floor((stage.width - DESKTOP_WIDGET_PAD_X * 2 + DESKTOP_WIDGET_GAP) / minStepX),
+  );
+  const maxRows = Math.max(
+    1,
+    Math.floor((stage.height - DESKTOP_WIDGET_PAD_Y * 2 + DESKTOP_WIDGET_GAP) / minStepY),
+  );
+  return { maxCols, maxRows, stepX: minStepX, stepY: minStepY };
+}
+
 export function getWidgetGridBounds(
   stage: StageSize,
   displaySize: DesktopDisplaySize = "large",
 ): { maxCols: number; maxRows: number } {
-  const cellW = DESKTOP_DISPLAY_METRICS[displaySize].widgetWidth;
-  const cellH = DESKTOP_WIDGET_CELL_HEIGHT[displaySize];
-  const stepX = cellW + DESKTOP_WIDGET_GAP;
-  const stepY = cellH + DESKTOP_WIDGET_GAP;
-  const maxCols = Math.max(
-    1,
-    Math.floor((stage.width - DESKTOP_WIDGET_PAD_X * 2 + DESKTOP_WIDGET_GAP) / stepX),
-  );
-  const maxRows = Math.max(
-    1,
-    Math.floor((stage.height - DESKTOP_WIDGET_PAD_Y * 2 - 36 + DESKTOP_WIDGET_GAP) / stepY),
-  );
+  const { maxCols, maxRows } = getWidgetGridSteps(stage, displaySize);
   return { maxCols, maxRows };
 }
 
@@ -151,15 +159,12 @@ export function widgetGridToPixel(
   displaySize: DesktopDisplaySize = "large",
 ): { x: number; y: number } {
   const cellW = DESKTOP_DISPLAY_METRICS[displaySize].widgetWidth;
-  const cellH = DESKTOP_WIDGET_CELL_HEIGHT[displaySize];
+  const { stepX, stepY } = getWidgetGridSteps(stage, displaySize);
   const x = Math.max(
     DESKTOP_WIDGET_PAD_X,
-    stage.width -
-      DESKTOP_WIDGET_PAD_X -
-      cellW -
-      pos.col * (cellW + DESKTOP_WIDGET_GAP),
+    stage.width - DESKTOP_WIDGET_PAD_X - cellW - pos.col * stepX,
   );
-  const y = DESKTOP_WIDGET_PAD_Y + pos.row * (cellH + DESKTOP_WIDGET_GAP);
+  const y = DESKTOP_WIDGET_PAD_Y + pos.row * stepY;
   return { x: Math.round(x), y: Math.round(y) };
 }
 
@@ -169,11 +174,8 @@ export function pixelToWidgetGrid(
   stage: StageSize,
   displaySize: DesktopDisplaySize = "large",
 ): DesktopWidgetGridPosition {
-  const { maxCols, maxRows } = getWidgetGridBounds(stage, displaySize);
+  const { maxCols, maxRows, stepX, stepY } = getWidgetGridSteps(stage, displaySize);
   const cellW = DESKTOP_DISPLAY_METRICS[displaySize].widgetWidth;
-  const cellH = DESKTOP_WIDGET_CELL_HEIGHT[displaySize];
-  const stepX = cellW + DESKTOP_WIDGET_GAP;
-  const stepY = cellH + DESKTOP_WIDGET_GAP;
   const rightOriginX = stage.width - DESKTOP_WIDGET_PAD_X - cellW;
   const col = Math.max(
     0,
@@ -184,6 +186,24 @@ export function pixelToWidgetGrid(
     Math.min(maxRows - 1, Math.round((y - DESKTOP_WIDGET_PAD_Y) / stepY)),
   );
   return { col, row };
+}
+
+export function getWidgetRects(
+  widgets: DesktopWidgetPlacement[],
+  stage: StageSize,
+  displaySize: DesktopDisplaySize = "large",
+): Array<{ x: number; y: number; width: number; height: number }> {
+  const enabled = widgets.filter((w) => w.enabled);
+  if (!enabled.length) return [];
+  const resolved = resolveWidgetGridPositions(widgets, stage, displaySize);
+  const width = DESKTOP_DISPLAY_METRICS[displaySize].widgetWidth;
+  const height = DESKTOP_WIDGET_CELL_HEIGHT[displaySize];
+  return enabled.flatMap((widget) => {
+    const pos = resolved[widget.id];
+    if (!pos) return [];
+    const point = widgetGridToPixel(pos, stage, displaySize);
+    return [{ x: point.x, y: point.y, width, height }];
+  });
 }
 
 export function resolveWidgetGridPositions(

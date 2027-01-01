@@ -24,6 +24,7 @@ export const DESKTOP_WINDOW_MEMORY_KEY = "purchase-sale-desktop-window-memory";
 export const DESKTOP_TASKBAR_PINS_KEY = "purchase-sale-desktop-taskbar-pins";
 export const DESKTOP_SHORTCUTS_KEY = "purchase-sale-desktop-shortcuts";
 export const DESKTOP_ICON_LAYOUT_KEY = "purchase-sale-desktop-icons";
+export const DESKTOP_ICON_AUTO_ARRANGE_KEY = "purchase-sale-desktop-icon-auto-arrange";
 export const DESKTOP_ICON_SIZE_KEY = "purchase-sale-desktop-icon-size";
 export const DESKTOP_WIDGETS_KEY = "purchase-sale-desktop-widgets";
 export const DESKTOP_WALLPAPER_KEY = "purchase-sale-desktop-wallpaper";
@@ -193,6 +194,25 @@ export function readDesktopIconLayout(): DesktopIconLayout {
 export function saveDesktopIconLayout(layout: DesktopIconLayout) {
   try {
     window.localStorage.setItem(DESKTOP_ICON_LAYOUT_KEY, JSON.stringify(layout));
+  } catch {
+    // Ignore storage errors in restricted environments.
+  }
+}
+
+export function readDesktopIconAutoArrange(): boolean {
+  try {
+    const raw = window.localStorage.getItem(DESKTOP_ICON_AUTO_ARRANGE_KEY);
+    if (raw === "true") return true;
+    if (raw === "false") return false;
+    return Object.keys(readDesktopIconLayout()).length === 0;
+  } catch {
+    return true;
+  }
+}
+
+export function saveDesktopIconAutoArrange(enabled: boolean) {
+  try {
+    window.localStorage.setItem(DESKTOP_ICON_AUTO_ARRANGE_KEY, String(enabled));
   } catch {
     // Ignore storage errors in restricted environments.
   }

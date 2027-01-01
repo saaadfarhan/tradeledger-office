@@ -40,6 +40,7 @@ import type { Page } from "@/app/navigation";
 import type { Cheque, Dashboard, OfficeConnection, PendingGood } from "@/types";
 import {
   createDefaultDesktopWidgets,
+  getWidgetRects,
   type DesktopWidgetId,
   type DesktopWidgetPlacement,
 } from "@/lib/desktop-widgets";
@@ -69,12 +70,14 @@ import {
   DESKTOP_SHORTCUTS_KEY,
   DESKTOP_TASKBAR_PINS_KEY,
   DESKTOP_WALLPAPER_EVENT,
+  readDesktopIconAutoArrange,
   readDesktopIconLayout,
   readDesktopIconSize,
   readDesktopShortcuts,
   readDesktopTaskbarPins,
   readDesktopWallpaper,
   readDesktopWidgets,
+  saveDesktopIconAutoArrange,
   saveDesktopIconLayout,
   saveDesktopIconSize,
   saveDesktopShortcuts,
@@ -661,7 +664,6 @@ export function DesktopWorkspace({
   permittedNav,
   navigationGroups = [],
   companyName,
-  companyLogo,
   connection,
   dashboard,
   cheques,
@@ -704,7 +706,6 @@ export function DesktopWorkspace({
   permittedNav: DesktopNavEntry[];
   navigationGroups?: DesktopNavGroup[];
   companyName: string;
-  companyLogo?: string | null;
   connection: OfficeConnection;
   dashboard: Dashboard | null;
   cheques: Cheque[];
@@ -718,6 +719,7 @@ export function DesktopWorkspace({
   const [snapPreview, setSnapPreview] = useState<SnapZone>(null);
   const [contextMenu, setContextMenu] = useState<DesktopContextState>(null);
   const [iconLayout, setIconLayout] = useState<DesktopIconLayout>(readDesktopIconLayout);
+  const [autoArrangeIcons, setAutoArrangeIcons] = useState(readDesktopIconAutoArrange);
   const [iconSize, setIconSize] = useState<DesktopDisplaySize>(readDesktopIconSize);
   const [desktopShortcutPages, setDesktopShortcutPages] = useState<Page[]>(() =>
     readDesktopShortcuts(SHORTCUT_ORDER),
@@ -872,13 +874,27 @@ export function DesktopWorkspace({
     [desktopShortcuts],
   );
 
+  const widgetRects = useMemo(
+    () => getWidgetRects(widgets, stageSize, iconSize),
+    [iconSize, stageSize, widgets],
+  );
+
   const resolvedIconPositions = useMemo(
-    () => resolveIconGridPositions(shortcutPages, iconLayout, stageSize, iconSize),
-    [shortcutPages, iconLayout, stageSize, iconSize],
+    () =>
+      resolveIconGridPositions(
+        shortcutPages,
+        autoArrangeIcons ? {} : iconLayout,
+        stageSize,
+        iconSize,
+        widgetRects,
+      ),
+    [autoArrangeIcons, shortcutPages, iconLayout, stageSize, iconSize, widgetRects],
   );
 
   const stageSizeRef = useRef(stageSize);
   stageSizeRef.current = stageSize;
+  const widgetRectsRef = useRef(widgetRects);
+  widgetRectsRef.current = widgetRects;
   const shortcutPagesRef = useRef(shortcutPages);
   shortcutPagesRef.current = shortcutPages;
   const iconLayoutRef = useRef(iconLayout);
@@ -905,7 +921,13 @@ export function DesktopWorkspace({
         4,
         Math.min(stage.height - metrics.cellH - 4, drag.originY + dy),
       );
-      const targetCell = pixelToIconGrid(nextX, nextY, stage, currentSize);
+      const targetCell = pixelToIconGrid(
+        nextX,
+        nextY,
+        stage,
+        currentSize,
+        widgetRectsRef.current,
+      );
       setDraggedIcon({
         page: drag.page,
         x: Math.round(nextX),
@@ -932,9 +954,12 @@ export function DesktopWorkspace({
               current.targetCell,
               stageSizeRef.current,
               iconSizeRef.current,
+              widgetRectsRef.current,
             );
             setIconLayout(nextLayout);
             saveDesktopIconLayout(nextLayout);
+            setAutoArrangeIcons(false);
+            saveDesktopIconAutoArrange(false);
           }
           return null;
         });
@@ -954,6 +979,8 @@ export function DesktopWorkspace({
   const resetIconLayout = () => {
     setIconLayout({});
     saveDesktopIconLayout({});
+    setAutoArrangeIcons(true);
+    saveDesktopIconAutoArrange(true);
   };
 
   const updateIconSize = (nextSize: DesktopDisplaySize) => {
@@ -1092,6 +1119,7 @@ export function DesktopWorkspace({
             id: "desktop-auto-arrange",
             label: "Auto-arrange icons",
             icon: "grid",
+            checked: autoArrangeIcons,
             onSelect: resetIconLayout,
           },
           {
@@ -1262,6 +1290,7 @@ export function DesktopWorkspace({
             id: "shortcut-auto-arrange",
             label: "Auto-arrange icons",
             icon: "grid",
+            checked: autoArrangeIcons,
             separatorBefore: true,
             onSelect: resetIconLayout,
           },
@@ -1416,6 +1445,7 @@ export function DesktopWorkspace({
   }, [
     anyMinimized,
     anyVisible,
+    autoArrangeIcons,
     canSettings,
     contextMenu,
     customWallpaper,
@@ -1483,8 +1513,8 @@ export function DesktopWorkspace({
           <div
             aria-hidden="true"
             style={{
-              left: iconGridToPixel(draggedIcon.targetCell, iconSize).x,
-              top: iconGridToPixel(draggedIcon.targetCell, iconSize).y,
+              left: iconGridToPixel(draggedIcon.targetCell, iconSize, stageSize).x,
+              top: iconGridToPixel(draggedIcon.targetCell, iconSize, stageSize).y,
               width: iconMetrics.cellW,
               height: iconMetrics.cellH,
               zIndex: 1,
@@ -1502,7 +1532,7 @@ export function DesktopWorkspace({
           const gridPos = resolvedIconPositions[shortcut.id] ?? { col: 0, row: 0 };
           const px = isDragging
             ? { x: draggedIcon.x, y: draggedIcon.y }
-            : iconGridToPixel(gridPos, iconSize);
+            : iconGridToPixel(gridPos, iconSize, stageSize);
 
           return (
             <button
@@ -1513,7 +1543,7 @@ export function DesktopWorkspace({
                 if (event.button !== 0) return;
                 event.stopPropagation();
                 setSelectedShortcut(shortcut.id);
-                const base = iconGridToPixel(gridPos, iconSize);
+                const base = iconGridToPixel(gridPos, iconSize, stageSize);
                 iconDragRef.current = {
                   page: shortcut.id,
                   startX: event.clientX,
@@ -1552,7 +1582,7 @@ export function DesktopWorkspace({
               }}
               title={`${shortcut.label} (Double-click to open, drag to move)`}
               className={cn(
-                "group absolute flex flex-col items-center justify-start gap-1.5 rounded-lg border px-1.5 pt-2.5 pb-2 text-center outline-none focus-visible:border-ring",
+                "group absolute flex flex-col items-center justify-start gap-1 overflow-hidden rounded-lg border px-1.5 pt-1.5 pb-1 text-center outline-none focus-visible:border-ring",
                 isDragging
                   ? "border-primary/70 bg-card/85 shadow-xl backdrop-blur-md scale-105 opacity-95"
                   : selected
@@ -1596,12 +1626,12 @@ export function DesktopWorkspace({
               </span>
               <span
                 className={cn(
-                  "line-clamp-2 min-h-8 w-full pb-0.5 font-medium drop-shadow-[0_1px_1px_rgba(0,0,0,0.08)]",
+                  "line-clamp-2 min-h-0 w-full font-medium drop-shadow-[0_1px_1px_rgba(0,0,0,0.08)]",
                   iconSize === "small"
-                    ? "text-[10.5px] leading-[13px]"
+                    ? "text-[10.5px] leading-[14px]"
                     : iconSize === "large"
-                      ? "text-[13px] leading-[17px]"
-                      : "text-[11px] leading-[14px]",
+                      ? "text-[13px] leading-[18px]"
+                      : "text-[11px] leading-[15px]",
                 )}
               >
                 {shortcut.label}
@@ -1632,7 +1662,7 @@ export function DesktopWorkspace({
         {windows.length === 0 && !desktopTipDismissed && (
           <div
             role="status"
-            className="pointer-events-auto absolute bottom-4 left-1/2 z-[2] hidden -translate-x-1/2 items-center gap-2 rounded-full border border-border/50 bg-background/75 px-3.5 py-1.5 text-[11px] text-muted-foreground shadow-xs backdrop-blur-md sm:flex"
+            className="pointer-events-auto absolute bottom-2.5 left-1/2 z-[2] hidden -translate-x-1/2 items-center gap-2 rounded-full border border-border/50 bg-background/75 px-3.5 py-1.5 text-[11px] text-muted-foreground shadow-xs backdrop-blur-md sm:flex"
           >
             <Mdl2Icon name="info" className="size-3.5 shrink-0 translate-y-0 text-primary" />
             <span>
@@ -1648,23 +1678,6 @@ export function DesktopWorkspace({
             </button>
           </div>
         )}
-
-        {/* Subtle Company Watermark */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute right-5 bottom-4 flex items-center gap-2 rounded-lg border border-border/40 bg-background/50 px-3 py-1.5 text-xs text-muted-foreground backdrop-blur-xs"
-        >
-          {companyLogo && (
-            <img
-              src={companyLogo}
-              alt=""
-              className="size-4 rounded-[3px] object-contain"
-            />
-          )}
-          <span className="font-medium text-foreground/80">{companyName}</span>
-          <span>·</span>
-          <span>Desktop Mode</span>
-        </div>
 
         {/* Aero Snap Preview */}
         {snapPreviewBounds && (

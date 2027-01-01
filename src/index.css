@@ -634,8 +634,8 @@
 }
 
 .dashboard-quick-grid {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
   gap: 0.5rem;
 }
 
@@ -649,6 +649,12 @@
 
 .dashboard-activity-grid {
   grid-template-columns: minmax(0, 1fr);
+}
+
+@container (min-width: 1080px) {
+  .dashboard-overview-grid {
+    grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
+  }
 }
 
 @container (min-width: 480px) {

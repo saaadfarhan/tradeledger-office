@@ -24,7 +24,7 @@ export const DESKTOP_ICON_METRICS: Record<
 > = {
   small: { cellW: 78, cellH: 84 },
   medium: { cellW: 92, cellH: 98 },
-  large: { cellW: 102, cellH: 108 },
+  large: { cellW: 100, cellH: 102 },
 };
 
 export const DESKTOP_DISPLAY_METRICS: Record<
@@ -261,32 +261,73 @@ export function sanitizeDesktopSnapshot(
   return { windows, activePage };
 }
 
+export interface DesktopIconObstacle {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export function getIconGridSteps(
+  stage: StageSize,
+  size: DesktopIconSize = "medium",
+): { maxCols: number; maxRows: number; stepX: number; stepY: number } {
+  const { cellW, cellH } = DESKTOP_ICON_METRICS[size];
+  const minStepX = cellW + DESKTOP_ICON_GAP;
+  const minStepY = cellH + DESKTOP_ICON_GAP;
+  const maxCols = Math.max(
+    1,
+    Math.floor((stage.width - DESKTOP_ICON_PAD * 2 + DESKTOP_ICON_GAP) / minStepX),
+  );
+  const maxRows = Math.max(
+    1,
+    Math.floor((stage.height - DESKTOP_ICON_PAD * 2 + DESKTOP_ICON_GAP) / minStepY),
+  );
+  const stepY =
+    maxRows > 1
+      ? Math.max(minStepY, (stage.height - DESKTOP_ICON_PAD * 2 - cellH) / (maxRows - 1))
+      : minStepY;
+  return { maxCols, maxRows, stepX: minStepX, stepY };
+}
+
 export function getIconGridBounds(
   stage: StageSize,
   size: DesktopIconSize = "medium",
 ): { maxCols: number; maxRows: number } {
-  const { cellW, cellH } = DESKTOP_ICON_METRICS[size];
-  const stepX = cellW + DESKTOP_ICON_GAP;
-  const stepY = cellH + DESKTOP_ICON_GAP;
-  const maxCols = Math.max(
-    1,
-    Math.floor((stage.width - DESKTOP_ICON_PAD * 2 + DESKTOP_ICON_GAP) / stepX),
-  );
-  const maxRows = Math.max(
-    1,
-    Math.floor((stage.height - DESKTOP_ICON_PAD * 2 + DESKTOP_ICON_GAP) / stepY),
-  );
+  const { maxCols, maxRows } = getIconGridSteps(stage, size);
   return { maxCols, maxRows };
+}
+
+function iconCellBlocked(
+  col: number,
+  row: number,
+  size: DesktopIconSize,
+  stepX: number,
+  stepY: number,
+  obstacles: DesktopIconObstacle[],
+): boolean {
+  if (!obstacles.length) return false;
+  const { cellW, cellH } = DESKTOP_ICON_METRICS[size];
+  const x = DESKTOP_ICON_PAD + col * stepX;
+  const y = DESKTOP_ICON_PAD + row * stepY;
+  return obstacles.some(
+    (obstacle) =>
+      x < obstacle.x + obstacle.width &&
+      x + cellW > obstacle.x &&
+      y < obstacle.y + obstacle.height &&
+      y + cellH > obstacle.y,
+  );
 }
 
 export function iconGridToPixel(
   pos: DesktopIconPosition,
   size: DesktopIconSize = "medium",
+  stage: StageSize = { width: 1280, height: 720 },
 ): { x: number; y: number } {
-  const { cellW, cellH } = DESKTOP_ICON_METRICS[size];
+  const { stepX, stepY } = getIconGridSteps(stage, size);
   return {
-    x: DESKTOP_ICON_PAD + pos.col * (cellW + DESKTOP_ICON_GAP),
-    y: DESKTOP_ICON_PAD + pos.row * (cellH + DESKTOP_ICON_GAP),
+    x: Math.round(DESKTOP_ICON_PAD + pos.col * stepX),
+    y: Math.round(DESKTOP_ICON_PAD + pos.row * stepY),
   };
 }
 
@@ -295,11 +336,9 @@ export function pixelToIconGrid(
   y: number,
   stage: StageSize,
   size: DesktopIconSize = "medium",
+  obstacles: DesktopIconObstacle[] = [],
 ): DesktopIconPosition {
-  const { maxCols, maxRows } = getIconGridBounds(stage, size);
-  const { cellW, cellH } = DESKTOP_ICON_METRICS[size];
-  const stepX = cellW + DESKTOP_ICON_GAP;
-  const stepY = cellH + DESKTOP_ICON_GAP;
+  const { maxCols, maxRows, stepX, stepY } = getIconGridSteps(stage, size);
   const col = Math.max(
     0,
     Math.min(maxCols - 1, Math.round((x - DESKTOP_ICON_PAD) / stepX)),
@@ -308,7 +347,27 @@ export function pixelToIconGrid(
     0,
     Math.min(maxRows - 1, Math.round((y - DESKTOP_ICON_PAD) / stepY)),
   );
-  return { col, row };
+  if (!iconCellBlocked(col, row, size, stepX, stepY, obstacles)) {
+    return { col, row };
+  }
+
+  let best = { col, row };
+  let bestDistance = Number.POSITIVE_INFINITY;
+  for (let searchCol = 0; searchCol < maxCols; searchCol++) {
+    for (let searchRow = 0; searchRow < maxRows; searchRow++) {
+      if (iconCellBlocked(searchCol, searchRow, size, stepX, stepY, obstacles)) {
+        continue;
+      }
+      const cellX = DESKTOP_ICON_PAD + searchCol * stepX;
+      const cellY = DESKTOP_ICON_PAD + searchRow * stepY;
+      const distance = (cellX - x) ** 2 + (cellY - y) ** 2;
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        best = { col: searchCol, row: searchRow };
+      }
+    }
+  }
+  return best;
 }
 
 /**
@@ -320,10 +379,17 @@ export function resolveIconGridPositions(
   saved: DesktopIconLayout,
   stage: StageSize,
   size: DesktopIconSize = "medium",
+  obstacles: DesktopIconObstacle[] = [],
 ): Record<Page, DesktopIconPosition> {
-  const { maxCols, maxRows } = getIconGridBounds(stage, size);
+  const { maxCols, maxRows, stepX, stepY } = getIconGridSteps(stage, size);
   const occupied = new Set<string>();
   const result = {} as Record<Page, DesktopIconPosition>;
+  const isBlocked = (col: number, row: number) =>
+    col >= 0 &&
+    col < maxCols &&
+    row >= 0 &&
+    row < maxRows &&
+    iconCellBlocked(col, row, size, stepX, stepY, obstacles);
 
   for (const page of pages) {
     const pos = saved[page];
@@ -337,7 +403,7 @@ export function resolveIconGridPositions(
       const col = Math.max(0, Math.min(maxCols - 1, Math.round(pos.col)));
       const row = Math.max(0, Math.min(maxRows - 1, Math.round(pos.row)));
       const key = `${col}:${row}`;
-      if (!occupied.has(key)) {
+      if (!occupied.has(key) && !isBlocked(col, row)) {
         occupied.add(key);
         result[page] = { col, row };
       }
@@ -348,7 +414,7 @@ export function resolveIconGridPositions(
   let cursorRow = 0;
   for (const page of pages) {
     if (result[page]) continue;
-    while (occupied.has(`${cursorCol}:${cursorRow}`)) {
+    while (occupied.has(`${cursorCol}:${cursorRow}`) || isBlocked(cursorCol, cursorRow)) {
       cursorRow += 1;
       if (cursorRow >= maxRows) {
         cursorRow = 0;
@@ -372,8 +438,9 @@ export function moveIconInGrid(
   targetCell: DesktopIconPosition,
   stage: StageSize,
   size: DesktopIconSize = "medium",
+  obstacles: DesktopIconObstacle[] = [],
 ): DesktopIconLayout {
-  const resolved = resolveIconGridPositions(pages, saved, stage, size);
+  const resolved = resolveIconGridPositions(pages, saved, stage, size, obstacles);
   const fromCell = resolved[page];
   const occupant = pages.find(
     (other) =>

@@ -302,7 +302,7 @@ export function DashboardPage({
       ? "unpaid"
       : "stock";
   return (
-    <section className="win10-page dashboard-page flex flex-col gap-6">
+    <section className="win10-page dashboard-page flex flex-col gap-4">
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div className="min-w-0">
           <p className="text-xs font-medium text-muted-foreground">{localDate} · {localTime}</p>
@@ -313,8 +313,8 @@ export function DashboardPage({
           Customize home
         </Button>
       </header>
-      <div className="dashboard-overview-grid grid items-stretch gap-5">
-      <section aria-labelledby="start-work-heading" className="dashboard-quick-section min-w-0 space-y-2">
+      <div className="dashboard-overview-grid grid items-stretch gap-4">
+      <section aria-labelledby="start-work-heading" className="dashboard-quick-section flex min-w-0 flex-col gap-1.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 id="start-work-heading" className="text-sm font-semibold text-foreground">Quick actions</h2>
           {visibleTasks.length > 6 && (
@@ -325,7 +325,7 @@ export function DashboardPage({
         </div>
         <div className="dashboard-quick-grid">
         {displayedTasks.map(({ page, label, icon }) => (
-            <Button key={page} draggable data-nav-page={page} data-nav-label={label} variant="outline" className="group h-10 min-h-10 w-auto max-w-full justify-start gap-2.5 rounded-lg border-border bg-card px-3 py-1.5 text-left shadow-xs transition-colors hover:bg-muted/50" onDragStart={(event) => event.dataTransfer.setData("text/plain", page)} onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); setPinnedTasks((current) => reorder(current, event.dataTransfer.getData("text/plain"), page)); }} onClick={() => page === "reports" ? setReportSelectorOpen(true) : onNavigate(page)}>
+            <Button key={page} draggable data-nav-page={page} data-nav-label={label} variant="outline" className="group h-9 min-h-9 w-auto max-w-full justify-start gap-2.5 rounded-lg border-border bg-card px-3 py-1.5 text-left transition-colors hover:bg-muted/50" onDragStart={(event) => event.dataTransfer.setData("text/plain", page)} onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); setPinnedTasks((current) => reorder(current, event.dataTransfer.getData("text/plain"), page)); }} onClick={() => page === "reports" ? setReportSelectorOpen(true) : onNavigate(page)}>
               <span className="grid size-6 shrink-0 place-items-center rounded-md bg-primary/10 text-primary"><Mdl2Icon name={icon} className="size-3.5" /></span>
               <span className="whitespace-nowrap text-sm font-semibold leading-tight text-foreground">{label}</span>
               <Mdl2Icon name="chevronRight" className="size-4 shrink-0 text-muted-foreground" />
@@ -360,7 +360,7 @@ export function DashboardPage({
           />
         </DialogContent>
       </Dialog>
-      <section aria-labelledby="office-summary-heading" className="dashboard-values min-w-0 space-y-2">
+      <section aria-labelledby="office-summary-heading" className="dashboard-values flex min-w-0 flex-col gap-1.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 id="office-summary-heading" className="text-sm font-semibold text-foreground">Office snapshot</h2>
         {visibleSnapshot.length > 4 && (
@@ -376,7 +376,7 @@ export function DashboardPage({
             type="button"
             draggable
             onClick={() => targetPage && onNavigate(targetPage)}
-            className="dashboard-summary-item flex min-h-20 min-w-0 cursor-pointer flex-col justify-between gap-1.5 rounded-lg border border-border bg-card p-3 text-left shadow-xs transition-colors hover:border-foreground/25 hover:bg-muted/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="dashboard-summary-item flex min-h-20 min-w-0 cursor-pointer flex-col justify-between gap-1.5 rounded-lg border border-border/70 bg-card p-3 text-left transition-colors hover:border-foreground/25 hover:bg-muted/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             onDragStart={(event) => event.dataTransfer.setData("text/plain", `snapshot:${id}`)}
             onDragOver={(event) => event.preventDefault()}
             onDrop={(event) => {
@@ -439,7 +439,7 @@ export function DashboardPage({
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      <section aria-label="Activity and action queue" className="dashboard-activity-grid grid items-stretch gap-5">
+      <section aria-label="Activity and action queue" className="dashboard-activity-grid grid items-stretch gap-4">
       {(allowedPages.includes("sale") || allowedPages.includes("purchase")) && <Card className="h-full">
         <CardHeader><CardTitle className="text-base">{allowedPages.includes("sale") && allowedPages.includes("purchase") ? "Sales and purchases" : allowedPages.includes("sale") ? "Sales activity" : "Purchase activity"} · last 7 days</CardTitle><CardDescription>Daily totals from posted challans.</CardDescription></CardHeader>
         <CardContent className="flex flex-1 flex-col">
