@@ -1,6 +1,6 @@
 # TradeLedger Office
 
-TradeLedger Office v0.3.1 - Simplified Mode is a desktop application for office operations and simple Udhaar tracking, including company accounts, inventory, challans, vouchers, cheques, and reports. Cash and bank accounts are maintained in the Chart of Accounts. It is not a full accounting suite.
+TradeLedger Office v0.2.9 - Simplified Mode is a desktop application for office operations and simple Udhaar tracking, including company accounts, inventory, challans, vouchers, cheques, and reports. Cash and bank accounts are maintained in the Chart of Accounts. It is not a full accounting suite.
 
 The current desktop runtime is Tauri 2. The interface uses React, TypeScript, Vite, and Tailwind CSS, with a Rust and SQLite backend. A legacy Java Swing implementation is kept under [`java-app/`](java-app/).
 
@@ -107,7 +107,7 @@ Tag releases should match the version in `package.json` and `src-tauri/tauri.con
 
 ## Project status and limits
 
-### Version 0.3.1: Simplified Mode — Office Operations + Simple Udhaar
+### Version 0.2.9: Simplified Mode — Office Operations + Simple Udhaar
 
 The office workflow is **Challan → Simple Payment / Receipt → Cheque Record**. Saving a challan records its stock movement and party details only; no voucher is created automatically. Payment and Receipt are simple voucher entries, with no bill selection or per-bill partial/paid status. Cheque status changes update the cheque record only and do not reverse payment records or modify challans.
 

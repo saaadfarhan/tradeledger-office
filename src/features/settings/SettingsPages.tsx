@@ -608,7 +608,7 @@ export function ManualPage() {
             </li>
           </ol>
           <p className={note}>
-            TradeLedger Office v0.3.1 Simplified Mode supports Office
+            TradeLedger Office v0.2.9 Simplified Mode supports Office
             Operations + Simple Udhaar; it is not a full accounting suite.
             Review report meaning and totals against authorized office records
             before official use.
