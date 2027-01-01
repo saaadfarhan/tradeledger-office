@@ -123,12 +123,14 @@ import {
   readAccentColor,
   readContrastMode,
   readDirection,
+  readSimpleMode,
   readTextScale,
   readThemeMode,
   resolveThemeMode,
   saveAccentColor,
   saveContrastMode,
   saveDirection,
+  saveSimpleMode,
   saveTextScale,
   saveThemeMode,
   subscribeSystemPreferences,
@@ -446,6 +448,7 @@ export function App() {
   const [wallpaperAccent, setWallpaperAccent] = useState<string | null>(null);
   const [textScale, setTextScale] = useState<TextScale>(readTextScale);
   const [direction] = useState<Direction>(readDirection);
+  const [simpleMode, setSimpleMode] = useState(readSimpleMode);
   const [desktopMode, setDesktopModeState] = useState<boolean>(readDesktopMode);
   const [desktopStartMenuOpen, setDesktopStartMenuOpen] = useState(false);
   const { fullscreen: appFullscreen } = useTauriWindowState();
@@ -764,12 +767,14 @@ export function App() {
       effectiveAccentColor,
       textScale,
       direction,
+      simpleMode,
     );
     saveThemeMode(themeMode);
     saveContrastMode(contrastMode);
     saveAccentColor(accentColor);
     saveTextScale(textScale);
     saveDirection(direction);
+    saveSimpleMode(simpleMode);
   }, [
     themeMode,
     contrastMode,
@@ -777,6 +782,7 @@ export function App() {
     effectiveAccentColor,
     textScale,
     direction,
+    simpleMode,
     systemRevision,
   ]);
 
@@ -3310,6 +3316,8 @@ export function App() {
                   onTextScaleChange={setTextScale}
                   desktopMode={desktopMode}
                   onDesktopModeChange={setDesktopMode}
+                  simpleMode={simpleMode}
+                  onSimpleModeChange={setSimpleMode}
                 />
               )}
               {targetPage === "manual" && <ManualPage />}
@@ -3411,6 +3419,23 @@ export function App() {
               }
               right={
                 <div className="flex items-center gap-1">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    aria-pressed={simpleMode}
+                    aria-label="Simple mode"
+                    title={
+                      simpleMode
+                        ? "Turn off simple mode"
+                        : "Turn on simple mode to reduce motion"
+                    }
+                    onClick={() => setSimpleMode((enabled) => !enabled)}
+                    className="h-7 gap-1.5 px-2 text-xs"
+                  >
+                    <Mdl2Icon name="view" className="size-3.5" />
+                    <span className="hidden md:inline">Simple</span>
+                  </Button>
                   <Button
                     type="button"
                     variant="ghost"

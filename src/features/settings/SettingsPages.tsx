@@ -53,6 +53,8 @@ export function SettingsPage({
   onTextScaleChange,
   desktopMode,
   onDesktopModeChange,
+  simpleMode,
+  onSimpleModeChange,
 }: {
   themeMode: ThemeMode;
   onThemeModeChange: (mode: ThemeMode) => void;
@@ -65,6 +67,8 @@ export function SettingsPage({
   onTextScaleChange: (scale: TextScale) => void;
   desktopMode: boolean;
   onDesktopModeChange: (enabled: boolean) => void;
+  simpleMode: boolean;
+  onSimpleModeChange: (enabled: boolean) => void;
 }) {
   const [pageSize, setPageSize] = useState(readTablePageSize);
   const [customWallpaper, setCustomWallpaper] = useState<string | null>(readDesktopWallpaper);
@@ -163,6 +167,30 @@ export function SettingsPage({
                 Desktop
               </Button>
             </div>
+          </div>
+
+          <div className="flex flex-col justify-between gap-4 rounded-lg border border-border bg-card p-4 shadow-xs sm:flex-row sm:items-center">
+            <div className="flex min-w-0 items-start gap-3.5">
+              <span aria-hidden="true" className="grid size-9 shrink-0 place-items-center rounded-md bg-muted text-foreground">
+                <Mdl2Icon name="view" />
+              </span>
+              <div className="min-w-0">
+                <p id="settings-simple-mode" className="text-sm font-semibold text-foreground">Simple mode</p>
+                <p className="text-xs text-muted-foreground">
+                  Reduces motion and transitions throughout the app. All pages, actions, and data remain available.
+                </p>
+              </div>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant={simpleMode ? "default" : "outline"}
+              aria-labelledby="settings-simple-mode"
+              aria-pressed={simpleMode}
+              onClick={() => onSimpleModeChange(!simpleMode)}
+            >
+              {simpleMode ? "On" : "Off"}
+            </Button>
           </div>
 
           {/* Desktop Wallpaper */}

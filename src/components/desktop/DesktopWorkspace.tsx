@@ -1628,10 +1628,10 @@ export function DesktopWorkspace({
                 className={cn(
                   "line-clamp-2 min-h-0 w-full font-medium drop-shadow-[0_1px_1px_rgba(0,0,0,0.08)]",
                   iconSize === "small"
-                    ? "text-[10.5px] leading-[14px]"
+                    ? "text-[10.5px] leading-[15px]"
                     : iconSize === "large"
-                      ? "text-[13px] leading-[18px]"
-                      : "text-[11px] leading-[15px]",
+                      ? "text-[13px] leading-[19px]"
+                      : "text-[11px] leading-[16px]",
                 )}
               >
                 {shortcut.label}

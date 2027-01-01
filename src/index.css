@@ -156,6 +156,15 @@
   --sidebar-muted-foreground: #5f5f5f;
 }
 
+:root[data-simple-mode="true"] *,
+:root[data-simple-mode="true"] *::before,
+:root[data-simple-mode="true"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  scroll-behavior: auto !important;
+  transition-duration: 0.01ms !important;
+}
+
 /* Windows 10 light high contrast: pure black text and strong borders. */
 .hc {
   color-scheme: light;
