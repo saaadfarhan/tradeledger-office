@@ -314,6 +314,15 @@ export type OfficeBridge = {
       username: string;
       password: string;
     }) => Promise<OfficeSession>;
+    getAutoLoginCredential: (
+      connectionScope: string,
+    ) => Promise<{ username: string; password: string } | null>;
+    storeAutoLoginCredential: (value: {
+      connectionScope: string;
+      username: string;
+      password: string;
+    }) => Promise<void>;
+    clearAutoLoginCredential: (connectionScope: string) => Promise<void>;
     logout: () => Promise<void>;
     onSessionExpired?: (callback: () => void) => () => void;
   };

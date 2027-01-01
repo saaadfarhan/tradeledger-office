@@ -108,3 +108,28 @@ export function buildWhatsAppShareMessage(content: WhatsAppShareContent) {
 export function buildWhatsAppWebUrl(message: string) {
   return `${WHATSAPP_WEB_SHARE_BASE_URL}${encodeURIComponent(message)}`;
 }
+
+export function buildShareFileUrl(filePath: string) {
+  const trimmed = filePath.trim();
+  if (!trimmed) return "";
+  if (/^https?:\/\//i.test(trimmed) || /^file:/i.test(trimmed)) return trimmed;
+
+  const normalized = trimmed.replace(/\\/g, "/");
+  const encodedPath = normalized
+    .split("/")
+    .map((segment) => encodeURIComponent(segment))
+    .join("/");
+
+  if (/^[A-Za-z]:\//.test(normalized)) {
+    const drive = normalized.slice(0, 2);
+    const remainder = normalized.slice(3)
+      .split("/")
+      .map((segment) => encodeURIComponent(segment))
+      .join("/");
+    return `file:///${drive}/${remainder}`;
+  }
+  if (normalized.startsWith("//")) {
+    return `file:${encodedPath}`;
+  }
+  return `file://${encodedPath.startsWith("/") ? "" : "/"}${encodedPath}`;
+}

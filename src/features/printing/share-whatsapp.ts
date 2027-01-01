@@ -1,11 +1,21 @@
 import { officeBridge } from "@/api/officeBridge";
-import { invoke as invokeNative } from "@tauri-apps/api/core";
+import { shareFile } from "@choochmeque/tauri-plugin-sharekit-api";
 import { toast } from "sonner";
 import {
+  buildShareFileUrl,
   buildWhatsAppShareMessage,
   buildWhatsAppWebUrl,
   type WhatsAppShareContent,
 } from "@/lib/whatsapp-share";
+
+export async function shareNativePdf(filePath: string, title: string) {
+  const fileUrl = buildShareFileUrl(filePath);
+  if (!fileUrl) throw new Error("Could not create a PDF share URL");
+  await shareFile(fileUrl, {
+    mimeType: "application/pdf",
+    title,
+  });
+}
 
 export async function shareToWhatsAppWeb(content: WhatsAppShareContent) {
   try {
@@ -51,13 +61,10 @@ export async function shareWhatsAppDocument(content: WhatsAppShareContent) {
   try {
     const result = await officeBridge.reports.exportPdf(fileName, false, text, true);
     if (!result.canceled && result.path) {
-      await invokeNative("plugin:sharekit|share_file", {
-        url: result.path,
-        mimeType: "application/pdf",
-        title,
-      });
+      await shareNativePdf(result.path, title);
     }
   } catch (error) {
+    await shareToWhatsAppWeb(content).catch(() => undefined);
     toast.error(error instanceof Error ? error.message : "Could not share PDF");
   }
 }

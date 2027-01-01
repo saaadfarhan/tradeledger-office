@@ -299,7 +299,7 @@ export function TitleBar({
           data-tauri-drag-region
           src={iconSrc || "/tradeledger-logo.svg"}
           alt=""
-          className="size-4 shrink-0 rounded-[3px] object-contain"
+          className="size-4 shrink-0 rounded-[3px] object-contain dark:bg-white"
         />
         <span
           data-tauri-drag-region

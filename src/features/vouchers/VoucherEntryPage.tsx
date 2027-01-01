@@ -1028,6 +1028,7 @@ export function VoucherEntryPage({
                   ariaLabel="Filter saved entries by cheque ID"
                   value={entryChequeFilter}
                   onChange={setEntryChequeFilter}
+                  searchable
                   options={cheques.map((cheque) => ({
                     value: cheque.number,
                     label: cheque.number,

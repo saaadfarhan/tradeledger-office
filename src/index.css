@@ -157,15 +157,6 @@
   --sidebar-muted-foreground: #5f5f5f;
 }
 
-:root[data-simple-mode="true"] *,
-:root[data-simple-mode="true"] *::before,
-:root[data-simple-mode="true"] *::after {
-  animation-duration: 0.01ms !important;
-  animation-iteration-count: 1 !important;
-  scroll-behavior: auto !important;
-  transition-duration: 0.01ms !important;
-}
-
 /* Windows 10 light high contrast: pure black text and strong borders. */
 .hc {
   color-scheme: light;
@@ -867,6 +858,7 @@
   max-width: 24mm;
   height: auto;
   max-height: 22mm;
+  background-color: #fff;
   object-fit: contain;
   filter: grayscale(1);
 }
@@ -1961,20 +1953,8 @@ section.print-report-summary.print-report-summary-purchase-profit dl div {
   }
 }
 
-.desktop-wallpaper {
-  background-color: var(--canvas);
-  background-image:
-    radial-gradient(circle at 18% 22%, color-mix(in srgb, var(--primary) 16%, transparent), transparent 48%),
-    radial-gradient(circle at 82% 76%, color-mix(in srgb, var(--primary) 12%, transparent), transparent 52%),
-    linear-gradient(135deg, color-mix(in srgb, var(--primary) 5%, var(--canvas)) 0%, var(--canvas) 55%, color-mix(in srgb, var(--muted) 55%, var(--canvas)) 100%);
-}
-
 /* Windows high contrast / forced colors: defer to the system palette. */
 @media (forced-colors: active) {
-  .desktop-wallpaper {
-    background-image: none;
-    background-color: Canvas;
-  }
   :root {
     --border: CanvasText;
     --input: CanvasText;

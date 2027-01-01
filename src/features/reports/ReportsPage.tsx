@@ -1,5 +1,4 @@
 import { officeBridge } from "@/api/officeBridge";
-import { invoke as invokeNative } from "@tauri-apps/api/core";
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -47,7 +46,7 @@ import {
   PrintPreviewDialog,
 } from "@/features/printing/PrintDocument";
 import { requestPrint } from "@/features/printing/request-print";
-import { shareToWhatsAppWeb } from "@/features/printing/share-whatsapp";
+import { shareNativePdf, shareToWhatsAppWeb } from "@/features/printing/share-whatsapp";
 import { buildSalesProfitabilityRows } from "@/lib/sales-profitability.ts";
 import { buildPaymentExpenseBreakdown } from "@/lib/payment-expenses.ts";
 import { buildFifoCostOfSales } from "@/lib/inventory-profit.ts";
@@ -2817,8 +2816,16 @@ export function ReportsPage({
           const content = [reportName, appliedFilters.join(" | "), columns.join(" | "), ...pdfRows.map((row) => columns.map((column) => String(row[column] ?? "")).join(" | "))].join("\n");
           const result = await officeBridge.reports.exportPdf(reportName.toLowerCase().replaceAll(/[^a-z0-9]+/g, "-"), false, content, true);
           if (result.canceled || !result.path) return;
-          await invokeNative("plugin:sharekit|share_file", { url: result.path, mimeType: "application/pdf", title: displayReportName(reportName) });
+          await shareNativePdf(result.path, displayReportName(reportName));
         } catch (error) {
+          await shareToWhatsAppWeb({
+            company,
+            title: displayReportName(reportName),
+            subtitle: printSubtitle || undefined,
+            columns: printableColumns,
+            rows: printRows,
+            reportFilters: reportPrintFilters,
+          });
           toast.error(error instanceof Error ? error.message : "Could not share report PDF");
         } finally {
           setPdfExporting(false);

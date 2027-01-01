@@ -11,6 +11,7 @@ const LOCAL_TAURI_COMMANDS = new Set([
   "connection:invoke-remote", "device:import-credential", "company:path-for-file",
   "app:quit", "app:can-open-devtools", "app:open-external-url", "app:menu-action",
   "auth:download-bootstrap-request", "auth:authorize-bootstrap",
+  "auth:auto-login:get", "auth:auto-login:store", "auth:auto-login:clear",
   "reports:export-pdf", "reports:export-excel",
   "reports:export-csv", "theme:wallpaper",
   "database:choose-backup-directory", "database:export", "database:open-backups", "database:restore",
@@ -120,6 +121,9 @@ function makeForwarder(methodName: string): BridgeMethod {
       if (methodName === "reports.exportExcel") return invoke("reports:export-excel", { fileName: args[0], title: args[1], subtitle: args[2], columns: args[3], rows: args[4] });
       if (methodName === "auth.login") return invoke("auth:login", { value: args[0] });
       if (methodName === "auth.status") return invoke("auth:status");
+      if (methodName === "auth.getAutoLoginCredential") return invoke("auth:auto-login:get", { value: { connectionScope: args[0] } });
+      if (methodName === "auth.storeAutoLoginCredential") return invoke("auth:auto-login:store", { value: args[0] });
+      if (methodName === "auth.clearAutoLoginCredential") return invoke<void>("auth:auto-login:clear", { value: { connectionScope: args[0] } });
       if (methodName === "auth.downloadBootstrapRequest") return invoke("auth:download-bootstrap-request", { value: args[0] });
       if (methodName === "auth.authorizeBootstrap") return invoke("auth:authorize-bootstrap", { value: args[0] });
       if (methodName === "auth.setup") return invoke("auth:setup", { value: args[0] });

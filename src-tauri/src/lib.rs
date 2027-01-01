@@ -779,6 +779,46 @@ fn verify_bootstrap_grant(g:&serde_json::Value,r:&BootstrapRequest,now:u64)->boo
 fn encrypt_approval(key:&SigningKey,plain:&[u8])->Result<Vec<u8>,String>{let cipher=XChaCha20Poly1305::new_from_slice(key.as_bytes()).map_err(|e|e.to_string())?;let mut nonce=[0u8;24];rand::thread_rng().fill_bytes(&mut nonce);let mut out=nonce.to_vec();out.extend(cipher.encrypt(XNonce::from_slice(&nonce),plain).map_err(|e|e.to_string())?);Ok(out)}
 fn decrypt_approval(key:&SigningKey,data:&[u8])->Result<Vec<u8>,String>{if data.len()<24{return Err("Saved installation approval is invalid".into())}let cipher=XChaCha20Poly1305::new_from_slice(key.as_bytes()).map_err(|e|e.to_string())?;cipher.decrypt(XNonce::from_slice(&data[..24]),&data[24..]).map_err(|_|"Saved installation approval cannot be opened".to_string())}
 fn bootstrap_status(app:&tauri::AppHandle)->Result<InstallationApprovalStatus,String>{let (request,key)=bootstrap_identity(app)?;let path=bootstrap_approval_path(app)?;let mut authorized=false;let mut username=None;if path.exists(){let bytes=std::fs::read(path).map_err(|e|e.to_string())?;let value:serde_json::Value=serde_json::from_slice(&decrypt_approval(&key,&bytes)?).map_err(|e|e.to_string())?;let accepted=value["acceptedAt"].as_u64().unwrap_or(0);let saved:BootstrapRequest=serde_json::from_value(value["request"].clone()).unwrap_or(request.clone());if saved.request_id==request.request_id&&saved.installation_public_key==request.installation_public_key&&accepted<=now_ms()+300_000&&verify_bootstrap_grant(&value["grant"],&saved,accepted){authorized=true;username=saved.first_admin_username;}} Ok(InstallationApprovalStatus{authorized,request:Some(request),authorized_first_admin_username:username,error:None})}
+#[derive(Serialize,Deserialize)]
+#[serde(rename_all="camelCase")]
+struct AutoLoginCredential { username:String, password:String }
+fn auto_login_keyring_entry(connection_scope:&str)->Result<keyring::Entry,String>{
+  let scope=connection_scope.trim();
+  if scope.is_empty()||scope.len()>1024{return Err("Auto-login connection scope is invalid".into())}
+  let account=format!("auto-login:{}",hex::encode(sha2::Sha256::digest(scope.as_bytes())));
+  keyring::Entry::new("TradeLedger",&account).map_err(|error|format!("Secure OS credential storage is unavailable: {error}"))
+}
+#[tauri::command(rename="auth:auto-login:get")]
+fn auth_auto_login_get(value:serde_json::Value)->Result<Option<AutoLoginCredential>,String>{
+  let scope=json_string(&value,"connectionScope","");
+  let entry=auto_login_keyring_entry(&scope)?;
+  match entry.get_password(){
+    Ok(saved)=>serde_json::from_str(&saved).map(Some).map_err(|_|"Saved auto-login credential is invalid".into()),
+    Err(keyring::Error::NoEntry)=>Ok(None),
+    Err(error)=>Err(format!("Could not read the saved auto-login credential: {error}")),
+  }
+}
+#[tauri::command(rename="auth:auto-login:store")]
+fn auth_auto_login_store(value:serde_json::Value,state:tauri::State<'_,AuthState>,remote:tauri::State<'_,RemoteAuthState>)->Result<(),String>{
+  let credential:AutoLoginCredential=serde_json::from_value(value.clone()).map_err(|error|format!("Auto-login credential is invalid: {error}"))?;
+  let username=credential.username.trim();
+  if username.is_empty()||credential.password.is_empty(){return Err("Enter the account password before enabling automatic sign-in".into())}
+  let local_session=state.0.lock().map_err(|error|error.to_string())?.session.as_ref().is_some_and(|session|session.username==username);
+  let remote_session=remote.token.lock().map_err(|error|error.to_string())?.is_some();
+  if !local_session&&!remote_session{return Err("Sign in before enabling automatic sign-in".into())}
+  let scope=json_string(&value,"connectionScope","");
+  let entry=auto_login_keyring_entry(&scope)?;
+  let saved=serde_json::to_string(&AutoLoginCredential{username:username.to_owned(),password:credential.password}).map_err(|error|error.to_string())?;
+  entry.set_password(&saved).map_err(|error|format!("Could not save the auto-login credential in secure OS storage: {error}"))
+}
+#[tauri::command(rename="auth:auto-login:clear")]
+fn auth_auto_login_clear(value:serde_json::Value)->Result<(),String>{
+  let scope=json_string(&value,"connectionScope","");
+  match auto_login_keyring_entry(&scope)?.delete_credential(){
+    Ok(())|Err(keyring::Error::NoEntry)=>Ok(()),
+    Err(error)=>Err(format!("Could not remove the saved auto-login credential: {error}")),
+  }
+}
 #[tauri::command(rename="auth:status")]
 fn auth_status(app:tauri::AppHandle,db:tauri::State<'_,OfficeDb>,state:tauri::State<'_,AuthState>)->Result<serde_json::Value,String>{let local=bootstrap_status(&app)?;let conn=db.0.lock().map_err(|e|e.to_string())?;let has_users:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM users)",[],|r|r.get(0)).map_err(|e|e.to_string())?;let has_company:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM company_profile WHERE id=1 AND name!='')",[],|r|r.get(0)).map_err(|e|e.to_string())?;let has_admin:bool=conn.query_row("SELECT admin_tools_password_hash!='' FROM app_security WHERE id=1",[],|r|r.get(0)).map_err(|e|e.to_string())?;let profile=if local.authorized{conn.query_row("SELECT name,address,phone,fiscal_year,'' FROM company_profile WHERE id=1",[],|r|Ok(CompanyProfile{name:r.get(0)?,address:r.get(1)?,phone:r.get(2)?,fiscal_year:r.get(3)?,logo_path:r.get(4)?})).optional().map_err(|e|e.to_string())?}else{None};drop(conn);let auth=state.0.lock().map_err(|e|e.to_string())?;let session=auth.session.clone().filter(|_|local.authorized);let admin_tools_unlocked_until=session.as_ref().and_then(|session|active_admin_unlock_expiry(&auth,&session.username,now_ms()));Ok(serde_json::json!({"hasUsers":has_users,"hasCompanyProfile":local.authorized&&has_company,"hasAdminToolsPassword":has_admin,"adminToolsUnlockedUntil":admin_tools_unlocked_until,"companyProfile":profile,"session":session,"localInstallation":local}))}
 #[tauri::command(rename="auth:download-bootstrap-request")]
@@ -2600,13 +2640,25 @@ fn app_can_open_dev_tools() -> bool {
 #[tauri::command(rename = "app:open-external-url")]
 fn app_open_external_url(url: String, app: tauri::AppHandle) -> Result<(), String> {
   let parsed = url::Url::parse(url.trim()).map_err(|_| "External link is invalid")?;
-  if parsed.scheme() != "https" || parsed.host_str() != Some("web.whatsapp.com") {
-    return Err("Only WhatsApp Web links can be opened".into());
+  let whatsapp_link = parsed.host_str() == Some("web.whatsapp.com");
+  let release_link = parsed.host_str() == Some("github.com")
+    && parsed.path_segments().is_some_and(|mut segments| {
+      segments.next() == Some("saaadfarhan")
+        && segments.next() == Some("tradeledger-office")
+        && segments.next() == Some("releases")
+        && segments.next() == Some("tag")
+        && segments.next().is_some()
+        && segments.next().is_none()
+    })
+    && parsed.query().is_none()
+    && parsed.fragment().is_none();
+  if parsed.scheme() != "https" || (!whatsapp_link && !release_link) {
+    return Err("Only WhatsApp Web and TradeLedger Office release links can be opened".into());
   }
   app
     .opener()
     .open_url(parsed.as_str(), None::<&str>)
-    .map_err(|error| format!("Could not open WhatsApp Web: {error}"))
+    .map_err(|error| format!("Could not open the external link: {error}"))
 }
 
 #[derive(Serialize)]
@@ -2931,6 +2983,8 @@ fn security_configure_admin_tools_password(value:serde_json::Value,db:tauri::Sta
 pub fn run() {
   tauri::Builder::default()
     .plugin(tauri_plugin_sharekit::init())
+    .plugin(tauri_plugin_updater::Builder::new().build())
+    .plugin(tauri_plugin_process::init())
     .plugin(tauri_plugin_dialog::init())
     .plugin(tauri_plugin_opener::init())
     .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
@@ -2960,7 +3014,7 @@ pub fn run() {
       }
       Ok(())
     })
-    .invoke_handler(tauri::generate_handler![connection_get, connection_configure_remote, connection_use_local, connection_invoke_remote, server_start, server_stop, server_status, server_get_autostart, server_set_autostart, auth_status, auth_download_bootstrap_request, auth_authorize_bootstrap, auth_setup, auth_login, auth_logout, security_unlock_admin_tools, security_lock_admin_tools, security_configure_admin_tools_password, app_quit, app_can_open_dev_tools, app_open_external_url, app_menu_action, theme_wallpaper, presets_list, presets_save, presets_remove, audit_list, audit_dependencies, stock_locations, stock_quantity, stock_movements, stock_openings, items_attributes, items_categories, items_brand_usage, users_list, users_save, users_remove, devices_list, devices_create, devices_revoke, device_import_credential, dashboard_get, dashboard_preferences_get, dashboard_preferences_save, company_get, company_logo, accounts_list, items_list, challans_list, challans_post, challans_update, challans_remove, cheques_list, cheques_save, cheques_remove, vouchers_list, vouchers_save, vouchers_remove, database_backup_directory, database_backup, database_choose_backup_directory, database_export, database_open_backups, database_restore, database_verify, ids_next, company_save, company_path_for_file, reports_run, reports_export_pdf, reports_export_csv, reports_export_excel, locations_save, locations_remove, stock_add_opening, stock_update_opening, stock_remove_opening, stock_transfer, stock_transfer_update, stock_transfer_remove, accounts_save, accounts_remove, items_save_category, items_add_attribute, items_rename_brand, items_delete_brand, items_rename_category, items_delete_category, items_rename_unit, items_delete_unit, items_save, items_remove, pending_goods_list_command, pending_goods_save, pending_goods_remove])
+    .invoke_handler(tauri::generate_handler![connection_get, connection_configure_remote, connection_use_local, connection_invoke_remote, server_start, server_stop, server_status, server_get_autostart, server_set_autostart, auth_status, auth_auto_login_get, auth_auto_login_store, auth_auto_login_clear, auth_download_bootstrap_request, auth_authorize_bootstrap, auth_setup, auth_login, auth_logout, security_unlock_admin_tools, security_lock_admin_tools, security_configure_admin_tools_password, app_quit, app_can_open_dev_tools, app_open_external_url, app_menu_action, theme_wallpaper, presets_list, presets_save, presets_remove, audit_list, audit_dependencies, stock_locations, stock_quantity, stock_movements, stock_openings, items_attributes, items_categories, items_brand_usage, users_list, users_save, users_remove, devices_list, devices_create, devices_revoke, device_import_credential, dashboard_get, dashboard_preferences_get, dashboard_preferences_save, company_get, company_logo, accounts_list, items_list, challans_list, challans_post, challans_update, challans_remove, cheques_list, cheques_save, cheques_remove, vouchers_list, vouchers_save, vouchers_remove, database_backup_directory, database_backup, database_choose_backup_directory, database_export, database_open_backups, database_restore, database_verify, ids_next, company_save, company_path_for_file, reports_run, reports_export_pdf, reports_export_csv, reports_export_excel, locations_save, locations_remove, stock_add_opening, stock_update_opening, stock_remove_opening, stock_transfer, stock_transfer_update, stock_transfer_remove, accounts_save, accounts_remove, items_save_category, items_add_attribute, items_rename_brand, items_delete_brand, items_rename_category, items_delete_category, items_rename_unit, items_delete_unit, items_save, items_remove, pending_goods_list_command, pending_goods_save, pending_goods_remove])
     .run({
       let mut context = tauri::generate_context!();
       if let Some(main_window) = context.config_mut().app.windows.iter_mut().find(|window| window.label == "main") {

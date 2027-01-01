@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   MAX_WHATSAPP_SHARE_MESSAGE_LENGTH,
+  buildShareFileUrl,
   buildWhatsAppShareMessage,
   buildWhatsAppWebUrl,
 } from "./whatsapp-share.ts";
@@ -79,4 +80,23 @@ test("builds an encoded WhatsApp Web share URL", () => {
   assert.equal(parsed.origin, "https://web.whatsapp.com");
   assert.equal(parsed.pathname, "/send");
   assert.equal(parsed.searchParams.get("text"), message);
+});
+
+test("converts Windows paths to ShareKit file URLs", () => {
+  assert.equal(
+    buildShareFileUrl("C:\\Users\\Acme\\AppData\\Local\\Temp\\sale.pdf"),
+    "file:///C:/Users/Acme/AppData/Local/Temp/sale.pdf",
+  );
+  assert.equal(
+    buildShareFileUrl("C:\\Users\\Acme\\My Documents\\sale #1.pdf"),
+    "file:///C:/Users/Acme/My%20Documents/sale%20%231.pdf",
+  );
+});
+
+test("preserves existing file URLs and converts POSIX paths", () => {
+  assert.equal(
+    buildShareFileUrl("file:///tmp/sale.pdf"),
+    "file:///tmp/sale.pdf",
+  );
+  assert.equal(buildShareFileUrl("/tmp/sale.pdf"), "file:///tmp/sale.pdf");
 });

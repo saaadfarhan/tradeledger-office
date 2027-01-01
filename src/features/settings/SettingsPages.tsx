@@ -1,6 +1,4 @@
-import wallpaperDark from "@/assets/wallpaper-dark.jpg";
-import wallpaperLight from "@/assets/wallpaper-light.jpg";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { Mdl2Icon } from "@/components/ui/mdl2-icon";
 import {
   Card,
@@ -19,10 +17,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import {
-  DESKTOP_WALLPAPER_EVENT,
-  readDesktopWallpaper,
   readTablePageSize,
-  saveDesktopWallpaper,
   saveTablePageSize,
   TABLE_PAGE_SIZE_OPTIONS,
 } from "@/lib/preferences";
@@ -51,10 +46,12 @@ export function SettingsPage({
   wallpaperAccent,
   textScale,
   onTextScaleChange,
-  desktopMode,
-  onDesktopModeChange,
-  simpleMode,
-  onSimpleModeChange,
+  checkingForUpdates,
+  availableUpdate,
+  installingUpdate,
+  updateDownloadProgress,
+  onInstallUpdate,
+  onCheckUpdates,
 }: {
   themeMode: ThemeMode;
   onThemeModeChange: (mode: ThemeMode) => void;
@@ -65,39 +62,14 @@ export function SettingsPage({
   wallpaperAccent: string | null;
   textScale: TextScale;
   onTextScaleChange: (scale: TextScale) => void;
-  desktopMode: boolean;
-  onDesktopModeChange: (enabled: boolean) => void;
-  simpleMode: boolean;
-  onSimpleModeChange: (enabled: boolean) => void;
+  checkingForUpdates: boolean;
+  availableUpdate: string | null;
+  installingUpdate: boolean;
+  updateDownloadProgress: number | null;
+  onInstallUpdate: () => void;
+  onCheckUpdates: () => void;
 }) {
   const [pageSize, setPageSize] = useState(readTablePageSize);
-  const [customWallpaper, setCustomWallpaper] = useState<string | null>(readDesktopWallpaper);
-  const wallpaperInputRef = useRef<HTMLInputElement | null>(null);
-  useEffect(() => {
-    const onWallpaperChange = (event: Event) => {
-      const detail = (event as CustomEvent<string | null>).detail;
-      setCustomWallpaper(detail ?? null);
-    };
-    window.addEventListener(DESKTOP_WALLPAPER_EVENT, onWallpaperChange);
-    return () => window.removeEventListener(DESKTOP_WALLPAPER_EVENT, onWallpaperChange);
-  }, []);
-  const handleWallpaperPick = (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === "string") {
-        setCustomWallpaper(reader.result);
-        saveDesktopWallpaper(reader.result);
-      }
-    };
-    reader.readAsDataURL(file);
-  };
-  const resetWallpaper = () => {
-    setCustomWallpaper(null);
-    saveDesktopWallpaper(null);
-  };
   const updatePageSize = (value: string) => {
     const next = Number(value);
     if (
@@ -126,121 +98,6 @@ export function SettingsPage({
       <div className="space-y-2">
         <h2 className="px-1 text-sm font-semibold text-foreground">Personalization</h2>
         <div className="flex flex-col gap-1.5">
-          {/* Workspace / Desktop mode */}
-          <div className="flex flex-col justify-between gap-4 rounded-lg border border-border bg-card p-4 shadow-xs sm:flex-row sm:items-center">
-            <div className="flex min-w-0 items-start gap-3.5">
-              <span aria-hidden="true" className="grid size-9 shrink-0 place-items-center rounded-md bg-muted text-foreground">
-                <Mdl2Icon name="desktop" />
-              </span>
-              <div className="min-w-0">
-                <p id="settings-desktop-mode" className="text-sm font-semibold text-foreground">Workspace mode</p>
-                <p className="text-xs text-muted-foreground">
-                  Switch between the standard single-pane app and a windowed desktop with shortcut icons, taskbar, and Start menu.
-                </p>
-              </div>
-            </div>
-            <div
-              role="radiogroup"
-              aria-labelledby="settings-desktop-mode"
-              className="grid shrink-0 grid-cols-2 gap-1.5 sm:w-56"
-            >
-              <Button
-                type="button"
-                size="sm"
-                variant={!desktopMode ? "default" : "outline"}
-                className="justify-center"
-                aria-pressed={!desktopMode}
-                onClick={() => onDesktopModeChange(false)}
-              >
-                <Mdl2Icon name="paneDockLeft" data-icon="inline-start" />
-                Standard
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant={desktopMode ? "default" : "outline"}
-                className="justify-center"
-                aria-pressed={desktopMode}
-                onClick={() => onDesktopModeChange(true)}
-              >
-                <Mdl2Icon name="desktop" data-icon="inline-start" />
-                Desktop
-              </Button>
-            </div>
-          </div>
-
-          <div className="flex flex-col justify-between gap-4 rounded-lg border border-border bg-card p-4 shadow-xs sm:flex-row sm:items-center">
-            <div className="flex min-w-0 items-start gap-3.5">
-              <span aria-hidden="true" className="grid size-9 shrink-0 place-items-center rounded-md bg-muted text-foreground">
-                <Mdl2Icon name="view" />
-              </span>
-              <div className="min-w-0">
-                <p id="settings-simple-mode" className="text-sm font-semibold text-foreground">Simple mode</p>
-                <p className="text-xs text-muted-foreground">
-                  Reduces motion and transitions throughout the app. All pages, actions, and data remain available.
-                </p>
-              </div>
-            </div>
-            <Button
-              type="button"
-              size="sm"
-              variant={simpleMode ? "default" : "outline"}
-              aria-labelledby="settings-simple-mode"
-              aria-pressed={simpleMode}
-              onClick={() => onSimpleModeChange(!simpleMode)}
-            >
-              {simpleMode ? "On" : "Off"}
-            </Button>
-          </div>
-
-          {/* Desktop Wallpaper */}
-          <div className="flex flex-col justify-between gap-4 rounded-lg border border-border bg-card p-4 shadow-xs sm:flex-row sm:items-center">
-            <div className="flex min-w-0 items-start gap-3.5">
-              <span aria-hidden="true" className="grid size-9 shrink-0 place-items-center overflow-hidden rounded-md border border-border bg-muted text-foreground">
-                <img
-                  src={customWallpaper || (themeMode === "dark" ? wallpaperDark : wallpaperLight)}
-                  alt=""
-                  className="size-full object-cover"
-                />
-              </span>
-              <div className="min-w-0">
-                <p className="text-sm font-semibold text-foreground">Desktop wallpaper</p>
-                <p className="text-xs text-muted-foreground">
-                  {customWallpaper
-                    ? "Using your custom wallpaper image."
-                    : "Automatic light & dark wallpapers adapt to your app theme."}
-                </p>
-              </div>
-            </div>
-            <div className="flex shrink-0 items-center gap-1.5">
-              <input
-                ref={wallpaperInputRef}
-                type="file"
-                accept="image/*"
-                className="hidden"
-                onChange={handleWallpaperPick}
-              />
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => wallpaperInputRef.current?.click()}
-              >
-                Choose image…
-              </Button>
-              {customWallpaper && (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  onClick={resetWallpaper}
-                >
-                  Reset
-                </Button>
-              )}
-            </div>
-          </div>
-
           {/* Theme */}
           <div className="flex flex-col justify-between gap-4 rounded-lg border border-border bg-card p-4 shadow-xs sm:flex-row sm:items-center">
             <div className="flex min-w-0 items-start gap-3.5">
@@ -475,6 +332,47 @@ export function SettingsPage({
                 </SelectGroup>
               </SelectContent>
             </Select>
+          </div>
+        </div>
+      </div>
+
+      <div className="space-y-2">
+        <h2 className="px-1 text-sm font-semibold text-foreground">Updates</h2>
+        <div className="flex flex-col justify-between gap-4 rounded-lg border border-border bg-card p-4 shadow-xs sm:flex-row sm:items-center">
+          <div className="min-w-0">
+            <p className="text-sm font-semibold text-foreground">
+              TradeLedger Office updates
+            </p>
+            <p className="text-xs text-muted-foreground">
+              Windows updates are signature-verified. Download and installation
+              start only after your confirmation.
+            </p>
+            {installingUpdate && (
+              <p className="mt-1 text-xs text-muted-foreground" role="status">
+                {updateDownloadProgress === null
+                  ? "Preparing update…"
+                  : `Downloading update: ${updateDownloadProgress}%`}
+              </p>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {availableUpdate && (
+              <Button
+                type="button"
+                disabled={checkingForUpdates || installingUpdate}
+                onClick={onInstallUpdate}
+              >
+                {installingUpdate ? "Installing update…" : `Install ${availableUpdate}`}
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant="outline"
+              disabled={checkingForUpdates || installingUpdate}
+              onClick={onCheckUpdates}
+            >
+              {checkingForUpdates ? "Checking…" : "Check for updates"}
+            </Button>
           </div>
         </div>
       </div>

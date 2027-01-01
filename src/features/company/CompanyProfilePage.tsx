@@ -88,6 +88,17 @@ export function CompanyProfilePage({
     }
   }
 
+  async function chooseLogo() {
+    try {
+      const logoPath = await officeBridge.company.pathForFile();
+      if (logoPath) setValues((current) => ({ ...current, logoPath }));
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : "Could not select logo",
+      );
+    }
+  }
+
   return (
     <section
       className={cn(
@@ -192,42 +203,14 @@ export function CompanyProfilePage({
                   />
                 </Field>
                 <Field label="Company logo (optional)" id="company-logo">
-                  <Input
+                  <Button
                     id="company-logo"
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp"
-                    onKeyDown={(event) => {
-                      if (
-                        event.key === "Enter" &&
-                        !event.nativeEvent.isComposing &&
-                        !event.shiftKey &&
-                        !event.altKey &&
-                        !event.ctrlKey &&
-                        !event.metaKey
-                      ) {
-                        event.preventDefault();
-                        event.currentTarget.click();
-                      }
-                    }}
-                    onChange={(event) => {
-                      const file = event.target.files?.[0];
-                      if (!file) return;
-                      void (async () => { try {
-                        const logoPath = await officeBridge.company.pathForFile(file);
-                        if (!logoPath)
-                          throw new Error(
-                            "Could not read the selected file path",
-                          );
-                        setValues((current) => ({ ...current, logoPath }));
-                      } catch (error) {
-                        toast.error(
-                          error instanceof Error
-                            ? error.message
-                            : "Could not select logo",
-                        );
-                      } })();
-                    }}
-                  />
+                    type="button"
+                    variant="outline"
+                    onClick={() => void chooseLogo()}
+                  >
+                    Choose image
+                  </Button>
                   <p
                     title={values.logoPath || undefined}
                     className="mt-1 break-all text-xs text-muted-foreground"

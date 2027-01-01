@@ -482,7 +482,7 @@ export function DashboardPage({
                 )}
                 {allowedPages.includes("items") && (
                   <TabsTrigger value="stock" className="gap-1.5 text-xs">
-                    Stock
+                    Pending
                     {(lowStockItems.length + openPendingGoods.length) > 0 && (
                       <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">{lowStockItems.length + openPendingGoods.length}</Badge>
                     )}
@@ -713,7 +713,7 @@ export function CompanyBusinessCard({
       >
         <span className="mt-0.5 grid size-8 shrink-0 place-items-center overflow-hidden rounded-md bg-muted text-muted-foreground [&_[data-mdl2-icon]]:translate-y-0">
           {logo ? (
-            <img src={logo} alt="" className="size-full object-contain p-1" />
+            <img src={logo} alt="" className="size-full object-contain p-1 dark:bg-white" />
           ) : (
             <Mdl2Icon name="building" className="size-4" />
           )}
@@ -744,7 +744,7 @@ export function CompanyBusinessCard({
       <CardHeader className="flex flex-row items-center gap-4 p-5 sm:p-6">
         <span className="grid size-16 shrink-0 place-items-center overflow-hidden rounded-md border bg-muted/50 text-muted-foreground [&_[data-mdl2-icon]]:translate-y-0">
           {logo ? (
-            <img src={logo} alt="" className="size-full object-contain p-2" />
+            <img src={logo} alt="" className="size-full object-contain p-2 dark:bg-white" />
           ) : (
             <Mdl2Icon name="building" className="size-8" />
           )}

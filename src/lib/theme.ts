@@ -10,7 +10,6 @@ export const ACCENT_COLOR_KEY = "purchase-sale-accent-color";
 export const WALLPAPER_ACCENT = "wallpaper";
 export const TEXT_SCALE_KEY = "purchase-sale-text-scale";
 export const DIRECTION_KEY = "purchase-sale-direction";
-export const SIMPLE_MODE_KEY = "purchase-sale-simple-mode";
 
 /** Windows 11 Fluent accent palette plus the default system blue. */
 export const ACCENT_PRESETS = [
@@ -110,10 +109,6 @@ export function readTextScale(): TextScale {
 export function readDirection(): Direction {
   const saved = readStorage(DIRECTION_KEY);
   return saved === "rtl" ? "rtl" : "ltr";
-}
-
-export function readSimpleMode(): boolean {
-  return readStorage(SIMPLE_MODE_KEY) === "true";
 }
 
 export function resolveThemeMode(mode: ThemeMode): ResolvedThemeMode {
@@ -255,7 +250,6 @@ export function applyTheme(
   accent: string = readAccentColor(),
   textScale: TextScale = readTextScale(),
   direction: Direction = readDirection(),
-  simpleMode: boolean = readSimpleMode(),
 ) {
   if (typeof document === "undefined") return;
   const root = document.documentElement;
@@ -270,7 +264,6 @@ export function applyTheme(
   root.dataset.contrast = resolvedContrast;
   root.dataset.contrastMode = contrast;
   root.dataset.direction = direction;
-  root.dataset.simpleMode = String(simpleMode);
   root.dir = direction;
   // One root percentage drives every rem/em size in the app. Setting font-size
   // inline (as this used to) fought the stylesheet's 106.25% base and made the
@@ -310,8 +303,4 @@ export function saveTextScale(scale: TextScale) {
 
 export function saveDirection(direction: Direction) {
   writeStorage(DIRECTION_KEY, direction);
-}
-
-export function saveSimpleMode(enabled: boolean) {
-  writeStorage(SIMPLE_MODE_KEY, String(enabled));
 }

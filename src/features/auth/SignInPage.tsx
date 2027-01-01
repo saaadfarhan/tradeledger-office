@@ -1,5 +1,5 @@
 import { officeBridge } from "@/api/officeBridge";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -19,7 +19,11 @@ import type {
 import { FormSectionHeading } from "@/components/forms/FormSectionHeading";
 import { Field } from "@/components/forms/Fields";
 
-import { readRememberedUsername } from "@/lib/preferences";
+import { autoLoginConnectionScope } from "@/lib/auto-login";
+import {
+  readRememberedUsername,
+  saveRememberedUsername,
+} from "@/lib/preferences";
 
 const bootstrapAdminUsernameKey = "tradeledger-bootstrap-admin-username";
 
@@ -55,6 +59,7 @@ export function SignInPage({
   const [serverUrl, setServerUrl] = useState(connection.url || "");
   const [fingerprint, setFingerprint] = useState(connection.fingerprint || "");
   const [submitting, setSubmitting] = useState(false);
+  const [autoSigningIn, setAutoSigningIn] = useState(false);
   const [error, setError] = useState("");
   const [devicePassphrase, setDevicePassphrase] = useState("");
   const [deviceImporting, setDeviceImporting] = useState(false);
@@ -65,12 +70,18 @@ export function SignInPage({
   const [approvalBusy, setApprovalBusy] = useState(false);
   const [approvalDownloadBusy, setApprovalDownloadBusy] = useState(false);
   const [approvalRequestPath, setApprovalRequestPath] = useState("");
+  const onSuccessRef = useRef(onSuccess);
+  const manualSignInStarted = useRef(false);
+
+  useEffect(() => {
+    onSuccessRef.current = onSuccess;
+  }, [onSuccess]);
 
   useEffect(() => {
     let active = true;
-    void officeBridge.auth
-      .status()
-      .then((status) => {
+    void (async () => {
+      try {
+        const status = await officeBridge.auth.status();
         if (!active) return;
         if (status.hasCompanyProfile) setCompany(status.companyProfile || null);
         if (status.localInstallation) {
@@ -78,12 +89,52 @@ export function SignInPage({
           if (setup && status.localInstallation.authorizedFirstAdminUsername)
             setUsername(status.localInstallation.authorizedFirstAdminUsername);
         }
-      })
-      .catch(() => {});
+        if (
+          setup ||
+          !status.hasUsers ||
+          status.session ||
+          status.localInstallation?.authorized === false ||
+          manualSignInStarted.current
+        ) return;
+
+        setAutoSigningIn(true);
+        try {
+          const connectionScope = autoLoginConnectionScope(connection);
+          const credential =
+            await officeBridge.auth.getAutoLoginCredential(connectionScope);
+          if (!active || !credential) return;
+          setUsername(credential.username);
+          try {
+            const session = await officeBridge.auth.login(credential);
+            if (active) onSuccessRef.current(session);
+          } catch (cause) {
+            const message =
+              cause instanceof Error
+                ? cause.message
+                : "Automatic sign-in failed";
+            if (message.includes("User name or password is incorrect")) {
+              await officeBridge.auth.clearAutoLoginCredential(connectionScope);
+              saveRememberedUsername(credential.username);
+            }
+            if (active)
+              setError(`Automatic sign-in failed. Sign in manually. ${message}`);
+          }
+        } finally {
+          if (active) setAutoSigningIn(false);
+        }
+      } catch (cause) {
+        if (active)
+          setError(
+            cause instanceof Error
+              ? `Could not check automatic sign-in: ${cause.message}`
+              : "Could not check automatic sign-in",
+          );
+      }
+    })();
     return () => {
       active = false;
     };
-  }, [connection.mode, connection.url, setup]);
+  }, [connection, setup]);
 
   useEffect(() => {
     if (setup) {
@@ -97,6 +148,7 @@ export function SignInPage({
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
+    manualSignInStarted.current = true;
     setSubmitting(true);
     setError("");
     try {
@@ -356,12 +408,19 @@ export function SignInPage({
                       {error}
                     </p>
                   )}
+                  {autoSigningIn && (
+                    <p className="text-sm text-muted-foreground" role="status">
+                      Checking automatic sign-in…
+                    </p>
+                  )}
                   <Button
                     type="submit"
                     className="w-full"
-                    disabled={submitting}
+                    disabled={submitting || autoSigningIn}
                   >
-                    {submitting
+                    {autoSigningIn
+                      ? "Signing in…"
+                      : submitting
                       ? "Please wait…"
                       : setup
                         ? "Create administrator"

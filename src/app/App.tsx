@@ -1,4 +1,8 @@
 import { officeBridge } from "@/api/officeBridge";
+import { getVersion } from "@tauri-apps/api/app";
+import { isTauri } from "@tauri-apps/api/core";
+import { relaunch } from "@tauri-apps/plugin-process";
+import { check as checkUpdater } from "@tauri-apps/plugin-updater";
 import {
   lazy,
   Suspense,
@@ -21,10 +25,6 @@ import {
 } from "@/components/ui/accordion";
 import { Input } from "@/components/ui/input";
 import { AppStatusBar } from "@/components/layout/AppStatusBar";
-import {
-  DesktopWorkspace,
-  type DesktopWindow,
-} from "@/components/desktop/DesktopWorkspace";
 import { PageHeader } from "@/components/layout/PageHeader";
 import {
   TitleBar,
@@ -32,28 +32,8 @@ import {
   useTauriWindowState,
 } from "@/components/layout/TitleBar";
 import {
-  DESKTOP_MODE_KEY,
-  DESKTOP_WINDOWS_KEY,
-  DESKTOP_WINDOW_MEMORY_KEY,
-  readDesktopMode,
-  readDesktopWindowMemory,
-  readDesktopWorkspaceSnapshot,
-  saveDesktopMode,
-  saveDesktopWindowMemory,
-  saveDesktopWorkspaceSnapshot,
   saveRememberedUsername,
-  type DesktopWindowMemory,
 } from "@/lib/preferences";
-import {
-  clampWindowBounds,
-  clampWindowZoom,
-  computeCascadeBounds,
-  computeSnapBounds,
-  computeTileLayout,
-  type DesktopWindowBounds,
-  type SnapZone,
-  type StageSize,
-} from "@/lib/desktop-windows";
 import { Field } from "@/components/forms/Fields";
 import { Separator } from "@/components/ui/separator";
 import {
@@ -74,7 +54,6 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import {
-  DesktopDialogProvider,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -112,6 +91,11 @@ import type {
 } from "@/types";
 import { REPORT_NAMES } from "@/lib/report-names";
 import { matchAppKeybinding } from "@/lib/app-keybindings";
+import { autoLoginConnectionScope } from "@/lib/auto-login";
+import {
+  checkForLatestRelease,
+  nextUpdateCheckAt,
+} from "@/lib/update-check";
 import {
   evaluatePaletteMath,
   fuzzyScoreText,
@@ -123,14 +107,12 @@ import {
   readAccentColor,
   readContrastMode,
   readDirection,
-  readSimpleMode,
   readTextScale,
   readThemeMode,
   resolveThemeMode,
   saveAccentColor,
   saveContrastMode,
   saveDirection,
-  saveSimpleMode,
   saveTextScale,
   saveThemeMode,
   subscribeSystemPreferences,
@@ -309,6 +291,9 @@ const sidebarHeadingClassName =
   "h-10 rounded-md border border-transparent px-3 py-2 text-sm font-semibold tracking-normal text-foreground transition-colors hover:bg-muted hover:no-underline";
 const SIDEBAR_PINNED_KEY = "purchase-sale-sidebar-pinned";
 const SIDEBAR_WIDTH_KEY = "purchase-sale-sidebar-width";
+const NEXT_UPDATE_CHECK_KEY = "tradeledger-next-update-check";
+const UPDATE_CHECK_TIMEOUT_MS = 15_000;
+const UPDATE_DOWNLOAD_TIMEOUT_MS = 15 * 60 * 1000;
 const DEFAULT_SIDEBAR_WIDTH = 320;
 const MIN_SIDEBAR_WIDTH = 200;
 const MAX_SIDEBAR_WIDTH = 440;
@@ -448,19 +433,9 @@ export function App() {
   const [wallpaperAccent, setWallpaperAccent] = useState<string | null>(null);
   const [textScale, setTextScale] = useState<TextScale>(readTextScale);
   const [direction] = useState<Direction>(readDirection);
-  const [simpleMode, setSimpleMode] = useState(readSimpleMode);
-  const [desktopMode, setDesktopModeState] = useState<boolean>(readDesktopMode);
-  const [desktopStartMenuOpen, setDesktopStartMenuOpen] = useState(false);
   const { fullscreen: appFullscreen } = useTauriWindowState();
   const appFullscreenRef = useRef(appFullscreen);
   appFullscreenRef.current = appFullscreen;
-  const desktopModeRef = useRef(desktopMode);
-  desktopModeRef.current = desktopMode;
-  const [desktopWindows, setDesktopWindows] = useState<DesktopWindow[]>([]);
-  const [activeDesktopWindowId, setActiveDesktopWindowId] = useState<string | null>(null);
-  const desktopZRef = useRef(10);
-  const desktopStageRef = useRef<StageSize>({ width: 1160, height: 680 });
-  const desktopWindowMemoryRef = useRef<DesktopWindowMemory>(readDesktopWindowMemory());
   const resolvedTheme = resolveThemeMode(themeMode);
   const effectiveAccentColor =
     accentColor === WALLPAPER_ACCENT
@@ -506,9 +481,173 @@ export function App() {
     null,
   );
   const [rememberOnLogout, setRememberOnLogout] = useState(true);
+  const [logoutPassword, setLogoutPassword] = useState("");
+  const [logoutBusy, setLogoutBusy] = useState(false);
   const lastConfirmAction = useRef<"logout" | "quit" | null>(null);
   if (confirmAction) lastConfirmAction.current = confirmAction;
   const displayedConfirmAction = confirmAction ?? lastConfirmAction.current;
+  const [checkingForUpdates, setCheckingForUpdates] = useState(false);
+  const [availableUpdate, setAvailableUpdate] = useState<string | null>(null);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [updateDownloadProgress, setUpdateDownloadProgress] = useState<number | null>(null);
+  const [nextUpdateCheckTime, setNextUpdateCheckTime] = useState<number | null>(null);
+  const updateCheckInFlight = useRef(false);
+  const updateInstallInFlight = useRef(false);
+  const recordNextUpdateCheck = useCallback((succeeded: boolean) => {
+    const nextCheck = nextUpdateCheckAt(Date.now(), succeeded);
+    setNextUpdateCheckTime(nextCheck);
+    try {
+      window.localStorage.setItem(NEXT_UPDATE_CHECK_KEY, String(nextCheck));
+    } catch {
+      // The in-memory timer still retries during this app session.
+    }
+  }, []);
+  const installUpdate = useCallback(async (expectedVersion: string) => {
+    if (updateInstallInFlight.current) return;
+    updateInstallInFlight.current = true;
+    setInstallingUpdate(true);
+    setUpdateDownloadProgress(null);
+    let update: Awaited<ReturnType<typeof checkUpdater>> = null;
+    try {
+      update = await checkUpdater({ timeout: UPDATE_CHECK_TIMEOUT_MS });
+      if (!update) {
+        setAvailableUpdate(null);
+        toast.info("No update is currently available.");
+        return;
+      }
+      if (update.version !== expectedVersion) {
+        setAvailableUpdate(update.version);
+        toast.info(`TradeLedger Office ${update.version} is available. Confirm the new version before installing.`);
+        return;
+      }
+
+      let downloadedBytes = 0;
+      let contentLength = 0;
+      await update.downloadAndInstall((event) => {
+        if (event.event === "Started") {
+          contentLength = event.data.contentLength ?? 0;
+          setUpdateDownloadProgress(0);
+        } else if (event.event === "Progress") {
+          downloadedBytes += event.data.chunkLength;
+          if (contentLength > 0) {
+            setUpdateDownloadProgress(
+              Math.min(99, Math.floor((downloadedBytes / contentLength) * 100)),
+            );
+          }
+        } else {
+          setUpdateDownloadProgress(100);
+        }
+      }, { timeout: UPDATE_DOWNLOAD_TIMEOUT_MS });
+      await update.close();
+      update = null;
+      await relaunch();
+    } catch (cause) {
+      recordNextUpdateCheck(false);
+      toast.error(
+        cause instanceof Error
+          ? `Could not install update: ${cause.message}`
+          : "Could not install update",
+      );
+    } finally {
+      if (update) {
+        try {
+          await update.close();
+        } catch (cause) {
+          toast.error(
+            cause instanceof Error
+              ? `Could not release update resources: ${cause.message}`
+              : "Could not release update resources",
+          );
+        }
+      }
+      updateInstallInFlight.current = false;
+      setInstallingUpdate(false);
+    }
+  }, [recordNextUpdateCheck]);
+  const checkForUpdates = useCallback(async (background = false) => {
+    if (updateCheckInFlight.current || updateInstallInFlight.current) return;
+    updateCheckInFlight.current = true;
+    setCheckingForUpdates(true);
+    try {
+      const currentVersion = await getVersion();
+      if (isTauri() && /Windows/i.test(navigator.userAgent)) {
+        const update = await checkUpdater({ timeout: UPDATE_CHECK_TIMEOUT_MS });
+        recordNextUpdateCheck(true);
+        if (update) {
+          const version = update.version;
+          await update.close();
+          setAvailableUpdate(version);
+          toast.info(`TradeLedger Office ${version} is available`, {
+            description: "Download and install after confirmation.",
+            duration: 30_000,
+            action: {
+              label: "Install update",
+              onClick: () => void installUpdate(version),
+            },
+          });
+        } else {
+          setAvailableUpdate(null);
+          if (!background) {
+            toast.success(`TradeLedger Office is up to date (${currentVersion})`);
+          }
+        }
+      } else {
+        const release = await checkForLatestRelease(currentVersion);
+        recordNextUpdateCheck(true);
+        if (release) {
+          toast.info(`TradeLedger Office ${release.version} is available`, {
+            description: "Open the release page to choose whether to download it.",
+            duration: 10_000,
+            action: {
+              label: "View release",
+              onClick: () => {
+                void officeBridge.app.openExternalUrl(release.url).catch((cause) =>
+                  toast.error(
+                    cause instanceof Error
+                      ? cause.message
+                      : "Could not open the release page",
+                  ),
+                );
+              },
+            },
+          });
+        } else if (!background) {
+          toast.success(`TradeLedger Office is up to date (${currentVersion})`);
+        }
+      }
+    } catch (cause) {
+      recordNextUpdateCheck(false);
+      toast.error(
+        cause instanceof Error
+          ? `Could not check for updates: ${cause.message}`
+          : "Could not check for updates",
+      );
+    } finally {
+      updateCheckInFlight.current = false;
+      setCheckingForUpdates(false);
+    }
+  }, [installUpdate, recordNextUpdateCheck]);
+
+  useEffect(() => {
+    if (!session) return;
+    let nextCheck = Date.now();
+    try {
+      const saved = Number(window.localStorage.getItem(NEXT_UPDATE_CHECK_KEY));
+      if (Number.isFinite(saved) && saved > 0) nextCheck = saved;
+    } catch {
+      // Check on launch if the preference cannot be read.
+    }
+    setNextUpdateCheckTime(nextCheck);
+  }, [session]);
+  useEffect(() => {
+    if (!session || nextUpdateCheckTime === null) return;
+    const delay = Math.max(0, nextUpdateCheckTime - Date.now());
+    const timer = window.setTimeout(
+      () => void checkForUpdates(true),
+      delay,
+    );
+    return () => window.clearTimeout(timer);
+  }, [checkForUpdates, nextUpdateCheckTime, session]);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [users, setUsers] = useState<OfficeUser[]>([]);
   const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([]);
@@ -552,16 +691,6 @@ export function App() {
         )
       )
         return;
-
-      if (
-        target.matches("[data-desktop-stage]") ||
-        target.closest(
-          "[data-desktop-shortcut], [data-desktop-window-titlebar], [data-desktop-taskbar], [data-start-menu]",
-        )
-      ) {
-        setContextMenu((prev) => (prev ? null : prev));
-        return;
-      }
 
       const point =
         event.clientX === 0 && event.clientY === 0
@@ -767,14 +896,12 @@ export function App() {
       effectiveAccentColor,
       textScale,
       direction,
-      simpleMode,
     );
     saveThemeMode(themeMode);
     saveContrastMode(contrastMode);
     saveAccentColor(accentColor);
     saveTextScale(textScale);
     saveDirection(direction);
-    saveSimpleMode(simpleMode);
   }, [
     themeMode,
     contrastMode,
@@ -782,7 +909,6 @@ export function App() {
     effectiveAccentColor,
     textScale,
     direction,
-    simpleMode,
     systemRevision,
   ]);
 
@@ -1120,13 +1246,8 @@ export function App() {
       switch (action) {
         case "switchPage":
           setPaletteOpen(false);
-          if (desktopModeRef.current) {
-            setPageSwitcherOpen(false);
-            setDesktopStartMenuOpen((open) => !open);
-          } else {
-            setPageSwitcherQuery("");
-            setPageSwitcherOpen(true);
-          }
+          setPageSwitcherQuery("");
+          setPageSwitcherOpen(true);
           break;
         case "commandPalette":
           setPageSwitcherOpen(false);
@@ -1208,437 +1329,15 @@ export function App() {
   const canOpenAdminTools = () =>
     adminToolsUnlockedUntil !== null && adminToolsUnlockedUntil > Date.now();
 
-  const resolveDesktopMeta = (targetPage: Page): { label: string; icon: Mdl2GlyphName } => {
-    const entry = [
-      { id: "home" as const, label: "Home", icon: "home" as Mdl2GlyphName },
-      { id: "company" as const, label: "Company Profile", icon: "building" as Mdl2GlyphName },
-      { id: "accounts" as const, label: "Chart of Accounts", icon: "bank" as Mdl2GlyphName },
-      { id: "items" as const, label: "Chart of Items", icon: "package" as Mdl2GlyphName },
-      { id: "rateList" as const, label: "Rate List", icon: "calculator" as Mdl2GlyphName },
-      { id: "locations" as const, label: "Locations", icon: "mapPin" as Mdl2GlyphName },
-      { id: "transfer" as const, label: "Transfer", icon: "arrowLeftRight" as Mdl2GlyphName },
-      { id: "pendingGoods" as const, label: "Pending Goods", icon: "archive" as Mdl2GlyphName },
-      { id: "cheques" as const, label: "Cheque Receipt", icon: "walletCards" as Mdl2GlyphName },
-      { id: "payment" as const, label: "Payment / Receipt", icon: "paymentCards" as Mdl2GlyphName },
-      { id: "purchase" as const, label: "Purchase Challans", icon: "download" as Mdl2GlyphName },
-      { id: "sale" as const, label: "Sale Challans", icon: "upload" as Mdl2GlyphName },
-      { id: "reports" as const, label: "Reports", icon: "report" as Mdl2GlyphName },
-      { id: "users" as const, label: "User Rights", icon: "permissions" as Mdl2GlyphName },
-      { id: "audit" as const, label: "Audit Log", icon: "history" as Mdl2GlyphName },
-      { id: "database" as const, label: "Database Tools", icon: "database" as Mdl2GlyphName },
-      { id: "settings" as const, label: "Settings", icon: "settings" as Mdl2GlyphName },
-      { id: "manual" as const, label: "Manual", icon: "bookOpen" as Mdl2GlyphName },
-      { id: "keybindings" as const, label: "Keybindings", icon: "keyboard" as Mdl2GlyphName },
-      { id: "search" as const, label: "Global Search", icon: "search" as Mdl2GlyphName },
-    ].find((item) => item.id === targetPage);
-    return entry
-      ? { label: entry.label, icon: entry.icon }
-      : { label: pageNames[targetPage], icon: "page" };
-  };
-
-  const openDesktopWindow = (
-    targetPage: Page,
-    options?: { maximize?: boolean },
-  ) => {
-    const meta = resolveDesktopMeta(targetPage);
-    setDesktopWindows((current) => {
-      const maxZ = current.reduce((max, w) => Math.max(max, w.zIndex), desktopZRef.current);
-      const nextZ = maxZ + 1;
-      desktopZRef.current = nextZ;
-      const existing = current.find((w) => w.page === targetPage);
-      if (existing) {
-        setActiveDesktopWindowId(existing.id);
-        return current.map((w) =>
-          w.id === existing.id
-            ? {
-                ...w,
-                minimized: false,
-                maximized: options?.maximize ? true : w.maximized,
-                zIndex: nextZ,
-              }
-            : w,
-        );
-      }
-      const stage = desktopStageRef.current;
-      const remembered = desktopWindowMemoryRef.current[targetPage];
-      const bounds = remembered
-        ? clampWindowBounds(remembered, stage)
-        : computeCascadeBounds(current.length, stage);
-      const id = `${targetPage}-${Date.now()}`;
-      setActiveDesktopWindowId(id);
-      return [
-        ...current,
-        {
-          id,
-          page: targetPage,
-          title: meta.label,
-          icon: meta.icon,
-          ...bounds,
-          minimized: false,
-          maximized: options?.maximize ? true : Boolean(remembered?.maximized),
-          zIndex: nextZ,
-          zoom: remembered?.zoom ?? 1,
-        },
-      ];
-    });
-  };
-
-  const focusDesktopWindow = (id: string) => {
-    setActiveDesktopWindowId(id);
-    setDesktopWindows((current) => {
-      const maxZ = current.reduce((max, w) => Math.max(max, w.zIndex), desktopZRef.current);
-      const target = current.find((w) => w.id === id);
-      if (!target) return current;
-      if (!target.minimized && target.zIndex >= maxZ && maxZ > 0) {
-        return current;
-      }
-      const nextZ = maxZ + 1;
-      desktopZRef.current = nextZ;
-      return current.map((w) =>
-        w.id === id ? { ...w, minimized: false, zIndex: nextZ } : w,
-      );
-    });
-  };
-
-  useEffect(() => {
-    if (!desktopMode || !activeDesktopWindowId) return;
-    const activeWin = desktopWindows.find((w) => w.id === activeDesktopWindowId);
-    if (activeWin && activeWin.page !== page) {
-      setPage(activeWin.page);
-    }
-  }, [desktopMode, activeDesktopWindowId, desktopWindows, page]);
-
-  const pickTopVisibleWindowId = (list: DesktopWindow[]) => {
-    const visible = list.filter((w) => !w.minimized);
-    if (!visible.length) return null;
-    return visible.reduce((best, cur) => (cur.zIndex > best.zIndex ? cur : best)).id;
-  };
-
-  const closeDesktopWindow = (id: string) => {
-    setDesktopWindows((current) => {
-      const next = current.filter((w) => w.id !== id);
-      setActiveDesktopWindowId((prev) =>
-        prev === id ? pickTopVisibleWindowId(next) : prev,
-      );
-      return next;
-    });
-  };
-
-  const closeOtherDesktopWindows = (id: string) => {
-    setDesktopWindows((current) => {
-      const keep = current.find((w) => w.id === id);
-      if (!keep) return current;
-      setActiveDesktopWindowId(keep.minimized ? null : keep.id);
-      return [keep];
-    });
-  };
-
-  const closeAllDesktopWindows = () => {
-    setDesktopWindows([]);
-    setActiveDesktopWindowId(null);
-  };
-
-  const minimizeDesktopWindow = (id: string) => {
-    setDesktopWindows((current) => {
-      const next = current.map((w) =>
-        w.id === id ? { ...w, minimized: true } : w,
-      );
-      setActiveDesktopWindowId((prev) =>
-        prev === id ? pickTopVisibleWindowId(next) : prev,
-      );
-      return next;
-    });
-  };
-
-  const toggleMaximizeDesktopWindow = (id: string) => {
-    setActiveDesktopWindowId(id);
-    setDesktopWindows((current) => {
-      const maxZ = current.reduce((max, w) => Math.max(max, w.zIndex), desktopZRef.current);
-      const nextZ = maxZ + 1;
-      desktopZRef.current = nextZ;
-      return current.map((w) =>
-        w.id === id
-          ? { ...w, maximized: !w.maximized, minimized: false, zIndex: nextZ }
-          : w,
-      );
-    });
-  };
-
-  const zoomDesktopWindow = (id: string, zoom: number) => {
-    const nextZoom = clampWindowZoom(zoom);
-    setDesktopWindows((current) =>
-      current.map((w) => (w.id === id ? { ...w, zoom: nextZoom } : w)),
-    );
-  };
-
-  const updateDesktopWindowBounds = (
-    id: string,
-    bounds: DesktopWindowBounds,
-  ) => {
-    setDesktopWindows((current) =>
-      current.map((w) => (w.id === id ? { ...w, ...bounds } : w)),
-    );
-  };
-
-  const restoreAndMoveDesktopWindow = (
-    id: string,
-    bounds: DesktopWindowBounds,
-  ) => {
-    setActiveDesktopWindowId(id);
-    setDesktopWindows((current) => {
-      const maxZ = current.reduce((max, w) => Math.max(max, w.zIndex), desktopZRef.current);
-      const nextZ = maxZ + 1;
-      desktopZRef.current = nextZ;
-      return current.map((w) =>
-        w.id === id
-          ? { ...w, ...bounds, maximized: false, minimized: false, zIndex: nextZ }
-          : w,
-      );
-    });
-  };
-
-  const snapDesktopWindow = (
-    id: string,
-    zone: Exclude<SnapZone, null>,
-    stage: StageSize,
-  ) => {
-    setActiveDesktopWindowId(id);
-    setDesktopWindows((current) => {
-      const maxZ = current.reduce((max, w) => Math.max(max, w.zIndex), desktopZRef.current);
-      const nextZ = maxZ + 1;
-      desktopZRef.current = nextZ;
-      if (zone === "maximize") {
-        return current.map((w) =>
-          w.id === id
-            ? { ...w, maximized: true, minimized: false, zIndex: nextZ }
-            : w,
-        );
-      }
-      const bounds = computeSnapBounds(zone, stage);
-      return current.map((w) =>
-        w.id === id
-          ? { ...w, ...bounds, maximized: false, minimized: false, zIndex: nextZ }
-          : w,
-      );
-    });
-  };
-
-  const minimizeAllDesktopWindows = () => {
-    setDesktopWindows((current) => current.map((w) => ({ ...w, minimized: true })));
-    setActiveDesktopWindowId(null);
-  };
-
-  const restoreAllDesktopWindows = () => {
-    setDesktopWindows((current) => {
-      const next = current.map((w) => ({ ...w, minimized: false }));
-      const topId = pickTopVisibleWindowId(next);
-      setActiveDesktopWindowId(topId);
-      const topWin = next.find((w) => w.id === topId);
-      if (topWin) setPage(topWin.page);
-      return next;
-    });
-  };
-
-  const cascadeDesktopWindows = (stage: StageSize = desktopStageRef.current) => {
-    setDesktopWindows((current) =>
-      current.map((w, index) => {
-        desktopZRef.current += 1;
-        const bounds = computeCascadeBounds(index, stage);
-        return {
-          ...w,
-          minimized: false,
-          maximized: false,
-          ...bounds,
-          zIndex: desktopZRef.current,
-        };
-      }),
-    );
-  };
-
-  const tileDesktopWindows = (stage: StageSize = desktopStageRef.current) => {
-    setDesktopWindows((current) => {
-      if (!current.length) return current;
-      const layout = computeTileLayout(current.length, stage);
-      return current.map((w, index) => ({
-        ...w,
-        minimized: false,
-        maximized: false,
-        ...layout[index],
-      }));
-    });
-  };
-
-  const handleDesktopStageResize = (stage: StageSize) => {
-    desktopStageRef.current = stage;
-    setDesktopWindows((current) =>
-      current.map((w) => {
-        if (w.maximized) return w;
-        const clamped = clampWindowBounds(w, stage);
-        if (
-          clamped.x === w.x &&
-          clamped.y === w.y &&
-          clamped.width === w.width &&
-          clamped.height === w.height
-        ) {
-          return w;
-        }
-        return { ...w, ...clamped };
-      }),
-    );
-  };
-
-  const setDesktopMode = (enabled: boolean) => {
-    setDesktopModeState(enabled);
-    saveDesktopMode(enabled);
-    if (enabled && desktopInitializedRef.current && desktopWindows.length === 0) {
-      openDesktopWindow(page);
-    }
-  };
-
-  const commitNavigation = (
-    nextPage: Page,
-    options?: { maximize?: boolean },
-  ) => {
+  const commitNavigation = (nextPage: Page) => {
     setPage(nextPage);
     setQuery("");
     setPageSwitcherOpen(false);
     setPaletteOpen(false);
     setHistory((current) => [...current.slice(0, historyIndex + 1), nextPage]);
     setHistoryIndex((current) => current + 1);
-    if (desktopMode) {
-      openDesktopWindow(nextPage, options);
-    }
   };
-  const desktopInitializedRef = useRef(false);
-  useEffect(() => {
-    if (session && desktopMode && !desktopInitializedRef.current) {
-      desktopInitializedRef.current = true;
-      if (desktopWindows.length === 0) {
-        const snapshot = readDesktopWorkspaceSnapshot(desktopStageRef.current);
-        const isAdministrator = session.isAdministrator === true;
-        const permitted = snapshot.windows.filter((w) => {
-          if (companySetupNeeded && w.page !== "company") return false;
-          if (!adminToolsPasswordConfigured && isAdministrator && w.page !== "company") {
-            return false;
-          }
-          if (["settings", "keybindings", "search"].includes(w.page)) return true;
-          if (w.page === "company" || w.page === "users" || w.page === "database") {
-            return isAdministrator;
-          }
-          return hasPagePermission(session.permissions, w.page);
-        });
-        if (permitted.length > 0) {
-          let maxZ = desktopZRef.current;
-          const restored: DesktopWindow[] = permitted.map((w, index) => {
-            const meta = resolveDesktopMeta(w.page);
-            maxZ = Math.max(maxZ, w.zIndex);
-            return {
-              id: `${w.page}-${Date.now()}-${index}`,
-              page: w.page,
-              title: meta.label,
-              icon: meta.icon,
-              x: w.x,
-              y: w.y,
-              width: w.width,
-              height: w.height,
-              minimized: w.minimized,
-              maximized: w.maximized,
-              zIndex: w.zIndex,
-              zoom: w.zoom ?? 1,
-            };
-          });
-          desktopZRef.current = maxZ + 1;
-          setDesktopWindows(restored);
-          const preferredActive = restored.find(
-            (w) => w.page === snapshot.activePage && !w.minimized,
-          );
-          const fallbackActive = pickTopVisibleWindowId(restored);
-          const nextActiveId = preferredActive?.id ?? fallbackActive;
-          setActiveDesktopWindowId(nextActiveId);
-          const activeWin = restored.find((w) => w.id === nextActiveId);
-          if (activeWin) setPage(activeWin.page);
-        } else {
-          openDesktopWindow(page);
-        }
-      }
-    }
-    if (!session) {
-      desktopInitializedRef.current = false;
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session, desktopMode]);
-
-  useEffect(() => {
-    if (!session || !desktopInitializedRef.current) return;
-    const nextMemory: DesktopWindowMemory = { ...desktopWindowMemoryRef.current };
-    for (const w of desktopWindows) {
-      nextMemory[w.page] = {
-        x: w.x,
-        y: w.y,
-        width: w.width,
-        height: w.height,
-        maximized: w.maximized,
-        zoom: w.zoom ?? 1,
-      };
-    }
-    desktopWindowMemoryRef.current = nextMemory;
-    saveDesktopWindowMemory(nextMemory);
-
-    const activeWin = desktopWindows.find((w) => w.id === activeDesktopWindowId);
-    saveDesktopWorkspaceSnapshot({
-      windows: desktopWindows.map((w) => ({
-        page: w.page,
-        x: w.x,
-        y: w.y,
-        width: w.width,
-        height: w.height,
-        minimized: w.minimized,
-        maximized: w.maximized,
-        zIndex: w.zIndex,
-        zoom: w.zoom ?? 1,
-      })),
-      activePage: activeWin?.page ?? null,
-    });
-  }, [session, desktopWindows, activeDesktopWindowId]);
-
-  useEffect(() => {
-    const onStorage = (event: StorageEvent) => {
-      if (event.key === DESKTOP_MODE_KEY) {
-        setDesktopModeState(readDesktopMode());
-      } else if (event.key === DESKTOP_WINDOW_MEMORY_KEY) {
-        desktopWindowMemoryRef.current = readDesktopWindowMemory(desktopStageRef.current);
-      } else if (event.key === DESKTOP_WINDOWS_KEY && session) {
-        const snapshot = readDesktopWorkspaceSnapshot(desktopStageRef.current);
-        let maxZ = desktopZRef.current;
-        setDesktopWindows(
-          snapshot.windows.map((w, index) => {
-            const meta = resolveDesktopMeta(w.page);
-            maxZ = Math.max(maxZ, w.zIndex);
-            return {
-              id: `${w.page}-sync-${index}`,
-              page: w.page,
-              title: meta.label,
-              icon: meta.icon,
-              x: w.x,
-              y: w.y,
-              width: w.width,
-              height: w.height,
-              minimized: w.minimized,
-              maximized: w.maximized,
-              zIndex: w.zIndex,
-              zoom: w.zoom ?? 1,
-            };
-          }),
-        );
-        desktopZRef.current = maxZ + 1;
-      }
-    };
-    window.addEventListener("storage", onStorage);
-    return () => window.removeEventListener("storage", onStorage);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session]);
-
-  const navigate = (nextPage: Page, options?: { maximize?: boolean }) => {
+  const navigate = (nextPage: Page) => {
     const isAdministrator = session?.isAdministrator === true;
     if (nextPage === "company" && !isAdministrator) {
       toast.error("Only an administrator can open Company Profile");
@@ -1691,7 +1390,7 @@ export function App() {
       setAdminToolsPromptOpen(true);
       return;
     }
-    commitNavigation(nextPage, options);
+    commitNavigation(nextPage);
   };
   const openGlobalSearch = () => {
     navigate("search");
@@ -1721,9 +1420,6 @@ export function App() {
     setHistoryIndex(next);
     setPage(target);
     setQuery("");
-    if (desktopMode) {
-      openDesktopWindow(target);
-    }
   };
   const goBack = () => {
     if (historyIndex > 0) visitHistory(historyIndex - 1);
@@ -2429,16 +2125,6 @@ export function App() {
       run: () => {
         setPaletteOpen(false);
         navigate("keybindings");
-      },
-    },
-    {
-      id: "action:toggle-desktop-mode",
-      label: desktopMode ? "Switch to standard mode" : "Switch to desktop mode",
-      keywords: "desktop mode window taskbar start menu workspace",
-      icon: desktopMode ? "paneDockLeft" : "desktop",
-      run: () => {
-        setPaletteOpen(false);
-        setDesktopMode(!desktopMode);
       },
     },
     {
@@ -3256,16 +2942,7 @@ export function App() {
                     canOpenItems={isAllowed("items")}
                     canOpenAccounts={isAllowed("accounts")}
                     onInspectRecord={openInspectRecord}
-                    onExit={() => {
-                      if (desktopMode) {
-                        const reportWin = desktopWindows.find(
-                          (w) => w.page === "reports",
-                        );
-                        if (reportWin) closeDesktopWindow(reportWin.id);
-                      } else {
-                        navigate("home");
-                      }
-                    }}
+                    onExit={() => navigate("home")}
                   />
                 </Suspense>
               )}
@@ -3331,10 +3008,14 @@ export function App() {
                   wallpaperAccent={wallpaperAccent}
                   textScale={textScale}
                   onTextScaleChange={setTextScale}
-                  desktopMode={desktopMode}
-                  onDesktopModeChange={setDesktopMode}
-                  simpleMode={simpleMode}
-                  onSimpleModeChange={setSimpleMode}
+                  checkingForUpdates={checkingForUpdates}
+                  availableUpdate={availableUpdate}
+                  installingUpdate={installingUpdate}
+                  updateDownloadProgress={updateDownloadProgress}
+                  onInstallUpdate={() => {
+                    if (availableUpdate) void installUpdate(availableUpdate);
+                  }}
+                  onCheckUpdates={() => void checkForUpdates(false)}
                 />
               )}
               {targetPage === "manual" && <ManualPage />}
@@ -3343,18 +3024,15 @@ export function App() {
   );
 
   return (
-    <DesktopDialogProvider desktopMode={desktopMode}>
-      <div className="block min-h-svh select-text">
-        <div className="flex h-svh min-h-0 flex-col overflow-hidden bg-canvas text-canvas-foreground">
-          {!(desktopMode && appFullscreen) && (
+    <>
+    <div className="block min-h-svh select-text">
+      <div className="flex h-svh min-h-0 flex-col overflow-hidden bg-canvas text-canvas-foreground">
             <TitleBar
-              tall={!desktopMode}
+              tall
               iconSrc={companyLogo}
               title={companyProfile?.name || "TradeLedger Office"}
-              subtitle={desktopMode ? "Desktop" : pageNames[page]}
-              showFullscreenToggle={desktopMode}
+              subtitle={pageNames[page]}
             left={
-              desktopMode ? undefined : (
               <>
                 <Button
                   className="min-[641px]:hidden"
@@ -3413,11 +3091,9 @@ export function App() {
                   orientation="vertical"
                   className="mx-1 h-4 data-vertical:self-center"
                 />
-                </>
-                )
-              }
+              </>
+            }
               center={
-                desktopMode ? undefined : (
                   <button
                     type="button"
                     onClick={() => {
@@ -3432,43 +3108,9 @@ export function App() {
                     <span className="min-w-0 flex-1 truncate text-left">Command palette, records, =calc…</span>
                     <Kbd>Ctrl+Shift+P</Kbd>
                   </button>
-                )
               }
               right={
                 <div className="flex items-center gap-1">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    aria-pressed={simpleMode}
-                    aria-label="Simple mode"
-                    title={
-                      simpleMode
-                        ? "Turn off simple mode"
-                        : "Turn on simple mode to reduce motion"
-                    }
-                    onClick={() => setSimpleMode((enabled) => !enabled)}
-                    className="h-7 gap-1.5 px-2 text-xs"
-                  >
-                    <Mdl2Icon name="view" className="size-3.5" />
-                    <span className="hidden md:inline">Simple</span>
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    aria-pressed={desktopMode}
-                    aria-label={desktopMode ? "Exit desktop mode" : "Enter desktop mode"}
-                    title={desktopMode ? "Switch to standard mode" : "Switch to desktop mode"}
-                    onClick={() => setDesktopMode(!desktopMode)}
-                    className={desktopMode ? "h-6 gap-1.5 px-2 text-xs" : "h-7 gap-1.5 px-2 text-xs"}
-                  >
-                    <Mdl2Icon name={desktopMode ? "paneDockLeft" : "desktop"} className="size-3.5" />
-                    <span className="hidden lg:inline">
-                      {desktopMode ? "Standard" : "Desktop"}
-                    </span>
-                  </Button>
-                  {!desktopMode && (
                     <CommandBar
                       compact
                       primary={[
@@ -3538,62 +3180,9 @@ export function App() {
                         },
                       ]}
                     />
-                  )}
                 </div>
               }
             />
-          )}
-          {desktopMode ? (
-            <DesktopWorkspace
-              windows={desktopWindows}
-              activeWindowId={activeDesktopWindowId}
-              isFullscreen={appFullscreen}
-              onToggleFullscreen={() => void toggleAppFullscreen(appFullscreen)}
-              startMenuOpen={desktopStartMenuOpen}
-              onStartMenuOpenChange={setDesktopStartMenuOpen}
-              onOpenCommandPalette={() => {
-                setPaletteQuery("");
-                setPaletteOpen(true);
-              }}
-              onOpenGlobalSearch={openGlobalSearch}
-              onReloadApp={() => runMenuAction("reload")}
-              onToggleTheme={() =>
-                setThemeMode(resolvedTheme === "dark" ? "light" : "dark")
-              }
-              resolvedTheme={resolvedTheme}
-              onOpenAbout={() => setAboutOpen(true)}
-              onSignOut={() => setConfirmAction("logout")}
-              username={session.username}
-              onFocusWindow={focusDesktopWindow}
-              onCloseWindow={closeDesktopWindow}
-              onCloseOtherWindows={closeOtherDesktopWindows}
-              onCloseAllWindows={closeAllDesktopWindows}
-              onMinimizeWindow={minimizeDesktopWindow}
-              onToggleMaximizeWindow={toggleMaximizeDesktopWindow}
-              onZoomWindow={zoomDesktopWindow}
-              onUpdateWindowBounds={updateDesktopWindowBounds}
-              onRestoreAndMoveWindow={restoreAndMoveDesktopWindow}
-              onSnapWindow={snapDesktopWindow}
-              onOpenPage={navigate}
-              onMinimizeAll={minimizeAllDesktopWindows}
-              onRestoreAll={restoreAllDesktopWindows}
-              onCascadeWindows={cascadeDesktopWindows}
-              onTileWindows={tileDesktopWindows}
-              onStageResize={handleDesktopStageResize}
-              onRefresh={() => void refresh()}
-              onExitDesktopMode={() => setDesktopMode(false)}
-              renderWindowContent={renderPageContent}
-              permittedNav={permittedNav}
-              navigationGroups={navigationGroups}
-              companyName={companyProfile?.name || "TradeLedger Office"}
-              connection={officeConnection}
-              dashboard={dashboard}
-              cheques={cheques}
-              pendingGoods={pendingGoods}
-              busy={busy}
-            />
-          ) : (
-            <>
           <div className="flex min-h-0 flex-1">
             <Sheet open={mobileNavOpen} onOpenChange={setMobileNavOpen}>
               <SheetContent
@@ -3922,8 +3511,6 @@ export function App() {
             username={session.username}
             busy={busy}
           />
-            </>
-          )}
           <RecordInspectorDialog
             target={inspectTarget}
             canGoBack={inspectHistory.length > 1}
@@ -4334,7 +3921,10 @@ export function App() {
           <AlertDialog
             open={confirmAction !== null}
             onOpenChange={(open) => {
-              if (!open) setConfirmAction(null);
+              if (!open) {
+                setConfirmAction(null);
+                setLogoutPassword("");
+              }
             }}
           >
             <AlertDialogContent>
@@ -4350,15 +3940,27 @@ export function App() {
                     : "The application will close. Any unsaved form changes may be lost."}
                 </AlertDialogDescription>
                 {displayedConfirmAction === "logout" && (
-                  <label className="mt-2 flex cursor-pointer items-center gap-2 text-xs text-foreground select-none">
-                    <input
-                      type="checkbox"
-                      checked={rememberOnLogout}
-                      onChange={(e) => setRememberOnLogout(e.target.checked)}
-                      className="size-3.5 accent-primary"
-                    />
-                    <span>Remember my username on this device</span>
-                  </label>
+                  <div className="mt-2 grid gap-2">
+                    <label className="flex cursor-pointer items-center gap-2 text-xs text-foreground select-none">
+                      <input
+                        type="checkbox"
+                        checked={rememberOnLogout}
+                        onChange={(e) => setRememberOnLogout(e.target.checked)}
+                        className="size-3.5 accent-primary"
+                      />
+                      <span>Automatically sign in on this device next time</span>
+                    </label>
+                    {rememberOnLogout && (
+                      <Input
+                        type="password"
+                        autoComplete="current-password"
+                        aria-label="Confirm your password to enable automatic sign-in"
+                        placeholder="Re-enter your password"
+                        value={logoutPassword}
+                        onChange={(event) => setLogoutPassword(event.target.value)}
+                      />
+                    )}
+                  </div>
                 )}
               </AlertDialogHeader>
               <AlertDialogFooter>
@@ -4366,28 +3968,51 @@ export function App() {
                   Cancel
                 </AlertDialogCancel>
                 <AlertDialogAction
+                  disabled={
+                    logoutBusy ||
+                    (displayedConfirmAction === "logout" &&
+                      rememberOnLogout &&
+                      !logoutPassword)
+                  }
                   onClick={() => {
                     const action = confirmAction;
                     setConfirmAction(null);
                     if (action === "logout") {
-                      saveRememberedUsername(
-                        rememberOnLogout ? session.username : null,
-                      );
-                      void officeBridge.auth
-                        .logout()
-                        .then(() => {
+                      setLogoutBusy(true);
+                      void (async () => {
+                        try {
+                          const connectionScope =
+                            autoLoginConnectionScope(officeConnection);
+                          if (rememberOnLogout) {
+                            await officeBridge.auth.storeAutoLoginCredential({
+                              connectionScope,
+                              username: session.username,
+                              password: logoutPassword,
+                            });
+                          } else {
+                            await officeBridge.auth.clearAutoLoginCredential(
+                              connectionScope,
+                            );
+                          }
+                          saveRememberedUsername(
+                            rememberOnLogout ? session.username : null,
+                          );
+                          await officeBridge.auth.logout();
                           setSession(null);
                           setPage("home");
                           setHistory(["home"]);
                           setHistoryIndex(0);
-                        })
-                        .catch((error) =>
+                        } catch (error) {
                           toast.error(
                             error instanceof Error
                               ? error.message
                               : "Could not log out",
-                          ),
-                        );
+                          );
+                        } finally {
+                          setLogoutBusy(false);
+                          setLogoutPassword("");
+                        }
+                      })();
                     } else if (action === "quit") void officeBridge.app.quit();
                   }}
                 >
@@ -4411,6 +4036,6 @@ export function App() {
         actions={contextMenuView?.actions ?? []}
         onClose={() => setContextMenu(null)}
       />
-    </DesktopDialogProvider>
+    </>
   );
 }
