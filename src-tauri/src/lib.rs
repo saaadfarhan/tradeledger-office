@@ -2684,19 +2684,8 @@ fn app_can_open_dev_tools() -> bool {
 fn app_open_external_url(url: String, app: tauri::AppHandle) -> Result<(), String> {
   let parsed = url::Url::parse(url.trim()).map_err(|_| "External link is invalid")?;
   let whatsapp_link = parsed.host_str() == Some("web.whatsapp.com");
-  let release_link = parsed.host_str() == Some("github.com")
-    && parsed.path_segments().is_some_and(|mut segments| {
-      segments.next() == Some("saaadfarhan")
-        && segments.next() == Some("tradeledger-office")
-        && segments.next() == Some("releases")
-        && segments.next() == Some("tag")
-        && segments.next().is_some()
-        && segments.next().is_none()
-    })
-    && parsed.query().is_none()
-    && parsed.fragment().is_none();
-  if parsed.scheme() != "https" || (!whatsapp_link && !release_link) {
-    return Err("Only WhatsApp Web and TradeLedger Office release links can be opened".into());
+  if parsed.scheme() != "https" || !whatsapp_link {
+    return Err("Only WhatsApp Web links can be opened".into());
   }
   app
     .opener()
@@ -3026,8 +3015,6 @@ fn security_configure_admin_tools_password(value:serde_json::Value,db:tauri::Sta
 pub fn run() {
   tauri::Builder::default()
     .plugin(tauri_plugin_sharekit::init())
-    .plugin(tauri_plugin_updater::Builder::new().build())
-    .plugin(tauri_plugin_process::init())
     .plugin(tauri_plugin_dialog::init())
     .plugin(tauri_plugin_opener::init())
     .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))

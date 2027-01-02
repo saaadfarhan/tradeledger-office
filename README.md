@@ -1,6 +1,6 @@
 # TradeLedger Office
 
-TradeLedger Office v0.2.9 - Simplified Mode is a desktop application for office operations and simple Udhaar tracking, including company accounts, inventory, challans, vouchers, cheques, and reports. Cash and bank accounts are maintained in the Chart of Accounts. It is not a full accounting suite.
+TradeLedger Office v0.2.10 - Simplified Mode is a desktop application for office operations and simple Udhaar tracking, including company accounts, inventory, challans, vouchers, cheques, and reports. Cash and bank accounts are maintained in the Chart of Accounts. It is not a full accounting suite.
 
 The current desktop runtime is Tauri 2. The interface uses React, TypeScript, Vite, and Tailwind CSS, with a Rust and SQLite backend. A legacy Java Swing implementation is kept under [`java-app/`](java-app/).
 
@@ -99,7 +99,7 @@ Tauri packages are written under `src-tauri/target/release/bundle/`. Verify data
 GitHub Actions workflows live in `.github/workflows/`. Enable Actions for the repository under **Settings → Actions → General**.
 
 - `build.yml` runs frontend tests/build on `ubuntu-latest` and packages the Windows installer on `windows-latest`. It runs on pushes to `main`, pull requests, and manual dispatches.
-- `release.yml` runs when a tag matching `v*` is pushed (for example `v0.2.0`). It builds the Windows NSIS and MSI packages on `windows-latest`, uploads them as a workflow artifact, and creates or updates the GitHub Release with the `gh` CLI.
+- `release.yml` runs when a tag matching `v*` is pushed (for example `v0.2.0`). It builds the Windows NSIS and MSI packages on `windows-latest`, uploads them as release assets, and creates or updates the GitHub Release with the `gh` CLI. Install releases manually; the app does not check for or install updates.
 
 Windows builds run natively on GitHub-hosted `windows-latest` runners and build both the NSIS installer (`-setup.exe`) and MSI natively. No repository runner variables are required.
 
@@ -107,7 +107,7 @@ Tag releases should match the version in `package.json` and `src-tauri/tauri.con
 
 ## Project status and limits
 
-### Version 0.2.9: Simplified Mode — Office Operations + Simple Udhaar
+### Version 0.2.10: Simplified Mode — Office Operations + Simple Udhaar
 
 The office workflow is **Challan → Simple Payment / Receipt → Cheque Record**. Saving a challan records its stock movement and party details only; no voucher is created automatically. Payment and Receipt are simple voucher entries, with no bill selection or per-bill partial/paid status. Cheque status changes update the cheque record only and do not reverse payment records or modify challans.
 

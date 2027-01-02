@@ -1,8 +1,4 @@
 import { officeBridge } from "@/api/officeBridge";
-import { getVersion } from "@tauri-apps/api/app";
-import { isTauri } from "@tauri-apps/api/core";
-import { relaunch } from "@tauri-apps/plugin-process";
-import { check as checkUpdater } from "@tauri-apps/plugin-updater";
 import {
   lazy,
   Suspense,
@@ -92,10 +88,6 @@ import type {
 import { REPORT_NAMES } from "@/lib/report-names";
 import { matchAppKeybinding } from "@/lib/app-keybindings";
 import { autoLoginConnectionScope } from "@/lib/auto-login";
-import {
-  checkForLatestRelease,
-  nextUpdateCheckAt,
-} from "@/lib/update-check";
 import {
   evaluatePaletteMath,
   fuzzyScoreText,
@@ -291,9 +283,6 @@ const sidebarHeadingClassName =
   "h-10 rounded-md border border-transparent px-3 py-2 text-sm font-semibold tracking-normal text-foreground transition-colors hover:bg-muted hover:no-underline";
 const SIDEBAR_PINNED_KEY = "purchase-sale-sidebar-pinned";
 const SIDEBAR_WIDTH_KEY = "purchase-sale-sidebar-width";
-const NEXT_UPDATE_CHECK_KEY = "tradeledger-next-update-check";
-const UPDATE_CHECK_TIMEOUT_MS = 15_000;
-const UPDATE_DOWNLOAD_TIMEOUT_MS = 15 * 60 * 1000;
 const DEFAULT_SIDEBAR_WIDTH = 320;
 const MIN_SIDEBAR_WIDTH = 200;
 const MAX_SIDEBAR_WIDTH = 440;
@@ -486,168 +475,6 @@ export function App() {
   const lastConfirmAction = useRef<"logout" | "quit" | null>(null);
   if (confirmAction) lastConfirmAction.current = confirmAction;
   const displayedConfirmAction = confirmAction ?? lastConfirmAction.current;
-  const [checkingForUpdates, setCheckingForUpdates] = useState(false);
-  const [availableUpdate, setAvailableUpdate] = useState<string | null>(null);
-  const [installingUpdate, setInstallingUpdate] = useState(false);
-  const [updateDownloadProgress, setUpdateDownloadProgress] = useState<number | null>(null);
-  const [nextUpdateCheckTime, setNextUpdateCheckTime] = useState<number | null>(null);
-  const updateCheckInFlight = useRef(false);
-  const updateInstallInFlight = useRef(false);
-  const recordNextUpdateCheck = useCallback((succeeded: boolean) => {
-    const nextCheck = nextUpdateCheckAt(Date.now(), succeeded);
-    setNextUpdateCheckTime(nextCheck);
-    try {
-      window.localStorage.setItem(NEXT_UPDATE_CHECK_KEY, String(nextCheck));
-    } catch {
-      // The in-memory timer still retries during this app session.
-    }
-  }, []);
-  const installUpdate = useCallback(async (expectedVersion: string) => {
-    if (updateInstallInFlight.current) return;
-    updateInstallInFlight.current = true;
-    setInstallingUpdate(true);
-    setUpdateDownloadProgress(null);
-    let update: Awaited<ReturnType<typeof checkUpdater>> = null;
-    try {
-      update = await checkUpdater({ timeout: UPDATE_CHECK_TIMEOUT_MS });
-      if (!update) {
-        setAvailableUpdate(null);
-        toast.info("No update is currently available.");
-        return;
-      }
-      if (update.version !== expectedVersion) {
-        setAvailableUpdate(update.version);
-        toast.info(`TradeLedger Office ${update.version} is available. Confirm the new version before installing.`);
-        return;
-      }
-
-      let downloadedBytes = 0;
-      let contentLength = 0;
-      await update.downloadAndInstall((event) => {
-        if (event.event === "Started") {
-          contentLength = event.data.contentLength ?? 0;
-          setUpdateDownloadProgress(0);
-        } else if (event.event === "Progress") {
-          downloadedBytes += event.data.chunkLength;
-          if (contentLength > 0) {
-            setUpdateDownloadProgress(
-              Math.min(99, Math.floor((downloadedBytes / contentLength) * 100)),
-            );
-          }
-        } else {
-          setUpdateDownloadProgress(100);
-        }
-      }, { timeout: UPDATE_DOWNLOAD_TIMEOUT_MS });
-      await update.close();
-      update = null;
-      await relaunch();
-    } catch (cause) {
-      recordNextUpdateCheck(false);
-      toast.error(
-        cause instanceof Error
-          ? `Could not install update: ${cause.message}`
-          : "Could not install update",
-      );
-    } finally {
-      if (update) {
-        try {
-          await update.close();
-        } catch (cause) {
-          toast.error(
-            cause instanceof Error
-              ? `Could not release update resources: ${cause.message}`
-              : "Could not release update resources",
-          );
-        }
-      }
-      updateInstallInFlight.current = false;
-      setInstallingUpdate(false);
-    }
-  }, [recordNextUpdateCheck]);
-  const checkForUpdates = useCallback(async (background = false) => {
-    if (updateCheckInFlight.current || updateInstallInFlight.current) return;
-    updateCheckInFlight.current = true;
-    setCheckingForUpdates(true);
-    try {
-      const currentVersion = await getVersion();
-      if (isTauri() && /Windows/i.test(navigator.userAgent)) {
-        const update = await checkUpdater({ timeout: UPDATE_CHECK_TIMEOUT_MS });
-        recordNextUpdateCheck(true);
-        if (update) {
-          const version = update.version;
-          await update.close();
-          setAvailableUpdate(version);
-          toast.info(`TradeLedger Office ${version} is available`, {
-            description: "Download and install after confirmation.",
-            duration: 30_000,
-            action: {
-              label: "Install update",
-              onClick: () => void installUpdate(version),
-            },
-          });
-        } else {
-          setAvailableUpdate(null);
-          if (!background) {
-            toast.success(`TradeLedger Office is up to date (${currentVersion})`);
-          }
-        }
-      } else {
-        const release = await checkForLatestRelease(currentVersion);
-        recordNextUpdateCheck(true);
-        if (release) {
-          toast.info(`TradeLedger Office ${release.version} is available`, {
-            description: "Open the release page to choose whether to download it.",
-            duration: 10_000,
-            action: {
-              label: "View release",
-              onClick: () => {
-                void officeBridge.app.openExternalUrl(release.url).catch((cause) =>
-                  toast.error(
-                    cause instanceof Error
-                      ? cause.message
-                      : "Could not open the release page",
-                  ),
-                );
-              },
-            },
-          });
-        } else if (!background) {
-          toast.success(`TradeLedger Office is up to date (${currentVersion})`);
-        }
-      }
-    } catch (cause) {
-      recordNextUpdateCheck(false);
-      toast.error(
-        cause instanceof Error
-          ? `Could not check for updates: ${cause.message}`
-          : "Could not check for updates",
-      );
-    } finally {
-      updateCheckInFlight.current = false;
-      setCheckingForUpdates(false);
-    }
-  }, [installUpdate, recordNextUpdateCheck]);
-
-  useEffect(() => {
-    if (!session) return;
-    let nextCheck = Date.now();
-    try {
-      const saved = Number(window.localStorage.getItem(NEXT_UPDATE_CHECK_KEY));
-      if (Number.isFinite(saved) && saved > 0) nextCheck = saved;
-    } catch {
-      // Check on launch if the preference cannot be read.
-    }
-    setNextUpdateCheckTime(nextCheck);
-  }, [session]);
-  useEffect(() => {
-    if (!session || nextUpdateCheckTime === null) return;
-    const delay = Math.max(0, nextUpdateCheckTime - Date.now());
-    const timer = window.setTimeout(
-      () => void checkForUpdates(true),
-      delay,
-    );
-    return () => window.clearTimeout(timer);
-  }, [checkForUpdates, nextUpdateCheckTime, session]);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [users, setUsers] = useState<OfficeUser[]>([]);
   const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([]);
@@ -3008,14 +2835,6 @@ export function App() {
                   wallpaperAccent={wallpaperAccent}
                   textScale={textScale}
                   onTextScaleChange={setTextScale}
-                  checkingForUpdates={checkingForUpdates}
-                  availableUpdate={availableUpdate}
-                  installingUpdate={installingUpdate}
-                  updateDownloadProgress={updateDownloadProgress}
-                  onInstallUpdate={() => {
-                    if (availableUpdate) void installUpdate(availableUpdate);
-                  }}
-                  onCheckUpdates={() => void checkForUpdates(false)}
                 />
               )}
               {targetPage === "manual" && <ManualPage />}

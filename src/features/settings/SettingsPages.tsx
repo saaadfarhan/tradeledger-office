@@ -46,12 +46,6 @@ export function SettingsPage({
   wallpaperAccent,
   textScale,
   onTextScaleChange,
-  checkingForUpdates,
-  availableUpdate,
-  installingUpdate,
-  updateDownloadProgress,
-  onInstallUpdate,
-  onCheckUpdates,
 }: {
   themeMode: ThemeMode;
   onThemeModeChange: (mode: ThemeMode) => void;
@@ -62,12 +56,6 @@ export function SettingsPage({
   wallpaperAccent: string | null;
   textScale: TextScale;
   onTextScaleChange: (scale: TextScale) => void;
-  checkingForUpdates: boolean;
-  availableUpdate: string | null;
-  installingUpdate: boolean;
-  updateDownloadProgress: number | null;
-  onInstallUpdate: () => void;
-  onCheckUpdates: () => void;
 }) {
   const [pageSize, setPageSize] = useState(readTablePageSize);
   const updatePageSize = (value: string) => {
@@ -336,46 +324,6 @@ export function SettingsPage({
         </div>
       </div>
 
-      <div className="space-y-2">
-        <h2 className="px-1 text-sm font-semibold text-foreground">Updates</h2>
-        <div className="flex flex-col justify-between gap-4 rounded-lg border border-border bg-card p-4 shadow-xs sm:flex-row sm:items-center">
-          <div className="min-w-0">
-            <p className="text-sm font-semibold text-foreground">
-              TradeLedger Office updates
-            </p>
-            <p className="text-xs text-muted-foreground">
-              TradeLedger Office updates are signature-verified. Downloads and
-              installation start only after you confirm.
-            </p>
-            {installingUpdate && (
-              <p className="mt-1 text-xs text-muted-foreground" role="status">
-                {updateDownloadProgress === null
-                  ? "Preparing update…"
-                  : `Downloading update: ${updateDownloadProgress}%`}
-              </p>
-            )}
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {availableUpdate && (
-              <Button
-                type="button"
-                disabled={checkingForUpdates || installingUpdate}
-                onClick={onInstallUpdate}
-              >
-                {installingUpdate ? "Installing update…" : `Install ${availableUpdate}`}
-              </Button>
-            )}
-            <Button
-              type="button"
-              variant="outline"
-              disabled={checkingForUpdates || installingUpdate}
-              onClick={onCheckUpdates}
-            >
-              {checkingForUpdates ? "Checking…" : "Check for updates"}
-            </Button>
-          </div>
-        </div>
-      </div>
     </section>
   );
 }
