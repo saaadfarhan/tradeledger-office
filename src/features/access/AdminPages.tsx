@@ -234,23 +234,12 @@ export function UserRightsPage({
     }
     if (!deviceName.trim()) return;
     setIssuingDevice(true);
-    let credentialIssued = false;
     try {
       const issued = await officeBridge.devices.create({
         username: deviceUser,
         name: deviceName.trim(),
       });
-      credentialIssued = true;
       setIssuedPassphrase(issued.passphrase);
-      const file = new Blob([JSON.stringify(issued.bundle, null, 2)], {
-        type: "application/json",
-      });
-      const url = URL.createObjectURL(file);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `tradeledger-device-${issued.device.deviceId}.json`;
-      link.click();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       setDeviceName("");
       toast.success(
         "Device credential issued. Give its file and one-time passphrase to the user through separate trusted channels.",
@@ -266,13 +255,7 @@ export function UserRightsPage({
       }
     } catch (error) {
       toast.error(
-        credentialIssued
-          ? error instanceof Error
-            ? `Credential issued, but its file could not be downloaded: ${error.message}`
-            : "Credential issued, but its file could not be downloaded"
-          : error instanceof Error
-            ? error.message
-            : "Could not issue device credential",
+        error instanceof Error ? error.message : "Could not issue device credential",
       );
     } finally {
       setIssuingDevice(false);

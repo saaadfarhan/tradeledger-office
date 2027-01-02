@@ -126,12 +126,19 @@ export function SearchableItemSelect({
   showStock?: boolean;
 }) {
   const [open, setOpen] = React.useState(false);
+  const [searchQuery, setSearchQuery] = React.useState("");
   const selected = items.find((item) => item.code === value);
   const hasItems = items.length > 0;
   return (
     <div className="grid gap-1.5">
       <div className="relative min-w-0">
-        <Popover open={open} onOpenChange={setOpen}>
+        <Popover
+          open={open}
+          onOpenChange={(nextOpen) => {
+            setOpen(nextOpen);
+            if (nextOpen) setSearchQuery("");
+          }}
+        >
           <PopoverTrigger
             render={
               <Button
@@ -165,7 +172,11 @@ export function SearchableItemSelect({
             className="w-[min(28rem,calc(100vw-2rem))] p-0"
           >
             <Command>
-              <CommandInput placeholder="Search by code, name, brand, or category…" />
+              <CommandInput
+                placeholder="Search by code, name, brand, or category…"
+                value={searchQuery}
+                onValueChange={setSearchQuery}
+              />
               <CommandList>
                 <CommandEmpty>
                   {emptyHint ?? "No matching catalog items."}
@@ -303,7 +314,7 @@ export function FormSelect({
     defaultFilter(`${option.label} ${option.value}`, searchQuery.trim()) > 0,
   ).length;
   const selectControl = shouldSearch ? (
-    <Popover open={open} onOpenChange={(nextOpen) => { setOpen(nextOpen); if (!nextOpen) setSearchQuery(""); }}>
+    <Popover open={open} onOpenChange={(nextOpen) => { setOpen(nextOpen); if (nextOpen) setSearchQuery(""); }}>
       <PopoverTrigger
         render={
           <Button
@@ -554,7 +565,7 @@ export function FormMultiSelect({
       open={open}
       onOpenChange={(nextOpen) => {
         setOpen(nextOpen);
-        if (!nextOpen) setSearchQuery("");
+        setSearchQuery("");
       }}
     >
       <PopoverTrigger
@@ -955,7 +966,7 @@ export function PersistentSelectField({
           }, 150);
         }
         setPickerOpen(nextOpen);
-        if (!nextOpen) setSearchQuery("");
+        setSearchQuery("");
       }}
       onOpenChangeComplete={(nextOpen) => {
         if (!nextOpen && pendingPickerFocus.current) {
