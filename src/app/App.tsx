@@ -27,9 +27,7 @@ import {
   toggleAppFullscreen,
   useTauriWindowState,
 } from "@/components/layout/TitleBar";
-import {
-  saveRememberedUsername,
-} from "@/lib/preferences";
+import { errorMessage } from "@/lib/errors";
 import { Field } from "@/components/forms/Fields";
 import { Separator } from "@/components/ui/separator";
 import {
@@ -87,7 +85,6 @@ import type {
 } from "@/types";
 import { REPORT_NAMES } from "@/lib/report-names";
 import { matchAppKeybinding } from "@/lib/app-keybindings";
-import { autoLoginConnectionScope } from "@/lib/auto-login";
 import {
   evaluatePaletteMath,
   fuzzyScoreText,
@@ -469,8 +466,6 @@ export function App() {
   const [confirmAction, setConfirmAction] = useState<"logout" | "quit" | null>(
     null,
   );
-  const [rememberOnLogout, setRememberOnLogout] = useState(true);
-  const [logoutPassword, setLogoutPassword] = useState("");
   const [logoutBusy, setLogoutBusy] = useState(false);
   const lastConfirmAction = useRef<"logout" | "quit" | null>(null);
   if (confirmAction) lastConfirmAction.current = confirmAction;
@@ -700,9 +695,7 @@ export function App() {
         }
       } catch (error) {
         toast.error(
-          error instanceof Error
-            ? error.message
-            : "Could not check office connection",
+          `Could not check office connection: ${errorMessage(error, "Unknown error")}`,
         );
       } finally {
         setAuthLoading(false);
@@ -3739,10 +3732,7 @@ export function App() {
           <AlertDialog
             open={confirmAction !== null}
             onOpenChange={(open) => {
-              if (!open) {
-                setConfirmAction(null);
-                setLogoutPassword("");
-              }
+              if (!open) setConfirmAction(null);
             }}
           >
             <AlertDialogContent>
@@ -3757,41 +3747,13 @@ export function App() {
                     ? `You will be signed out as ${session.username}. Unsaved form changes may be lost.`
                     : "The application will close. Any unsaved form changes may be lost."}
                 </AlertDialogDescription>
-                {displayedConfirmAction === "logout" && (
-                  <div className="mt-2 grid gap-2">
-                    <label className="flex cursor-pointer items-center gap-2 text-xs text-foreground select-none">
-                      <input
-                        type="checkbox"
-                        checked={rememberOnLogout}
-                        onChange={(e) => setRememberOnLogout(e.target.checked)}
-                        className="size-3.5 accent-primary"
-                      />
-                      <span>Automatically sign in on this device next time</span>
-                    </label>
-                    {rememberOnLogout && (
-                      <Input
-                        type="password"
-                        autoComplete="current-password"
-                        aria-label="Confirm your password to enable automatic sign-in"
-                        placeholder="Re-enter your password"
-                        value={logoutPassword}
-                        onChange={(event) => setLogoutPassword(event.target.value)}
-                      />
-                    )}
-                  </div>
-                )}
               </AlertDialogHeader>
               <AlertDialogFooter>
                 <AlertDialogCancel onClick={() => setConfirmAction(null)}>
                   Cancel
                 </AlertDialogCancel>
                 <AlertDialogAction
-                  disabled={
-                    logoutBusy ||
-                    (displayedConfirmAction === "logout" &&
-                      rememberOnLogout &&
-                      !logoutPassword)
-                  }
+                  disabled={logoutBusy}
                   onClick={() => {
                     const action = confirmAction;
                     setConfirmAction(null);
@@ -3799,22 +3761,6 @@ export function App() {
                       setLogoutBusy(true);
                       void (async () => {
                         try {
-                          const connectionScope =
-                            autoLoginConnectionScope(officeConnection);
-                          if (rememberOnLogout) {
-                            await officeBridge.auth.storeAutoLoginCredential({
-                              connectionScope,
-                              username: session.username,
-                              password: logoutPassword,
-                            });
-                          } else {
-                            await officeBridge.auth.clearAutoLoginCredential(
-                              connectionScope,
-                            );
-                          }
-                          saveRememberedUsername(
-                            rememberOnLogout ? session.username : null,
-                          );
                           await officeBridge.auth.logout();
                           setSession(null);
                           setPage("home");
@@ -3822,13 +3768,10 @@ export function App() {
                           setHistoryIndex(0);
                         } catch (error) {
                           toast.error(
-                            error instanceof Error
-                              ? error.message
-                              : "Could not log out",
+                            errorMessage(error, "Could not log out"),
                           );
                         } finally {
                           setLogoutBusy(false);
-                          setLogoutPassword("");
                         }
                       })();
                     } else if (action === "quit") void officeBridge.app.quit();

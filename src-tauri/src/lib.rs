@@ -226,9 +226,10 @@ fn atomic_config_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
 fn connection_get(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
   let path = config_directory(&app)?.join("office-connection.json");
   if !path.exists() { return Ok(serde_json::json!({"mode":"local"})); }
-  let value: serde_json::Value = serde_json::from_slice(&std::fs::read(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-  let url = value["url"].as_str().ok_or("Saved office connection is invalid")?;
-  let fingerprint = value["fingerprint"].as_str().ok_or("Saved office connection is invalid")?;
+  let bytes = std::fs::read(&path).map_err(|error|format!("Could not read saved office connection at {}: {error}",path.display()))?;
+  let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|error|format!("Saved office connection at {} is not valid JSON: {error}",path.display()))?;
+  let url = value["url"].as_str().ok_or("Saved office connection is missing the server address. Open Office connection and enter the details again.")?;
+  let fingerprint = value["fingerprint"].as_str().ok_or("Saved office connection is missing the certificate fingerprint. Open Office connection and enter the details again.")?;
   Ok(serde_json::json!({"mode":"remote","url":url,"fingerprint":fingerprint}))
 }
 #[tauri::command(rename="connection:configure-remote")]
@@ -239,7 +240,7 @@ fn connection_configure_remote(app: tauri::AppHandle, value: RemoteConnectionInp
   if fingerprint.len() != 64 || !fingerprint.bytes().all(|b| b.is_ascii_hexdigit()) { return Err("Server certificate fingerprint must be 64 hexadecimal characters".into()); }
   let path = config_directory(&app)?.join("office-connection.json");
   let bytes = serde_json::to_vec(&serde_json::json!({"url":url,"fingerprint":value.fingerprint.trim()})).map_err(|e| e.to_string())?;
-  atomic_config_write(&path, &bytes)?;
+  atomic_config_write(&path, &bytes).map_err(|error|format!("Could not save office connection to {}: {error}",path.display()))?;
   *remote.token.lock().map_err(|e|e.to_string())?=None;remote.event_generation.fetch_add(1,Ordering::SeqCst);
   auth.0.lock().map_err(|e|e.to_string())?.session=None;
   Ok(serde_json::json!({"mode":"remote","url":url,"fingerprint":value.fingerprint.trim()}))
@@ -247,10 +248,29 @@ fn connection_configure_remote(app: tauri::AppHandle, value: RemoteConnectionInp
 #[tauri::command(rename="connection:use-local")]
 fn connection_use_local(app: tauri::AppHandle, remote:tauri::State<'_,RemoteAuthState>, auth:tauri::State<'_,AuthState>) -> Result<serde_json::Value, String> {
   let path = config_directory(&app)?.join("office-connection.json");
-  if path.exists() { std::fs::remove_file(path).map_err(|e| e.to_string())?; }
+  if path.exists() { std::fs::remove_file(&path).map_err(|error|format!("Could not remove saved office connection at {}: {error}",path.display()))?; }
   *remote.token.lock().map_err(|e|e.to_string())?=None;remote.event_generation.fetch_add(1,Ordering::SeqCst);
   auth.0.lock().map_err(|e|e.to_string())?.session=None;
   Ok(serde_json::json!({"mode":"local"}))
+}
+fn clear_legacy_auto_login_scope(scope: &str) {
+  if scope.is_empty() || scope.len() > 1024 { return; }
+  let account = format!("auto-login:{}", hex::encode(sha2::Sha256::digest(scope.as_bytes())));
+  if let Ok(entry) = keyring::Entry::new("TradeLedger", &account) {
+    let _ = entry.delete_credential();
+  }
+}
+fn clear_legacy_auto_login_credentials(app: &tauri::AppHandle) {
+  clear_legacy_auto_login_scope("local");
+  if let Ok(connection) = connection_get(app.clone()) {
+    if connection["mode"] == "remote" {
+      if let Some(url) = connection["url"].as_str() {
+        let fingerprint = connection["fingerprint"].as_str().unwrap_or("").chars().filter(|c| *c != ':' && !c.is_whitespace()).collect::<String>().to_ascii_lowercase();
+        let identity = if fingerprint.is_empty() { url.trim().to_owned() } else { fingerprint };
+        if !identity.is_empty() { clear_legacy_auto_login_scope(&format!("remote:{identity}")); }
+      }
+    }
+  }
 }
 fn device_credential_path(app:&tauri::AppHandle)->Result<PathBuf,String>{
   Ok(bootstrap_dir(app)?.join("office-device-credential.json"))
@@ -300,77 +320,116 @@ fn load_device_credential(app:&tauri::AppHandle)->Result<Option<String>,String>{
     Err(_)=>Ok(None),
   }
 }
+fn error_chain(error:&(dyn std::error::Error+'static))->String{
+  let mut parts=Vec::new();
+  let mut current=Some(error);
+  while let Some(cause)=current{
+    let text=cause.to_string();
+    if text.trim().is_empty(){break}
+    if !parts.iter().any(|part|part==&text){parts.push(text);}
+    current=cause.source();
+  }
+  parts.join(": ")
+}
+fn connect_office_server(host:&str,port:u16)->Result<TcpStream,String>{
+  let addresses=(host,port).to_socket_addrs().map_err(|error|format!("Could not resolve office server address {host}:{port}: {}",error_chain(&error)))?.collect::<Vec<_>>();
+  if addresses.is_empty(){return Err(format!("Office server address {host}:{port} did not resolve to any IP address"))}
+  let mut failures=Vec::new();
+  for address in &addresses{
+    match TcpStream::connect_timeout(address,Duration::from_secs(10)){
+      Ok(stream)=>return Ok(stream),
+      Err(error)=>failures.push(format!("{address}: {}",error_chain(&error))),
+    }
+  }
+  Err(format!("Could not connect to office server {host}:{port}. Attempted {}: {}. Check that the server is running, the server address and port are correct, and firewall allows TCP port {port}.",if addresses.len()==1{"1 address".to_owned()}else{format!("{} addresses",addresses.len())},failures.join("; ")))
+}
+fn open_office_connection(app:&tauri::AppHandle,connection:&serde_json::Value,missing_credential:&str,read_timeout:Duration)->Result<(openssl::ssl::SslStream<TcpStream>,String),String>{
+  let raw_url=connection["url"].as_str().ok_or("Saved shared-office connection is missing the server address. Open Office connection and enter the server details again.")?;
+  let endpoint=url::Url::parse(raw_url).map_err(|error|format!("Saved office server address '{raw_url}' is invalid: {error}"))?;
+  let host=endpoint.host_str().ok_or_else(||format!("Saved office server address '{raw_url}' has no host name"))?;
+  let port=endpoint.port_or_known_default().ok_or_else(||format!("Saved office server address '{raw_url}' has no port number"))?;
+  let expected=connection["fingerprint"].as_str().unwrap_or("").chars().filter(|c|*c!=':'&&!c.is_whitespace()).collect::<String>().to_ascii_lowercase();
+  if expected.len()!=64||!expected.bytes().all(|byte|byte.is_ascii_hexdigit()){
+    return Err("Saved shared-office certificate fingerprint is invalid. Open Office connection and enter the server details again.".into());
+  }
+  let credential=load_device_credential(app)?.ok_or_else(||missing_credential.to_owned())?;
+  let credential:serde_json::Value=serde_json::from_str(&credential).map_err(|error|format!("Saved office device credential is not valid JSON: {error}"))?;
+  let certificate_text=credential["certificate"].as_str().ok_or("Saved office device credential is missing its certificate")?;
+  let private_key_text=credential["privateKey"].as_str().ok_or("Saved office device credential is missing its private key")?;
+  let certificate=X509::from_pem(certificate_text.as_bytes()).map_err(|error|format!("Saved office device certificate cannot be parsed: {}",error_chain(&error)))?;
+  let private_key=PKey::private_key_from_pem(private_key_text.as_bytes()).map_err(|error|format!("Saved office device private key cannot be parsed: {}",error_chain(&error)))?;
+  let mut connector=SslConnector::builder(SslMethod::tls()).map_err(|error|format!("Could not initialize TLS for office server {host}:{port}: {}",error_chain(&error)))?;
+  connector.set_verify(SslVerifyMode::NONE);
+  connector.set_certificate(&certificate).map_err(|error|format!("Could not configure office device certificate for {host}:{port}: {}",error_chain(&error)))?;
+  connector.set_private_key(&private_key).map_err(|error|format!("Could not configure office device private key for {host}:{port}: {}",error_chain(&error)))?;
+  connector.check_private_key().map_err(|error|format!("Office device private key does not match its certificate: {}",error_chain(&error)))?;
+  let tcp=connect_office_server(host,port)?;
+  tcp.set_read_timeout(Some(read_timeout)).map_err(|error|format!("Could not set read timeout for office server {host}:{port}: {}",error_chain(&error)))?;
+  tcp.set_write_timeout(Some(Duration::from_secs(15))).map_err(|error|format!("Could not set write timeout for office server {host}:{port}: {}",error_chain(&error)))?;
+  let stream=connector.build().connect(host,tcp).map_err(|error|format!("TLS handshake with office server {host}:{port} failed: {}",error_chain(&error)))?;
+  let peer=stream.ssl().peer_certificate().ok_or_else(||format!("Office server {host}:{port} did not present a TLS certificate"))?;
+  let der=peer.to_der().map_err(|error|format!("Could not read the TLS certificate from office server {host}:{port}: {}",error_chain(&error)))?;
+  let fingerprint=openssl::sha::sha256(&der).iter().map(|byte|format!("{byte:02x}")).collect::<String>();
+  if fingerprint!=expected{
+    return Err(format!("Office server certificate fingerprint mismatch for {host}:{port}. Expected {expected}, received {fingerprint}. Re-check the certificate fingerprint shown on the office server."));
+  }
+  let host_header=endpoint.host().map(|value|value.to_string()).unwrap_or_else(||host.to_owned());
+  Ok((stream,format!("{host_header}:{port}")))
+}
 fn remote_rpc_request(app:&tauri::AppHandle,request:RemoteRpcInput,token:Option<String>)->Result<(serde_json::Value,Option<String>),String>{
   let connection=connection_get(app.clone())?;
-  let endpoint=url::Url::parse(connection["url"].as_str().ok_or("Remote office is not configured")?).map_err(|e|e.to_string())?;
-  let host=endpoint.host_str().ok_or("Remote office address is invalid")?;
-  let port=endpoint.port_or_known_default().ok_or("Remote office port is missing")?;
-  let expected=connection["fingerprint"].as_str().unwrap_or("").chars().filter(|c|*c!=':'&&!c.is_whitespace()).collect::<String>().to_ascii_lowercase();
-  let credential=load_device_credential(app)?.ok_or("Import an office device credential before connecting to the shared office")?;
-  let credential:serde_json::Value=serde_json::from_str(&credential).map_err(|_|"Saved office device credential is invalid")?;
-  let certificate=X509::from_pem(credential["certificate"].as_str().ok_or("Saved office device certificate is missing")?.as_bytes()).map_err(|e|e.to_string())?;
-  let private_key=PKey::private_key_from_pem(credential["privateKey"].as_str().ok_or("Saved office device private key is missing")?.as_bytes()).map_err(|e|e.to_string())?;
-  let mut connector=SslConnector::builder(SslMethod::tls()).map_err(|e|e.to_string())?;
-  connector.set_verify(SslVerifyMode::NONE);
-  connector.set_certificate(&certificate).map_err(|e|e.to_string())?;
-  connector.set_private_key(&private_key).map_err(|e|e.to_string())?;
-  connector.check_private_key().map_err(|e|e.to_string())?;
-  let addresses=(host,port).to_socket_addrs().map_err(|e|format!("Could not resolve the office server: {e}"))?;
-  let mut tcp=None;
-  for address in addresses { if let Ok(stream)=TcpStream::connect_timeout(&address,Duration::from_secs(10)){tcp=Some(stream);break;} }
-  let tcp=tcp.ok_or("Could not connect to the office server")?;
-  tcp.set_read_timeout(Some(Duration::from_secs(15))).map_err(|e|e.to_string())?;
-  tcp.set_write_timeout(Some(Duration::from_secs(15))).map_err(|e|e.to_string())?;
-  let connector=connector.build();
-  let mut stream=connector.connect(host,tcp).map_err(|e|format!("Could not establish a secure office connection: {e}"))?;
-  let peer=stream.ssl().peer_certificate().ok_or("The office server did not present a certificate")?;
-  let fingerprint=openssl::sha::sha256(&peer.to_der().map_err(|e|e.to_string())?).iter().map(|b|format!("{b:02x}")).collect::<String>();
-  if fingerprint!=expected{return Err("Office server certificate does not match the trusted fingerprint".into())}
-  let body=serde_json::to_vec(&serde_json::json!({"channel":request.channel,"args":request.args})).map_err(|e|e.to_string())?;
-  let host_header=endpoint.host().map(|h|h.to_string()).unwrap_or_else(||host.to_owned());
-  let mut headers=format!("POST /rpc HTTP/1.1\r\nHost: {host_header}:{port}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n",body.len());
+  let channel=request.channel.clone();
+  let (mut stream,server)=open_office_connection(app,&connection,"Import an office device credential before connecting to the shared office",Duration::from_secs(15))?;
+  let body=serde_json::to_vec(&serde_json::json!({"channel":channel,"args":request.args})).map_err(|error|format!("Could not encode '{channel}' request for office server {server}: {error}"))?;
+  let mut headers=format!("POST /rpc HTTP/1.1\r\nHost: {server}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n",body.len());
   if let Some(token)=token.as_ref(){headers.push_str(&format!("authorization: Bearer {token}\r\n"));}
   headers.push_str("\r\n");
-  stream.write_all(headers.as_bytes()).and_then(|_|stream.write_all(&body)).and_then(|_|stream.flush()).map_err(|e|format!("Could not send request to the office server: {e}"))?;
+  stream.write_all(headers.as_bytes()).and_then(|_|stream.write_all(&body)).and_then(|_|stream.flush()).map_err(|error|format!("Could not send '{channel}' request to office server {server}: {}",error_chain(&error)))?;
   let mut response=Vec::new();
-  stream.read_to_end(&mut response).map_err(|e|format!("Could not read the office server response: {e}"))?;
-  if response.len()>2*1024*1024+16_384{return Err("Office server response is too large".into())}
-  let boundary=response.windows(4).position(|w|w==b"\r\n\r\n").ok_or("Office server returned an invalid response")?;
+  stream.read_to_end(&mut response).map_err(|error|format!("Could not read response for '{channel}' from office server {server}: {}",error_chain(&error)))?;
+  if response.len()>2*1024*1024+16_384{return Err(format!("Office server {server} response for '{channel}' exceeds the 2 MB limit ({} bytes)",response.len()))}
+  let boundary=response.windows(4).position(|w|w==b"\r\n\r\n").ok_or_else(||format!("Office server {server} returned an invalid HTTP response for '{channel}': missing header terminator after {} bytes",response.len()))?;
   let header=String::from_utf8_lossy(&response[..boundary]);
-  let status=header.lines().next().and_then(|line|line.split_whitespace().nth(1)).and_then(|value|value.parse::<u16>().ok()).ok_or("Office server returned an invalid response status")?;
-  let content_length=header.lines().find_map(|line|line.to_ascii_lowercase().strip_prefix("content-length:").and_then(|n|n.trim().parse::<usize>().ok())).ok_or("Office server response length is missing")?;
+  let status_line=header.lines().next().unwrap_or("").trim();
+  let status=status_line.split_whitespace().nth(1).and_then(|value|value.parse::<u16>().ok()).ok_or_else(||format!("Office server {server} returned an invalid HTTP status line for '{channel}': '{status_line}'"))?;
+  let content_length=header.lines().find_map(|line|line.to_ascii_lowercase().strip_prefix("content-length:").and_then(|n|n.trim().parse::<usize>().ok())).ok_or_else(||format!("Office server {server} response for '{channel}' (HTTP {status}) is missing the Content-Length header"))?;
   let body_start=boundary+4;
-  if content_length>2*1024*1024||response.len()<body_start+content_length{return Err("Office server response is incomplete or too large".into())}
-  let payload:serde_json::Value=serde_json::from_slice(&response[body_start..body_start+content_length]).map_err(|e|e.to_string())?;
+  if content_length>2*1024*1024{return Err(format!("Office server {server} response for '{channel}' (HTTP {status}) declares {content_length} body bytes, exceeding the 2 MB limit"))}
+  if response.len()<body_start+content_length{return Err(format!("Office server {server} response for '{channel}' (HTTP {status}) is incomplete: expected {content_length} body bytes, received {}",response.len().saturating_sub(body_start)))}
+  let payload:serde_json::Value=serde_json::from_slice(&response[body_start..body_start+content_length]).map_err(|error|format!("Office server {server} returned invalid JSON for '{channel}' (HTTP {status}): {error}"))?;
   if status==401{return Err(format!("OFFICE_AUTH_EXPIRED:{}",payload["error"].as_str().unwrap_or("Sign-in expired. Please sign in again.")))}
-  if !(200..300).contains(&status){return Err(payload["error"].as_str().unwrap_or("Office server request failed").to_owned())}
+  if !(200..300).contains(&status){
+    let detail=payload["error"].as_str().unwrap_or("the server did not include an error message");
+    return Err(format!("Office server {server} rejected '{channel}' with HTTP {status}: {detail}"));
+  }
   Ok((payload["value"].clone(),payload["token"].as_str().map(str::to_owned)))
 }
 fn remote_event_connection(app:&tauri::AppHandle,token:&str)->Result<bool,String>{
   let connection=connection_get(app.clone())?;
-  let endpoint=url::Url::parse(connection["url"].as_str().ok_or("Remote office is not configured")?).map_err(|e|e.to_string())?;
-  let host=endpoint.host_str().ok_or("Remote office address is invalid")?;let port=endpoint.port_or_known_default().ok_or("Remote office port is missing")?;
-  let expected=connection["fingerprint"].as_str().unwrap_or("").chars().filter(|c|*c!=':'&&!c.is_whitespace()).collect::<String>().to_ascii_lowercase();
-  let stored=load_device_credential(app)?.ok_or("Saved office device credential is unavailable")?;
-  let credential:serde_json::Value=serde_json::from_str(&stored).map_err(|e|e.to_string())?;
-  let certificate=X509::from_pem(credential["certificate"].as_str().ok_or("Saved office device certificate is missing")?.as_bytes()).map_err(|e|e.to_string())?;
-  let key=PKey::private_key_from_pem(credential["privateKey"].as_str().ok_or("Saved office device private key is missing")?.as_bytes()).map_err(|e|e.to_string())?;
-  let mut builder=SslConnector::builder(SslMethod::tls()).map_err(|e|e.to_string())?;builder.set_verify(SslVerifyMode::NONE);builder.set_certificate(&certificate).map_err(|e|e.to_string())?;builder.set_private_key(&key).map_err(|e|e.to_string())?;builder.check_private_key().map_err(|e|e.to_string())?;
-  let address=(host,port).to_socket_addrs().map_err(|e|e.to_string())?.find_map(|address|TcpStream::connect_timeout(&address,Duration::from_secs(10)).ok()).ok_or("Could not connect to the office server")?;
-  address.set_read_timeout(Some(Duration::from_secs(25))).map_err(|e|e.to_string())?;address.set_write_timeout(Some(Duration::from_secs(15))).map_err(|e|e.to_string())?;
-  let mut stream=builder.build().connect(host,address).map_err(|e|e.to_string())?;
-  let peer=stream.ssl().peer_certificate().ok_or("The office server did not present a certificate")?;
-  let actual=openssl::sha::sha256(&peer.to_der().map_err(|e|e.to_string())?).iter().map(|b|format!("{b:02x}")).collect::<String>();if actual!=expected{return Err("Office server certificate does not match the trusted fingerprint".into())}
-  let host_header=endpoint.host().map(|h|h.to_string()).unwrap_or_else(||host.to_owned());
-  let request=format!("GET /events HTTP/1.1\r\nHost: {host_header}:{port}\r\naccept: text/event-stream\r\nauthorization: Bearer {token}\r\nconnection: keep-alive\r\n\r\n");
-  stream.write_all(request.as_bytes()).map_err(|e|e.to_string())?;stream.flush().map_err(|e|e.to_string())?;
-  let mut response=Vec::new();let mut chunk=[0u8;4096];let boundary=loop{let count=stream.read(&mut chunk).map_err(|e|e.to_string())?;if count==0{return Err("Office update stream closed before its response".into())}response.extend_from_slice(&chunk[..count]);if response.len()>16_384{return Err("Office update response headers are too large".into())}if let Some(index)=response.windows(4).position(|window|window==b"\r\n\r\n"){break index}};
-  let header=String::from_utf8_lossy(&response[..boundary]);let status=header.lines().next().and_then(|line|line.split_whitespace().nth(1)).and_then(|value|value.parse::<u16>().ok()).ok_or("Office update response status is invalid")?;
-  if status==401{return Ok(true)}if status!=200{return Err(format!("Office update stream returned HTTP {status}"))}
+  let (mut stream,server)=open_office_connection(app,&connection,"Saved office device credential is unavailable. Import the device credential again.",Duration::from_secs(25))?;
+  let request=format!("GET /events HTTP/1.1\r\nHost: {server}\r\naccept: text/event-stream\r\nauthorization: Bearer {token}\r\nconnection: keep-alive\r\n\r\n");
+  stream.write_all(request.as_bytes()).map_err(|error|format!("Could not open the update stream to office server {server}: {}",error_chain(&error)))?;
+  stream.flush().map_err(|error|format!("Could not flush the update stream request to office server {server}: {}",error_chain(&error)))?;
+  let mut response=Vec::new();let mut chunk=[0u8;4096];
+  let boundary=loop{
+    let count=stream.read(&mut chunk).map_err(|error|format!("Could not read update stream headers from office server {server}: {}",error_chain(&error)))?;
+    if count==0{return Err(format!("Office server {server} closed the update stream before sending response headers"))}
+    response.extend_from_slice(&chunk[..count]);
+    if response.len()>16_384{return Err(format!("Office server {server} update stream response headers exceed 16 KB"))}
+    if let Some(index)=response.windows(4).position(|window|window==b"\r\n\r\n"){break index}
+  };
+  let header=String::from_utf8_lossy(&response[..boundary]);
+  let status_line=header.lines().next().unwrap_or("").trim();
+  let status=status_line.split_whitespace().nth(1).and_then(|value|value.parse::<u16>().ok()).ok_or_else(||format!("Office server {server} returned an invalid HTTP status line for the update stream: '{status_line}'"))?;
+  if status==401{return Ok(true)}
+  if status!=200{return Err(format!("Office server {server} update stream returned HTTP {status}"))}
   let mut buffer=String::from_utf8_lossy(&response[boundary+4..]).into_owned();
   loop{
     while let Some(end)=buffer.find("\n\n") {let event=buffer[..end].to_owned();buffer.drain(..end+2);if event.lines().any(|line|line=="event: ready"||line=="event: changed"){let _=app.emit("sync:data-changed",());}}
-    let count=stream.read(&mut chunk).map_err(|e|e.to_string())?;if count==0{return Ok(false)}buffer.push_str(&String::from_utf8_lossy(&chunk[..count]));if buffer.len()>16_384{return Err("Office update message is too large".into())}
+    let count=stream.read(&mut chunk).map_err(|error|format!("Could not read update event from office server {server}: {}",error_chain(&error)))?;
+    if count==0{return Ok(false)}
+    buffer.push_str(&String::from_utf8_lossy(&chunk[..count]));
+    if buffer.len()>16_384{return Err(format!("Office server {server} update event exceeds 16 KB"))}
   }
 }
 fn remote_event_loop(app:tauri::AppHandle,token:String,generation:u64){
@@ -827,46 +886,6 @@ fn verify_bootstrap_grant(g:&serde_json::Value,r:&BootstrapRequest,now:u64)->boo
 fn encrypt_approval(key:&SigningKey,plain:&[u8])->Result<Vec<u8>,String>{let cipher=XChaCha20Poly1305::new_from_slice(key.as_bytes()).map_err(|e|e.to_string())?;let mut nonce=[0u8;24];rand::thread_rng().fill_bytes(&mut nonce);let mut out=nonce.to_vec();out.extend(cipher.encrypt(XNonce::from_slice(&nonce),plain).map_err(|e|e.to_string())?);Ok(out)}
 fn decrypt_approval(key:&SigningKey,data:&[u8])->Result<Vec<u8>,String>{if data.len()<24{return Err("Saved installation approval is invalid".into())}let cipher=XChaCha20Poly1305::new_from_slice(key.as_bytes()).map_err(|e|e.to_string())?;cipher.decrypt(XNonce::from_slice(&data[..24]),&data[24..]).map_err(|_|"Saved installation approval cannot be opened".to_string())}
 fn bootstrap_status(app:&tauri::AppHandle)->Result<InstallationApprovalStatus,String>{let (request,key)=bootstrap_identity(app)?;let path=bootstrap_approval_path(app)?;let mut authorized=false;let mut username=None;if path.exists(){let bytes=std::fs::read(path).map_err(|e|e.to_string())?;let value:serde_json::Value=serde_json::from_slice(&decrypt_approval(&key,&bytes)?).map_err(|e|e.to_string())?;let accepted=value["acceptedAt"].as_u64().unwrap_or(0);let saved:BootstrapRequest=serde_json::from_value(value["request"].clone()).unwrap_or(request.clone());if saved.request_id==request.request_id&&saved.installation_public_key==request.installation_public_key&&accepted<=now_ms()+300_000&&verify_bootstrap_grant(&value["grant"],&saved,accepted){authorized=true;username=saved.first_admin_username;}} Ok(InstallationApprovalStatus{authorized,request:Some(request),authorized_first_admin_username:username,error:None})}
-#[derive(Serialize,Deserialize)]
-#[serde(rename_all="camelCase")]
-struct AutoLoginCredential { username:String, password:String }
-fn auto_login_keyring_entry(connection_scope:&str)->Result<keyring::Entry,String>{
-  let scope=connection_scope.trim();
-  if scope.is_empty()||scope.len()>1024{return Err("Auto-login connection scope is invalid".into())}
-  let account=format!("auto-login:{}",hex::encode(sha2::Sha256::digest(scope.as_bytes())));
-  keyring::Entry::new("TradeLedger",&account).map_err(|error|format!("Secure OS credential storage is unavailable: {error}"))
-}
-#[tauri::command(rename="auth:auto-login:get")]
-fn auth_auto_login_get(value:serde_json::Value)->Result<Option<AutoLoginCredential>,String>{
-  let scope=json_string(&value,"connectionScope","");
-  let entry=auto_login_keyring_entry(&scope)?;
-  match entry.get_password(){
-    Ok(saved)=>serde_json::from_str(&saved).map(Some).map_err(|_|"Saved auto-login credential is invalid".into()),
-    Err(keyring::Error::NoEntry)=>Ok(None),
-    Err(error)=>Err(format!("Could not read the saved auto-login credential: {error}")),
-  }
-}
-#[tauri::command(rename="auth:auto-login:store")]
-fn auth_auto_login_store(value:serde_json::Value,state:tauri::State<'_,AuthState>,remote:tauri::State<'_,RemoteAuthState>)->Result<(),String>{
-  let credential:AutoLoginCredential=serde_json::from_value(value.clone()).map_err(|error|format!("Auto-login credential is invalid: {error}"))?;
-  let username=credential.username.trim();
-  if username.is_empty()||credential.password.is_empty(){return Err("Enter the account password before enabling automatic sign-in".into())}
-  let local_session=state.0.lock().map_err(|error|error.to_string())?.session.as_ref().is_some_and(|session|session.username==username);
-  let remote_session=remote.token.lock().map_err(|error|error.to_string())?.is_some();
-  if !local_session&&!remote_session{return Err("Sign in before enabling automatic sign-in".into())}
-  let scope=json_string(&value,"connectionScope","");
-  let entry=auto_login_keyring_entry(&scope)?;
-  let saved=serde_json::to_string(&AutoLoginCredential{username:username.to_owned(),password:credential.password}).map_err(|error|error.to_string())?;
-  entry.set_password(&saved).map_err(|error|format!("Could not save the auto-login credential in secure OS storage: {error}"))
-}
-#[tauri::command(rename="auth:auto-login:clear")]
-fn auth_auto_login_clear(value:serde_json::Value)->Result<(),String>{
-  let scope=json_string(&value,"connectionScope","");
-  match auto_login_keyring_entry(&scope)?.delete_credential(){
-    Ok(())|Err(keyring::Error::NoEntry)=>Ok(()),
-    Err(error)=>Err(format!("Could not remove the saved auto-login credential: {error}")),
-  }
-}
 #[tauri::command(rename="auth:status")]
 fn auth_status(app:tauri::AppHandle,db:tauri::State<'_,OfficeDb>,state:tauri::State<'_,AuthState>)->Result<serde_json::Value,String>{let local=bootstrap_status(&app)?;let conn=db.0.lock().map_err(|e|e.to_string())?;let has_users:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM users)",[],|r|r.get(0)).map_err(|e|e.to_string())?;let has_company:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM company_profile WHERE id=1 AND name!='')",[],|r|r.get(0)).map_err(|e|e.to_string())?;let has_admin:bool=conn.query_row("SELECT admin_tools_password_hash!='' FROM app_security WHERE id=1",[],|r|r.get(0)).map_err(|e|e.to_string())?;let profile=if local.authorized{conn.query_row("SELECT name,address,phone,fiscal_year,'' FROM company_profile WHERE id=1",[],|r|Ok(CompanyProfile{name:r.get(0)?,address:r.get(1)?,phone:r.get(2)?,fiscal_year:r.get(3)?,logo_path:r.get(4)?})).optional().map_err(|e|e.to_string())?}else{None};drop(conn);let auth=state.0.lock().map_err(|e|e.to_string())?;let session=auth.session.clone().filter(|_|local.authorized);let admin_tools_unlocked_until=session.as_ref().and_then(|session|active_admin_unlock_expiry(&auth,&session.username,now_ms()));Ok(serde_json::json!({"hasUsers":has_users,"hasCompanyProfile":local.authorized&&has_company,"hasAdminToolsPassword":has_admin,"adminToolsUnlockedUntil":admin_tools_unlocked_until,"companyProfile":profile,"session":session,"localInstallation":local}))}
 #[tauri::command(rename="auth:download-bootstrap-request")]
@@ -3072,6 +3091,7 @@ pub fn run() {
       attach_main_window_download_handler(app)?;
       let path = db_path(app)?;
       migrate_legacy_electron_data(app, &path)?;
+      clear_legacy_auto_login_credentials(app.handle());
       let connection = open_app_database(&path)?;
       app.manage(OfficeDb(Arc::new(Mutex::new(connection))));
       app.manage(AuthState::default());
@@ -3094,7 +3114,7 @@ pub fn run() {
       }
       Ok(())
     })
-    .invoke_handler(tauri::generate_handler![connection_get, connection_configure_remote, connection_use_local, connection_invoke_remote, server_start, server_stop, server_status, server_get_autostart, server_set_autostart, auth_status, auth_auto_login_get, auth_auto_login_store, auth_auto_login_clear, auth_download_bootstrap_request, auth_authorize_bootstrap, auth_setup, auth_login, auth_logout, security_unlock_admin_tools, security_lock_admin_tools, security_configure_admin_tools_password, app_quit, app_can_open_dev_tools, app_open_external_url, app_menu_action, theme_wallpaper, presets_list, presets_save, presets_remove, audit_list, audit_dependencies, stock_locations, stock_quantity, stock_movements, stock_openings, items_attributes, items_categories, items_brand_usage, users_list, users_save, users_remove, devices_list, devices_create, devices_revoke, device_import_credential, dashboard_get, dashboard_preferences_get, dashboard_preferences_save, company_get, company_logo, accounts_list, items_list, challans_list, challans_post, challans_update, challans_remove, cheques_list, cheques_save, cheques_remove, vouchers_list, vouchers_save, vouchers_remove, database_backup_directory, database_backup, database_choose_backup_directory, database_export, database_open_backups, database_restore, database_verify, ids_next, company_save, company_path_for_file, reports_run, reports_export_pdf, reports_export_csv, reports_export_excel, locations_save, locations_remove, stock_add_opening, stock_update_opening, stock_remove_opening, stock_transfer, stock_transfer_update, stock_transfer_remove, accounts_save, accounts_remove, items_save_category, items_add_attribute, items_rename_brand, items_delete_brand, items_rename_category, items_delete_category, items_rename_unit, items_delete_unit, items_save, items_remove, pending_goods_list_command, pending_goods_save, pending_goods_remove])
+    .invoke_handler(tauri::generate_handler![connection_get, connection_configure_remote, connection_use_local, connection_invoke_remote, server_start, server_stop, server_status, server_get_autostart, server_set_autostart, auth_status, auth_download_bootstrap_request, auth_authorize_bootstrap, auth_setup, auth_login, auth_logout, security_unlock_admin_tools, security_lock_admin_tools, security_configure_admin_tools_password, app_quit, app_can_open_dev_tools, app_open_external_url, app_menu_action, theme_wallpaper, presets_list, presets_save, presets_remove, audit_list, audit_dependencies, stock_locations, stock_quantity, stock_movements, stock_openings, items_attributes, items_categories, items_brand_usage, users_list, users_save, users_remove, devices_list, devices_create, devices_revoke, device_import_credential, dashboard_get, dashboard_preferences_get, dashboard_preferences_save, company_get, company_logo, accounts_list, items_list, challans_list, challans_post, challans_update, challans_remove, cheques_list, cheques_save, cheques_remove, vouchers_list, vouchers_save, vouchers_remove, database_backup_directory, database_backup, database_choose_backup_directory, database_export, database_open_backups, database_restore, database_verify, ids_next, company_save, company_path_for_file, reports_run, reports_export_pdf, reports_export_csv, reports_export_excel, locations_save, locations_remove, stock_add_opening, stock_update_opening, stock_remove_opening, stock_transfer, stock_transfer_update, stock_transfer_remove, accounts_save, accounts_remove, items_save_category, items_add_attribute, items_rename_brand, items_delete_brand, items_rename_category, items_delete_category, items_rename_unit, items_delete_unit, items_save, items_remove, pending_goods_list_command, pending_goods_save, pending_goods_remove])
     .run({
       let mut context = tauri::generate_context!();
       if let Some(main_window) = context.config_mut().app.windows.iter_mut().find(|window| window.label == "main") {

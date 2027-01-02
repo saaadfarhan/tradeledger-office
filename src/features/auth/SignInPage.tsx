@@ -1,5 +1,5 @@
 import { officeBridge } from "@/api/officeBridge";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -18,23 +18,15 @@ import type {
 } from "@/types";
 import { FormSectionHeading } from "@/components/forms/FormSectionHeading";
 import { Field } from "@/components/forms/Fields";
-
-import { autoLoginConnectionScope } from "@/lib/auto-login";
-import {
-  readRememberedUsername,
-  saveRememberedUsername,
-} from "@/lib/preferences";
+import { errorMessage } from "@/lib/errors";
 
 const bootstrapAdminUsernameKey = "tradeledger-bootstrap-admin-username";
 
 function readInitialSignInUsername() {
   try {
-    return (
-      window.sessionStorage.getItem(bootstrapAdminUsernameKey) ||
-      readRememberedUsername()
-    );
+    return window.sessionStorage.getItem(bootstrapAdminUsernameKey) || "";
   } catch {
-    return readRememberedUsername();
+    return "";
   }
 }
 
@@ -59,7 +51,6 @@ export function SignInPage({
   const [serverUrl, setServerUrl] = useState(connection.url || "");
   const [fingerprint, setFingerprint] = useState(connection.fingerprint || "");
   const [submitting, setSubmitting] = useState(false);
-  const [autoSigningIn, setAutoSigningIn] = useState(false);
   const [error, setError] = useState("");
   const [connectionError, setConnectionError] = useState("");
   const [devicePassphrase, setDevicePassphrase] = useState("");
@@ -74,12 +65,6 @@ export function SignInPage({
   const [approvalBusy, setApprovalBusy] = useState(false);
   const [approvalDownloadBusy, setApprovalDownloadBusy] = useState(false);
   const [approvalRequestPath, setApprovalRequestPath] = useState("");
-  const onSuccessRef = useRef(onSuccess);
-  const manualSignInStarted = useRef(false);
-
-  useEffect(() => {
-    onSuccessRef.current = onSuccess;
-  }, [onSuccess]);
 
   useEffect(() => {
     let active = true;
@@ -93,45 +78,10 @@ export function SignInPage({
           if (setup && status.localInstallation.authorizedFirstAdminUsername)
             setUsername(status.localInstallation.authorizedFirstAdminUsername);
         }
-        if (
-          setup ||
-          !status.hasUsers ||
-          status.session ||
-          status.localInstallation?.authorized === false ||
-          manualSignInStarted.current
-        ) return;
-
-        setAutoSigningIn(true);
-        try {
-          const connectionScope = autoLoginConnectionScope(connection);
-          const credential =
-            await officeBridge.auth.getAutoLoginCredential(connectionScope);
-          if (!active || !credential) return;
-          setUsername(credential.username);
-          try {
-            const session = await officeBridge.auth.login(credential);
-            if (active) onSuccessRef.current(session);
-          } catch (cause) {
-            const message =
-              cause instanceof Error
-                ? cause.message
-                : "Automatic sign-in failed";
-            if (message.includes("User name or password is incorrect")) {
-              await officeBridge.auth.clearAutoLoginCredential(connectionScope);
-              saveRememberedUsername(credential.username);
-            }
-            if (active)
-              setError(`Automatic sign-in failed. Sign in manually. ${message}`);
-          }
-        } finally {
-          if (active) setAutoSigningIn(false);
-        }
       } catch (cause) {
         if (active)
           setError(
-            cause instanceof Error
-              ? `Could not check automatic sign-in: ${cause.message}`
-              : "Could not check automatic sign-in",
+            `Could not load sign-in status: ${errorMessage(cause, "Unknown error")}`,
           );
       }
     })();
@@ -152,7 +102,6 @@ export function SignInPage({
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    manualSignInStarted.current = true;
     setSubmitting(true);
     setError("");
     try {
@@ -171,18 +120,7 @@ export function SignInPage({
             }),
       );
     } catch (cause) {
-      const message =
-        cause instanceof Error
-          ? cause.message
-          : typeof cause === "string"
-            ? cause
-            : cause &&
-                typeof cause === "object" &&
-                "message" in cause &&
-                typeof cause.message === "string"
-              ? cause.message
-              : "Could not sign in";
-      setError(message || "Could not sign in");
+      setError(errorMessage(cause, "Could not sign in"));
     } finally {
       setSubmitting(false);
     }
@@ -203,11 +141,7 @@ export function SignInPage({
       setDeviceImported(true);
     } catch (cause) {
       setConnectionError(
-        cause instanceof Error
-          ? cause.message
-          : typeof cause === "string"
-            ? cause
-            : "Could not import device credential",
+        errorMessage(cause, "Could not import device credential"),
       );
     } finally {
       setDeviceImporting(false);
@@ -231,11 +165,7 @@ export function SignInPage({
       });
       if (!result.canceled && result.path) setApprovalRequestPath(result.path);
     } catch (cause) {
-      setError(
-        cause instanceof Error
-          ? cause.message
-          : "Could not save the approval request",
-      );
+      setError(errorMessage(cause, "Could not save the approval request"));
     } finally {
       setApprovalDownloadBusy(false);
     }
@@ -279,11 +209,7 @@ export function SignInPage({
         setUsername(status.localInstallation.authorizedFirstAdminUsername);
       onInstallationAuthorized(status);
     } catch (cause) {
-      setError(
-        cause instanceof Error
-          ? cause.message
-          : "Could not import the approval file",
-      );
+      setError(errorMessage(cause, "Could not import the approval file"));
     } finally {
       setApprovalBusy(false);
     }
@@ -438,19 +364,12 @@ export function SignInPage({
                       {error}
                     </p>
                   )}
-                  {autoSigningIn && (
-                    <p className="text-sm text-muted-foreground" role="status">
-                      Checking automatic sign-in…
-                    </p>
-                  )}
                   <Button
                     type="submit"
                     className="w-full"
-                    disabled={submitting || autoSigningIn}
+                    disabled={submitting}
                   >
-                    {autoSigningIn
-                      ? "Signing in…"
-                      : submitting
+                    {submitting
                       ? "Please wait…"
                       : setup
                         ? "Create administrator"
@@ -604,11 +523,10 @@ export function SignInPage({
                         window.location.reload();
                       } catch (cause) {
                         setConnectionError(
-                          cause instanceof Error
-                            ? cause.message
-                            : typeof cause === "string"
-                              ? cause
-                              : "Could not save office server connection",
+                          errorMessage(
+                            cause,
+                            "Could not save office server connection",
+                          ),
                         );
                       }
                     }}
@@ -627,11 +545,10 @@ export function SignInPage({
                           window.location.reload();
                         } catch (cause) {
                           setConnectionError(
-                            cause instanceof Error
-                              ? cause.message
-                              : typeof cause === "string"
-                                ? cause
-                                : "Could not switch to the local database",
+                            errorMessage(
+                              cause,
+                              "Could not switch to the local database",
+                            ),
                           );
                         }
                       }}
