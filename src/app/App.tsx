@@ -494,6 +494,8 @@ export function App() {
   const [syncStatus, setSyncStatus] = useState<OfficeSyncStatus | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
   const lastSyncErrorRef = useRef<string | null>(null);
+  const refreshInFlightRef = useRef<Promise<void> | null>(null);
+  const refreshQueuedRef = useRef<OfficeSession | null>(null);
   const [contextMenu, setContextMenu] = useState<AppContextMenuState | null>(
     null,
   );
@@ -859,8 +861,8 @@ export function App() {
     if (currentGroup) setOpenNavGroup(currentGroup.title);
   }, [page]);
 
-  const refresh = useCallback(
-    async (currentSession = session) => {
+  const performRefresh = useCallback(
+    async (currentSession: OfficeSession) => {
       if (!currentSession) return;
       setBusy(true);
       try {
@@ -959,7 +961,30 @@ export function App() {
         setBusy(false);
       }
     },
-    [session],
+    [],
+  );
+  const refresh = useCallback(
+    (currentSession = session): Promise<void> => {
+      if (!currentSession) return Promise.resolve();
+      if (refreshInFlightRef.current) {
+        refreshQueuedRef.current = currentSession;
+        return refreshInFlightRef.current;
+      }
+      const run = (async () => {
+        let next: OfficeSession | null = currentSession;
+        while (next) {
+          refreshQueuedRef.current = null;
+          await performRefresh(next);
+          next = refreshQueuedRef.current;
+        }
+      })();
+      const tracked = run.finally(() => {
+        refreshInFlightRef.current = null;
+      });
+      refreshInFlightRef.current = tracked;
+      return tracked;
+    },
+    [performRefresh, session],
   );
   const canManageLocations = Boolean(
     session ? hasPagePermission(session.permissions, "locations") : false,

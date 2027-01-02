@@ -59,6 +59,7 @@ struct RemoteAuthState {
   auth_required: AtomicBool,
   loaded: AtomicBool,
   event_generation: std::sync::atomic::AtomicU64,
+  last_probe_ms: AtomicU64,
   sync: Mutex<RemoteSyncStatus>,
 }
 #[derive(Clone,Default)]
@@ -664,7 +665,22 @@ fn remote_token_matches(app:&tauri::AppHandle,token:&str,generation:u64)->bool{
   let state=app.state::<RemoteAuthState>();
   state.event_generation.load(Ordering::SeqCst)==generation&&state.token.lock().ok().and_then(|value|value.clone()).as_deref()==Some(token)
 }
-fn remote_event_connection(app:&tauri::AppHandle,token:&str)->Result<bool,String>{
+fn mark_remote_stream_connected(app:&tauri::AppHandle,token:&str,generation:u64){
+  let state=app.state::<RemoteAuthState>();
+  if state.auth_required.load(Ordering::SeqCst)||!remote_token_matches(app,token,generation){return}
+  let needs_update=state.sync.lock().map(|sync|sync.state!="connected"||!sync.connected||sync.using_cached_data||sync.last_error.is_some()).unwrap_or(false);
+  if needs_update{
+    update_remote_sync(app,|sync|{
+      sync.state="connected".into();
+      sync.connected=true;
+      sync.last_synced_at=Some(now_ms());
+      sync.last_error=None;
+      sync.retry_in_ms=None;
+      sync.using_cached_data=false;
+    });
+  }
+}
+fn remote_event_connection(app:&tauri::AppHandle,token:&str,generation:u64)->Result<bool,String>{
   let connection=connection_get(app.clone())?;
   let (mut stream,server)=open_office_connection(app,&connection,"Saved office device credential is unavailable. Import the device credential again.",Duration::from_secs(40))?;
   let request=format!("GET /events HTTP/1.1\r\nHost: {server}\r\naccept: text/event-stream\r\nauthorization: Bearer {token}\r\nconnection: keep-alive\r\n\r\n");
@@ -696,17 +712,22 @@ fn remote_event_connection(app:&tauri::AppHandle,token:&str)->Result<bool,String
     while let Some(end)=buffer.find("\n\n") {
       let event=buffer[..end].to_owned();buffer.drain(..end+2);
       if event.lines().any(|line|line=="event: ready"||line=="event: changed"){
-        let sequence=sse_event_sequence(&event);
-        update_remote_sync(app,|sync|{
-          sync.state="connected".into();
-          sync.connected=true;
-          sync.last_synced_at=Some(now_ms());
-          sync.last_error=None;
-          sync.retry_in_ms=None;
-          sync.using_cached_data=false;
-          if sequence.is_some(){sync.revision=sequence;}
-        });
-        let _=app.emit("sync:data-changed",());
+        let state=app.state::<RemoteAuthState>();
+        if !state.auth_required.load(Ordering::SeqCst)&&remote_token_matches(app,token,generation){
+          let sequence=sse_event_sequence(&event);
+          update_remote_sync(app,|sync|{
+            sync.state="connected".into();
+            sync.connected=true;
+            sync.last_synced_at=Some(now_ms());
+            sync.last_error=None;
+            sync.retry_in_ms=None;
+            sync.using_cached_data=false;
+            if sequence.is_some(){sync.revision=sequence;}
+          });
+          let _=app.emit("sync:data-changed",());
+        }
+      }else if event.lines().any(|line|line.starts_with(": keep-alive")){
+        mark_remote_stream_connected(app,token,generation);
       }
     }
     let count=stream.read(&mut chunk).map_err(|error|format!("Could not read update event from office server {server}: {}",error_chain(&error)))?;
@@ -721,7 +742,7 @@ fn remote_event_loop(app:tauri::AppHandle,token:String,generation:u64){
     let state=app.state::<RemoteAuthState>();
     if state.event_generation.load(Ordering::SeqCst)!=generation||state.token.lock().ok().and_then(|value|value.clone()).as_deref()!=Some(&token){return}
     drop(state);
-    match remote_event_connection(&app,&token){
+    match remote_event_connection(&app,&token,generation){
       Ok(true)=>{
         let state=app.state::<RemoteAuthState>();
         let current=state.token.lock().ok();
@@ -788,6 +809,12 @@ fn mark_remote_auth_required(app:&tauri::AppHandle,message:&str){
     sync.using_cached_data=true;
   });
 }
+fn claim_remote_offline_probe(state:&RemoteAuthState)->bool{
+  let now=now_ms();
+  let previous=state.last_probe_ms.load(Ordering::SeqCst);
+  if now.saturating_sub(previous)<2_000{return false}
+  state.last_probe_ms.compare_exchange(previous,now,Ordering::SeqCst,Ordering::SeqCst).is_ok()
+}
 fn mark_remote_cached_offline(app:&tauri::AppHandle,error:&str,cached_at:u64,message:Option<&str>){
   let auth_required=app.state::<RemoteAuthState>().auth_required.load(Ordering::SeqCst);
   update_remote_sync(app,|sync|{
@@ -831,7 +858,7 @@ async fn connection_invoke_remote(app:tauri::AppHandle,request:RemoteRpcInput,re
       return Err("Sign-in expired on the office server. Sign out and sign in again to resume live sync.".into());
     }
     let offline=remote.sync.lock().map(|status|status.state=="offline"&&status.using_cached_data).unwrap_or(false);
-    if offline{
+    if offline&&!claim_remote_offline_probe(remote.inner()){
       if is_cacheable_channel(&request_channel){
         if let Some((value,_))=remote_cached_value(&app,&request_channel,&request_args){return Ok(value);}
       }
@@ -1067,7 +1094,20 @@ fn rpc_accept_loop(listener: TcpListener, tls: SslAcceptor, db: Arc<Mutex<Connec
   let sessions = Arc::new(Mutex::new(HashMap::<String, (OfficeSession, String, u64)>::new()));
   let admin_unlocks=Arc::new(RpcAdminUnlockState::default());
   let tls = Arc::new(tls);
-  while !stop.load(Ordering::SeqCst) { match listener.accept() { Ok((stream, _)) => { let sessions = sessions.clone(); let db = db.clone(); let tls = tls.clone(); let app = app.clone(); let events=events.clone();let admin_unlocks=admin_unlocks.clone(); let _ = thread::Builder::new().name("tradeledger-rpc-client".into()).spawn(move || { if let Ok(mut ssl) = tls.accept(stream) { serve_rpc_request(&mut ssl, &db, &sessions, &app, &events,&admin_unlocks); } }); }, Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(50)), Err(_) => break } }
+  while !stop.load(Ordering::SeqCst) {
+    match listener.accept() {
+      Ok((stream, _)) => {
+        let _=stream.set_read_timeout(Some(Duration::from_secs(15)));
+        let _=stream.set_write_timeout(Some(Duration::from_secs(15)));
+        let _=stream.set_nodelay(true);
+        let sessions = sessions.clone(); let db = db.clone(); let tls = tls.clone(); let app = app.clone(); let events=events.clone();let admin_unlocks=admin_unlocks.clone();
+        let _ = thread::Builder::new().name("tradeledger-rpc-client".into()).spawn(move || { if let Ok(mut ssl) = tls.accept(stream) { serve_rpc_request(&mut ssl, &db, &sessions, &app, &events,&admin_unlocks); } });
+      },
+      Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(50)),
+      Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+      Err(_) => thread::sleep(Duration::from_millis(100)),
+    }
+  }
   sessions.lock().ok().map(|mut s| s.clear());
 }
 fn serve_rpc_request(stream: &mut openssl::ssl::SslStream<TcpStream>, db: &Arc<Mutex<Connection>>, sessions: &Arc<Mutex<HashMap<String, (OfficeSession, String, u64)>>>, app: &tauri::AppHandle, events:&OfficeRpcEventState,admin_unlocks:&Arc<RpcAdminUnlockState>) {
@@ -1099,10 +1139,11 @@ fn serve_rpc_request(stream: &mut openssl::ssl::SslStream<TcpStream>, db: &Arc<M
   if channel == "auth:status" {
     let active_session=session.as_ref().and_then(|(current,_,_)|rpc_refresh_session(db,current.clone()));
     if let (Some(token),Some(active),Some((_,saved_device,_)))=(bearer.as_ref(),active_session.as_ref(),session.as_ref()){if let Ok(mut map)=sessions.lock(){map.insert(token.clone(),(active.clone(),saved_device.clone(),now_ms()+28_800_000));}}else if let Some(token)=bearer.as_ref(){if session.is_some(){if let Ok(mut map)=sessions.lock(){map.remove(token);}}}
-    let data = db.lock().ok();
-    let has_users = data.as_ref().and_then(|conn| conn.query_row("SELECT EXISTS(SELECT 1 FROM users)",[],|r|r.get::<_,bool>(0)).ok()).unwrap_or(false);
-    let has_company = data.as_ref().and_then(|conn| conn.query_row("SELECT EXISTS(SELECT 1 FROM company_profile WHERE id=1 AND name!='')",[],|r|r.get::<_,bool>(0)).ok()).unwrap_or(false);
-    let has_admin_tools_password = data.as_ref().and_then(|conn| conn.query_row("SELECT admin_tools_password_hash!='' FROM app_security WHERE id=1",[],|r|r.get::<_,bool>(0)).ok()).unwrap_or(false);
+    let (has_users,has_company,has_admin_tools_password)=match db.lock(){Ok(conn)=>(
+      conn.query_row("SELECT EXISTS(SELECT 1 FROM users)",[],|r|r.get::<_,bool>(0)).unwrap_or(false),
+      conn.query_row("SELECT EXISTS(SELECT 1 FROM company_profile WHERE id=1 AND name!='')",[],|r|r.get::<_,bool>(0)).unwrap_or(false),
+      conn.query_row("SELECT admin_tools_password_hash!='' FROM app_security WHERE id=1",[],|r|r.get::<_,bool>(0)).unwrap_or(false),
+    ),Err(_)=>(false,false,false)};
     return rpc_send(stream,200,serde_json::json!({"value":{"hasUsers":has_users,"hasCompanyProfile":has_company,"hasAdminToolsPassword":has_admin_tools_password,"adminToolsUnlockedUntil":null,"companyProfile":null,"session":active_session}}));
   }
   let Some(token)=bearer else { return rpc_send(stream,401,serde_json::json!({"error":"Sign-in expired. Please sign in again."})); };
@@ -1276,6 +1317,9 @@ fn rpc_dispatch(channel:&str,args:&[serde_json::Value],session:&OfficeSession,db
     "stock:opening:remove"=>{stock_remove_opening_impl(rpc_decode_arg(args,0,"Opening ID is required")?,&office_db)?;return Ok(serde_json::Value::Null)},
     _=>{}
   }
+  rpc_list_dispatch(channel,args,session,db)
+}
+fn rpc_list_dispatch(channel:&str,args:&[serde_json::Value],session:&OfficeSession,db:&Arc<Mutex<Connection>>)->Result<serde_json::Value,String>{
   let conn=db.lock().map_err(|e|e.to_string())?;
   match channel {
     "accounts:list"=>{let mut s=conn.prepare("SELECT code,description,parent_code,opening_balance,opening_balance_side,phone_no,ntn_number,mobile_no,gst_no,address,bank_name,bank_branch,system_managed FROM accounts ORDER BY rowid").map_err(|e|e.to_string())?;let mut rows=s.query_map([],|r|Ok(Account{code:r.get(0)?,description:r.get(1)?,parent_code:r.get(2)?,opening_balance:r.get(3)?,opening_balance_side:r.get(4)?,closing_balance:0.0,phone_no:r.get(5)?,ntn_number:r.get(6)?,mobile_no:r.get(7)?,gst_no:r.get(8)?,address:r.get(9)?,bank_name:r.get(10)?,bank_branch:r.get(11)?,system_managed:r.get(12)?})).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;drop(s);for row in &mut rows{row.closing_balance=account_closing_balance(&conn,row)?;}serde_json::to_value(rows).map_err(|e|e.to_string())},
@@ -1290,7 +1334,7 @@ fn rpc_dispatch(channel:&str,args:&[serde_json::Value],session:&OfficeSession,db
     "stock:openings"=>{let mut s=conn.prepare("SELECT m.id,m.date,m.document,m.item_code,i.description,m.location,m.quantity,m.rate,m.amount FROM stock_movements m LEFT JOIN items i ON i.code=m.item_code WHERE m.type='OPENING' ORDER BY m.date DESC,m.id DESC").map_err(|e|e.to_string())?;let rows=s.query_map([],|r|Ok(OpeningBalance{id:r.get(0)?,date:r.get(1)?,document:r.get(2)?,item_code:r.get(3)?,item_description:r.get(4)?,location:r.get(5)?,quantity:r.get(6)?,rate:r.get(7)?,amount:r.get(8)?})).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;serde_json::to_value(rows).map_err(|e|e.to_string())},
     "cheques:list"=>{let mut s=conn.prepare("SELECT ch.number,ch.received_date,ch.cheque_date,ch.party,ch.amount,ch.status,COALESCE(ch.manual_id,''),ch.direction,ch.bank_account_code,COALESCE(a.bank_name,a.description,''),COALESCE(a.bank_branch,''),ch.bank_account_number,ch.cleared_date FROM cheques ch LEFT JOIN accounts a ON a.code=ch.bank_account_code ORDER BY ch.cheque_date DESC,ch.number DESC").map_err(|e|e.to_string())?;let rows=s.query_map([],|r|Ok(Cheque{number:r.get(0)?,received_date:r.get(1)?,date:r.get(2)?,party:r.get(3)?,amount:r.get(4)?,status:r.get(5)?,check_number:r.get(6)?,direction:r.get(7)?,bank_account_code:r.get(8)?,bank_name:r.get(9)?,bank_branch:r.get(10)?,bank_account_number:r.get(11)?,cleared_date:r.get(12)?})).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;serde_json::to_value(rows).map_err(|e|e.to_string())},
     "vouchers:list"=>{let heads={let mut s=conn.prepare("SELECT number,date,COALESCE(narration,''),COALESCE(reference,''),voucher_type,payment_method,cheque_number,COALESCE(is_auto,0),COALESCE(source_challan,'') FROM vouchers ORDER BY date DESC,number DESC").map_err(|e|e.to_string())?;s.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?,r.get::<_,String>(6)?,r.get::<_,i64>(7)?,r.get::<_,String>(8)?))).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?};let mut out=Vec::new();for(number,date,narration,reference,kind,payment_method,cheque_number,is_auto,source_challan) in heads{let visible=session.permissions.iter().any(|p|p=="Reports")||match kind.as_str(){"VOUCHER"|"JOURNAL VOUCHER"=>session.permissions.iter().any(|p|p=="Journal Voucher"),"PAYMENT"|"RECEIPT"=>session.permissions.iter().any(|p|p=="Payment / Receipt"||p=="Payment / Receipt (view only)"),_=>false};if !visible{continue}let mut q=conn.prepare("SELECT line_number,account_code,debit,credit,payment_method,cheque_number,narration,system_generated FROM voucher_lines WHERE voucher_number=?1 ORDER BY line_number").map_err(|e|e.to_string())?;let lines=q.query_map([&number],|r|Ok(VoucherLine{line_number:r.get(0)?,account_code:r.get(1)?,debit:r.get(2)?,credit:r.get(3)?,payment_method:r.get(4)?,cheque_number:r.get(5)?,narration:r.get(6)?,system_generated:r.get(7)?})).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;let allocations={let mut a=conn.prepare("SELECT challan_number,allocated_amount FROM payment_allocations WHERE voucher_number=?1 AND reversed=0 ORDER BY challan_number").map_err(|e|e.to_string())?;a.query_map([&number],|r|Ok(AllocationInput{challan_number:r.get(0)?,allocated_amount:r.get(1)?})).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?};out.push(Voucher{number,date,narration:Some(narration),reference:Some(reference),kind,payment_method,cheque_number,is_auto:is_auto!=0,source_challan,allocations,lines});}serde_json::to_value(out).map_err(|e|e.to_string())},
-    "challans:list"=>{let kind=args.first().and_then(|v|v.as_str()).map(str::to_owned);serde_json::to_value(challans_list_impl(kind,&OfficeDb(db.clone()))?).map_err(|e|e.to_string())},
+    "challans:list"=>{let kind=args.first().and_then(|v|v.as_str()).map(str::to_owned);serde_json::to_value(challans_list_with_connection(kind,&conn)?).map_err(|e|e.to_string())},
     "audit:list"=>{let mut s=conn.prepare("SELECT event_time,username,action,details FROM audit_events ORDER BY id DESC LIMIT 1000").map_err(|e|e.to_string())?;let rows=s.query_map([],|r|Ok(AuditEvent{event_time:r.get(0)?,username:r.get(1)?,action:r.get(2)?,details:r.get(3)?})).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;serde_json::to_value(rows).map_err(|e|e.to_string())},
     _=>Err("Unsupported operation".into()) }
 }
@@ -2377,10 +2421,14 @@ fn items_list(db: tauri::State<'_, OfficeDb>) -> Result<Vec<Item>, String> {
   }).collect()
 }
 
-fn challans_list_impl(kind: Option<String>, db: &OfficeDb) -> Result<Vec<Challan>, String> {
- let c=db.0.lock().map_err(|e|e.to_string())?; let mut s=c.prepare("SELECT number,type,date,description,party,location,add_on,reduction,total,COALESCE(due_date,''),'UNPAID',COALESCE(voucher_number,''),0 FROM challans WHERE (?1 IS NULL OR type=?1) ORDER BY date DESC,number DESC").map_err(|e|e.to_string())?;
+fn challans_list_with_connection(kind: Option<String>, c: &Connection) -> Result<Vec<Challan>, String> {
+ let mut s=c.prepare("SELECT number,type,date,description,party,location,add_on,reduction,total,COALESCE(due_date,''),'UNPAID',COALESCE(voucher_number,''),0 FROM challans WHERE (?1 IS NULL OR type=?1) ORDER BY date DESC,number DESC").map_err(|e|e.to_string())?;
  let docs=s.query_map([kind.as_deref()],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?,r.get::<_,f64>(6)?,r.get::<_,f64>(7)?,r.get::<_,f64>(8)?,r.get::<_,String>(9)?,r.get::<_,String>(10)?,r.get::<_,String>(11)?,r.get::<_,f64>(12)?))).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
  docs.into_iter().map(|(number,kind,date,description,party,location,add_on,reduction,total,due_date,payment_status,voucher_number,paid_amount)| { let mut ls=c.prepare("SELECT cl.line_number,COALESCE(cl.item_code,''),cl.item_label,cl.quantity,cl.rate,cl.purchase_rate,CASE WHEN cl.rate>0 THEN CASE WHEN c.type='PURCHASE' THEN cl.purchase_rate*100.0/cl.rate-100 ELSE cl.sale_rate*100.0/cl.rate-100 END ELSE 0 END,cl.sale_rate,cl.amount,cl.discount_percent,cl.discount_amount,cl.brand,cl.category,COALESCE(NULLIF(cl.unit,''),(SELECT unit FROM items WHERE code=cl.item_code),'Unit') FROM challan_lines cl JOIN challans c ON c.number=cl.challan_number WHERE cl.challan_number=?1 ORDER BY cl.line_number").map_err(|e|e.to_string())?; let lines=ls.query_map([&number],|r|Ok(ChallanLine{line_number:r.get(0)?,item_code:r.get(1)?,item_label:r.get(2)?,quantity:r.get(3)?,rate:r.get(4)?,purchase_rate:r.get(5)?,additional_rate_percent:r.get(6)?,sale_rate:r.get(7)?,amount:r.get(8)?,discount_percent:r.get(9)?,discount_amount:r.get(10)?,brand:r.get(11)?,category:r.get(12)?,unit:r.get(13)?})).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?; Ok(Challan{number,kind,date,description,party,location,add_on,reduction,total,due_date,payment_status,paid_amount,remaining_amount:total-paid_amount,voucher_number,lines}) }).collect()
+}
+fn challans_list_impl(kind: Option<String>, db: &OfficeDb) -> Result<Vec<Challan>, String> {
+ let c=db.0.lock().map_err(|e|e.to_string())?;
+ challans_list_with_connection(kind,&c)
 }
 #[tauri::command(rename = "challans:list")]
 fn challans_list(kind: Option<String>, db: tauri::State<'_, OfficeDb>) -> Result<Vec<Challan>, String> { challans_list_impl(kind, &db) }
@@ -2789,6 +2837,19 @@ mod accounting_tests {
     })
   }
 
+  #[test]
+  fn rpc_challans_list_dispatch_does_not_deadlock_database_lock() {
+    let db=test_db();
+    let session=OfficeSession{username:"admin".into(),permissions:vec!["Reports".into()],is_administrator:true};
+    let (sender,receiver)=std::sync::mpsc::channel();
+    let shared=db.0.clone();
+    thread::spawn(move||{
+      let result=rpc_list_dispatch("challans:list",&[],&session,&shared);
+      let _=sender.send(result.is_ok());
+    });
+    let ok=receiver.recv_timeout(Duration::from_secs(2)).expect("challans:list RPC must not deadlock the database mutex");
+    assert!(ok);
+  }
   #[test]
   fn challan_save_does_not_create_a_voucher() {
     let db = test_db();
