@@ -2321,8 +2321,7 @@ fn devices_create_impl(value:serde_json::Value,app:&tauri::AppHandle,db:&OfficeD
 }
 
 #[tauri::command(rename="device:import-credential")]
-fn device_import_credential(value:serde_json::Value,state:tauri::State<'_,AuthState>)->Result<serde_json::Value,String>{
-  if state.0.lock().map_err(|e|e.to_string())?.session.is_none(){return Err("Please sign in to continue".into())}
+fn device_import_credential(value:serde_json::Value)->Result<serde_json::Value,String>{
   let bundle:serde_json::Value=serde_json::from_str(&json_string(&value,"bundle","" )).map_err(|_|"This is not a valid TradeLedger device credential file")?;
   if bundle["version"].as_i64()!=Some(1)||!bundle["certificate"].is_string()||!bundle["encryptedPrivateKey"].is_string(){return Err("This is not a valid TradeLedger device credential file".into())}
   let cert_text=bundle["certificate"].as_str().unwrap();let cert=X509::from_pem(cert_text.as_bytes()).map_err(|_|"This is not a valid device certificate")?;let encrypted=bundle["encryptedPrivateKey"].as_str().unwrap();let key=PKey::private_key_from_pem_passphrase(encrypted.as_bytes(),json_string(&value,"passphrase","").as_bytes()).map_err(|_|"Unable to decrypt the device private key")?;

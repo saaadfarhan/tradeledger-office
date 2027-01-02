@@ -62,6 +62,8 @@ export function SignInPage({
   const [autoSigningIn, setAutoSigningIn] = useState(false);
   const [error, setError] = useState("");
   const [devicePassphrase, setDevicePassphrase] = useState("");
+  const [deviceCredentialFile, setDeviceCredentialFile] =
+    useState<File | null>(null);
   const [deviceImporting, setDeviceImporting] = useState(false);
   const [connectionStep, setConnectionStep] = useState<0 | 1 | 2>(0);
   const [company, setCompany] = useState<CompanyProfile | null>(null);
@@ -181,6 +183,27 @@ export function SignInPage({
       setError(message || "Could not sign in");
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function importDeviceCredential() {
+    if (!deviceCredentialFile || !devicePassphrase) return;
+    setDeviceImporting(true);
+    setError("");
+    try {
+      await officeBridge.device.importCredential({
+        bundle: await deviceCredentialFile.text(),
+        passphrase: devicePassphrase,
+      });
+      window.location.reload();
+    } catch (cause) {
+      setError(
+        cause instanceof Error
+          ? cause.message
+          : "Could not import device credential",
+      );
+    } finally {
+      setDeviceImporting(false);
     }
   }
 
@@ -503,32 +526,31 @@ export function SignInPage({
                       accept=".json,application/json"
                       aria-label="Device credential file"
                       disabled={deviceImporting}
-                      onChange={async (event) => {
-                        const file = event.target.files?.[0];
-                        if (!file) return;
-                        setDeviceImporting(true);
-                        try {
-                          await officeBridge.device.importCredential({
-                            bundle: await file.text(),
-                            passphrase: devicePassphrase,
-                          });
-                          window.location.reload();
-                        } catch (cause) {
-                          setError(
-                            cause instanceof Error
-                              ? cause.message
-                              : "Could not import device credential",
-                          );
-                        } finally {
-                          setDeviceImporting(false);
-                          event.target.value = "";
-                        }
-                      }}
+                      onChange={(event) =>
+                        setDeviceCredentialFile(event.target.files?.[0] ?? null)
+                      }
                     />
+                    {deviceCredentialFile && (
+                      <p className="break-all text-xs text-muted-foreground">
+                        Selected: {deviceCredentialFile.name}
+                      </p>
+                    )}
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={
+                        deviceImporting ||
+                        !deviceCredentialFile ||
+                        !devicePassphrase
+                      }
+                      onClick={() => void importDeviceCredential()}
+                    >
+                      {deviceImporting ? "Importing…" : "Import device credential"}
+                    </Button>
                     <p className="text-xs text-muted-foreground">
                       {deviceImporting
                         ? "Importing device access…"
-                        : "Import the device file before connecting."}
+                        : "Select the device file, enter its passphrase, then import it."}
                     </p>
                   </div>
                 ) : (
