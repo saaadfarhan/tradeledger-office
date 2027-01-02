@@ -252,13 +252,61 @@ fn connection_use_local(app: tauri::AppHandle, remote:tauri::State<'_,RemoteAuth
   auth.0.lock().map_err(|e|e.to_string())?.session=None;
   Ok(serde_json::json!({"mode":"local"}))
 }
+fn device_credential_path(app:&tauri::AppHandle)->Result<PathBuf,String>{
+  Ok(bootstrap_dir(app)?.join("office-device-credential.json"))
+}
+fn device_credential_encryption_key(entry:&keyring::Entry)->Result<Option<[u8;32]>,String>{
+  match entry.get_password(){
+    Ok(encoded)=>{
+      let bytes=BASE64.decode(encoded.trim()).map_err(|_|"Saved office device credential is unavailable".to_string())?;
+      let key:[u8;32]=bytes.try_into().map_err(|_|"Saved office device credential is unavailable".to_string())?;
+      Ok(Some(key))
+    }
+    Err(keyring::Error::NoEntry)=>Ok(None),
+    Err(error)=>Err(format!("Saved office device credential is unavailable: {error}")),
+  }
+}
+fn save_device_credential(app:&tauri::AppHandle,saved:&str)->Result<(),String>{
+  let mut key=[0u8;32];rand::thread_rng().fill_bytes(&mut key);
+  let entry=keyring::Entry::new("TradeLedger","office-device-credential-key").map_err(|e|format!("Secure OS credential storage is unavailable: {e}"))?;
+  entry.set_password(&BASE64.encode(key)).map_err(|e|format!("Secure OS credential storage is unavailable: {e}"))?;
+  let cipher=XChaCha20Poly1305::new_from_slice(&key).map_err(|e|e.to_string())?;
+  let mut nonce=[0u8;24];rand::thread_rng().fill_bytes(&mut nonce);
+  let ciphertext=cipher.encrypt(XNonce::from_slice(&nonce),saved.as_bytes()).map_err(|_|"Could not protect the office device credential".to_string())?;
+  let envelope=serde_json::to_vec(&serde_json::json!({"version":1,"nonce":BASE64.encode(nonce),"ciphertext":BASE64.encode(ciphertext)})).map_err(|e|e.to_string())?;
+  atomic_config_write(&device_credential_path(app)?,&envelope)?;
+  if let Ok(legacy)=keyring::Entry::new("TradeLedger","office-device-credential"){let _=legacy.delete_credential();}
+  Ok(())
+}
+fn load_device_credential(app:&tauri::AppHandle)->Result<Option<String>,String>{
+  let path=device_credential_path(app)?;
+  if path.is_file(){
+    let bytes=std::fs::read(&path).map_err(|_|"Saved office device credential is unavailable".to_string())?;
+    let envelope:serde_json::Value=serde_json::from_slice(&bytes).map_err(|_|"Saved office device credential is invalid".to_string())?;
+    if envelope["version"].as_i64()==Some(1)&&envelope["nonce"].is_string()&&envelope["ciphertext"].is_string(){
+      let nonce=BASE64.decode(envelope["nonce"].as_str().unwrap_or("")).map_err(|_|"Saved office device credential is invalid".to_string())?;
+      let ciphertext=BASE64.decode(envelope["ciphertext"].as_str().unwrap_or("")).map_err(|_|"Saved office device credential is invalid".to_string())?;
+      if nonce.len()!=24{return Err("Saved office device credential is invalid".into())}
+      let entry=keyring::Entry::new("TradeLedger","office-device-credential-key").map_err(|e|format!("Secure device credential is unavailable: {e}"))?;
+      let Some(key)=device_credential_encryption_key(&entry)? else{return Ok(None)};
+      let cipher=XChaCha20Poly1305::new_from_slice(&key).map_err(|e|e.to_string())?;
+      let plain=cipher.decrypt(XNonce::from_slice(&nonce),ciphertext.as_ref()).map_err(|_|"Saved office device credential cannot be opened".to_string())?;
+      return String::from_utf8(plain).map(Some).map_err(|_|"Saved office device credential is invalid".to_string());
+    }
+  }
+  let entry=keyring::Entry::new("TradeLedger","office-device-credential").map_err(|e|format!("Secure device credential is unavailable: {e}"))?;
+  match entry.get_password(){
+    Ok(saved)=>Ok(Some(saved)),
+    Err(_)=>Ok(None),
+  }
+}
 fn remote_rpc_request(app:&tauri::AppHandle,request:RemoteRpcInput,token:Option<String>)->Result<(serde_json::Value,Option<String>),String>{
   let connection=connection_get(app.clone())?;
   let endpoint=url::Url::parse(connection["url"].as_str().ok_or("Remote office is not configured")?).map_err(|e|e.to_string())?;
   let host=endpoint.host_str().ok_or("Remote office address is invalid")?;
   let port=endpoint.port_or_known_default().ok_or("Remote office port is missing")?;
   let expected=connection["fingerprint"].as_str().unwrap_or("").chars().filter(|c|*c!=':'&&!c.is_whitespace()).collect::<String>().to_ascii_lowercase();
-  let credential=keyring::Entry::new("TradeLedger","office-device-credential").map_err(|e|format!("Secure device credential is unavailable: {e}"))?.get_password().map_err(|_|"Import an office device credential before connecting to the shared office")?;
+  let credential=load_device_credential(app)?.ok_or("Import an office device credential before connecting to the shared office")?;
   let credential:serde_json::Value=serde_json::from_str(&credential).map_err(|_|"Saved office device credential is invalid")?;
   let certificate=X509::from_pem(credential["certificate"].as_str().ok_or("Saved office device certificate is missing")?.as_bytes()).map_err(|e|e.to_string())?;
   let private_key=PKey::private_key_from_pem(credential["privateKey"].as_str().ok_or("Saved office device private key is missing")?.as_bytes()).map_err(|e|e.to_string())?;
@@ -303,7 +351,7 @@ fn remote_event_connection(app:&tauri::AppHandle,token:&str)->Result<bool,String
   let endpoint=url::Url::parse(connection["url"].as_str().ok_or("Remote office is not configured")?).map_err(|e|e.to_string())?;
   let host=endpoint.host_str().ok_or("Remote office address is invalid")?;let port=endpoint.port_or_known_default().ok_or("Remote office port is missing")?;
   let expected=connection["fingerprint"].as_str().unwrap_or("").chars().filter(|c|*c!=':'&&!c.is_whitespace()).collect::<String>().to_ascii_lowercase();
-  let stored=keyring::Entry::new("TradeLedger","office-device-credential").map_err(|e|e.to_string())?.get_password().map_err(|_|"Saved office device credential is unavailable")?;
+  let stored=load_device_credential(app)?.ok_or("Saved office device credential is unavailable")?;
   let credential:serde_json::Value=serde_json::from_str(&stored).map_err(|e|e.to_string())?;
   let certificate=X509::from_pem(credential["certificate"].as_str().ok_or("Saved office device certificate is missing")?.as_bytes()).map_err(|e|e.to_string())?;
   let key=PKey::private_key_from_pem(credential["privateKey"].as_str().ok_or("Saved office device private key is missing")?.as_bytes()).map_err(|e|e.to_string())?;
@@ -2321,12 +2369,12 @@ fn devices_create_impl(value:serde_json::Value,app:&tauri::AppHandle,db:&OfficeD
 }
 
 #[tauri::command(rename="device:import-credential")]
-fn device_import_credential(value:serde_json::Value)->Result<serde_json::Value,String>{
+fn device_import_credential(app:tauri::AppHandle,value:serde_json::Value)->Result<serde_json::Value,String>{
   let bundle:serde_json::Value=serde_json::from_str(&json_string(&value,"bundle","" )).map_err(|_|"This is not a valid TradeLedger device credential file")?;
   if bundle["version"].as_i64()!=Some(1)||!bundle["certificate"].is_string()||!bundle["encryptedPrivateKey"].is_string(){return Err("This is not a valid TradeLedger device credential file".into())}
   let cert_text=bundle["certificate"].as_str().unwrap();let cert=X509::from_pem(cert_text.as_bytes()).map_err(|_|"This is not a valid device certificate")?;let encrypted=bundle["encryptedPrivateKey"].as_str().unwrap();let key=PKey::private_key_from_pem_passphrase(encrypted.as_bytes(),json_string(&value,"passphrase","").as_bytes()).map_err(|_|"Unable to decrypt the device private key")?;
   let cert_pub=cert.public_key().map_err(|e|e.to_string())?.public_key_to_der().map_err(|e|e.to_string())?;let key_pub=key.public_key_to_der().map_err(|e|e.to_string())?;if cert_pub!=key_pub{return Err("The device credential does not contain a matching private key and certificate".into())}
-  let private=String::from_utf8(key.private_key_to_pem_pkcs8().map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;let saved=serde_json::json!({"certificate":cert_text,"privateKey":private}).to_string();keyring::Entry::new("TradeLedger","office-device-credential").map_err(|e|format!("Secure OS credential storage is unavailable: {e}"))?.set_password(&saved).map_err(|e|format!("Secure OS credential storage is unavailable: {e}"))?;
+  let private=String::from_utf8(key.private_key_to_pem_pkcs8().map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;let saved=serde_json::json!({"certificate":cert_text,"privateKey":private}).to_string();save_device_credential(&app,&saved)?;
   Ok(serde_json::json!({"deviceId":bundle["deviceId"],"username":bundle["username"],"name":bundle["name"]}))
 }
 

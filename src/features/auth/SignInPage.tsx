@@ -61,10 +61,12 @@ export function SignInPage({
   const [submitting, setSubmitting] = useState(false);
   const [autoSigningIn, setAutoSigningIn] = useState(false);
   const [error, setError] = useState("");
+  const [connectionError, setConnectionError] = useState("");
   const [devicePassphrase, setDevicePassphrase] = useState("");
   const [deviceCredentialFile, setDeviceCredentialFile] =
     useState<File | null>(null);
   const [deviceImporting, setDeviceImporting] = useState(false);
+  const [deviceImported, setDeviceImported] = useState(false);
   const [connectionStep, setConnectionStep] = useState<0 | 1 | 2>(0);
   const [company, setCompany] = useState<CompanyProfile | null>(null);
   const [installation, setInstallation] =
@@ -189,18 +191,23 @@ export function SignInPage({
   async function importDeviceCredential() {
     if (!deviceCredentialFile || !devicePassphrase) return;
     setDeviceImporting(true);
-    setError("");
+    setConnectionError("");
+    setDeviceImported(false);
     try {
       await officeBridge.device.importCredential({
         bundle: await deviceCredentialFile.text(),
         passphrase: devicePassphrase,
       });
-      window.location.reload();
+      setDevicePassphrase("");
+      setDeviceCredentialFile(null);
+      setDeviceImported(true);
     } catch (cause) {
-      setError(
+      setConnectionError(
         cause instanceof Error
           ? cause.message
-          : "Could not import device credential",
+          : typeof cause === "string"
+            ? cause
+            : "Could not import device credential",
       );
     } finally {
       setDeviceImporting(false);
@@ -515,9 +522,10 @@ export function SignInPage({
                         autoComplete="off"
                         required
                         value={devicePassphrase}
-                        onChange={(event) =>
-                          setDevicePassphrase(event.target.value)
-                        }
+                        onChange={(event) => {
+                          setDevicePassphrase(event.target.value);
+                          setDeviceImported(false);
+                        }}
                       />
                     </Field>
                     <Input
@@ -526,9 +534,10 @@ export function SignInPage({
                       accept=".json,application/json"
                       aria-label="Device credential file"
                       disabled={deviceImporting}
-                      onChange={(event) =>
-                        setDeviceCredentialFile(event.target.files?.[0] ?? null)
-                      }
+                      onChange={(event) => {
+                        setDeviceCredentialFile(event.target.files?.[0] ?? null);
+                        setDeviceImported(false);
+                      }}
                     />
                     {deviceCredentialFile && (
                       <p className="break-all text-xs text-muted-foreground">
@@ -550,7 +559,9 @@ export function SignInPage({
                     <p className="text-xs text-muted-foreground">
                       {deviceImporting
                         ? "Importing device access…"
-                        : "Select the device file, enter its passphrase, then import it."}
+                        : deviceImported
+                          ? "Device credential imported. Continue to server."
+                          : "Select the device file, enter its passphrase, then import it."}
                     </p>
                   </div>
                 ) : (
@@ -584,6 +595,7 @@ export function SignInPage({
                     type="button"
                     variant="outline"
                     onClick={async () => {
+                      setConnectionError("");
                       try {
                         await officeBridge.connection.configureRemote({
                           url: serverUrl,
@@ -591,10 +603,12 @@ export function SignInPage({
                         });
                         window.location.reload();
                       } catch (cause) {
-                        setError(
+                        setConnectionError(
                           cause instanceof Error
                             ? cause.message
-                            : "Could not save office server connection",
+                            : typeof cause === "string"
+                              ? cause
+                              : "Could not save office server connection",
                         );
                       }
                     }}
@@ -607,14 +621,30 @@ export function SignInPage({
                       type="button"
                       variant="ghost"
                       onClick={async () => {
-                        await officeBridge.connection.useLocal();
-                        window.location.reload();
+                        setConnectionError("");
+                        try {
+                          await officeBridge.connection.useLocal();
+                          window.location.reload();
+                        } catch (cause) {
+                          setConnectionError(
+                            cause instanceof Error
+                              ? cause.message
+                              : typeof cause === "string"
+                                ? cause
+                                : "Could not switch to the local database",
+                          );
+                        }
                       }}
                     >
                       Use this computer’s local database
                     </Button>
                   )}
                   </div>
+                )}
+                {connectionError && (
+                  <p role="alert" className="text-sm text-destructive">
+                    {connectionError}
+                  </p>
                 )}
                 <div className="flex flex-col-reverse gap-2 border-t pt-3 sm:flex-row sm:justify-between">
                   <Button type="button" variant="ghost" onClick={() => setConnectionStep(connectionStep === 1 ? 0 : 1)}>{connectionStep === 1 ? "Cancel" : "Back"}</Button>
