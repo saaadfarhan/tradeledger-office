@@ -735,7 +735,6 @@ function PrintSheet({
     ? columns.filter((column) => !accountActivityGroupedColumns.has(column))
     : [];
 
-  const companyName = company?.name.trim() || "TradeLedger Office";
   const companyDetails = [
     company?.address.trim(),
     company?.phone.trim() ? `Phone: ${company.phone.trim()}` : "",
@@ -767,16 +766,13 @@ function PrintSheet({
     <header className="print-company">
       <div className={reportLayout ? "print-report-brand" : "print-brand"}>
         <img className="print-logo" src={printLogo} alt="" />
-        <div className="print-company-copy">
-          <h1>{companyName}</h1>
-          {companyDetails.length > 0 && (
-            <div className="print-company-details">
-              {companyDetails.map((detail) => (
-                <span key={detail}>{detail}</span>
-              ))}
-            </div>
-          )}
-        </div>
+        {companyDetails.length > 0 && (
+          <div className="print-company-details">
+            {companyDetails.map((detail) => (
+              <span key={detail}>{detail}</span>
+            ))}
+          </div>
+        )}
       </div>
       {challan ? (
         <div className="print-report-title print-challan-title-center">

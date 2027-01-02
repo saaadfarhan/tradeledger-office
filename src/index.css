@@ -853,9 +853,10 @@
 }
 .print-brand {
   display: flex;
+  flex-direction: column;
   min-width: 0;
-  align-items: center;
-  gap: 2mm;
+  align-items: flex-start;
+  gap: 0;
 }
 .print-logo {
   display: block;
@@ -867,17 +868,6 @@
   background-color: #fff;
   object-fit: contain;
   image-rendering: auto;
-}
-.print-company-copy {
-  min-width: 0;
-}
-.print-company h1 {
-  margin: 0 0 0.5mm;
-  font-size: 14pt;
-  font-weight: 400;
-  letter-spacing: -0.01em;
-  line-height: 1.15;
-  overflow-wrap: anywhere;
 }
 .print-company-details {
   display: flex;
@@ -1287,9 +1277,6 @@ section.print-report-summary.print-report-summary-purchase-profit dl div {
   gap: 0.3mm 3mm;
   font-size: 7pt;
 }
-.print-landscape:not(.print-challan) .print-company h1 {
-  font-size: 12pt;
-}
 .print-landscape:not(.print-challan) .print-document-heading {
   margin: 2mm 0 1.5mm;
 }
@@ -1344,9 +1331,10 @@ section.print-report-summary.print-report-summary-purchase-profit dl div {
 
 .print-report-brand {
   display: flex;
+  flex-direction: column;
   min-width: 0;
   align-items: flex-start;
-  gap: 2mm;
+  gap: 0;
 }
 .print-report .print-logo {
   max-width: 20mm;
@@ -1356,10 +1344,6 @@ section.print-report-summary.print-report-summary-purchase-profit dl div {
   display: grid;
   justify-content: start;
   font-size: 7pt;
-}
-.print-report .print-company h1 {
-  margin: 0 0 1mm;
-  font-size: 10pt;
 }
 .print-report-title {
   align-self: center;
@@ -1577,16 +1561,12 @@ section.print-report-summary.print-report-summary-purchase-profit dl div {
   padding-bottom: 4mm;
 }
 .print-challan .print-brand {
-  align-items: center;
-  gap: 4mm;
+  align-items: flex-start;
+  gap: 0;
 }
 .print-challan .print-logo {
   max-width: 25mm;
   max-height: 24mm;
-}
-.print-challan .print-company h1 {
-  margin-bottom: 1.5mm;
-  font-size: 15pt;
 }
 .print-challan .print-company-details {
   flex-direction: column;
@@ -1606,10 +1586,6 @@ section.print-report-summary.print-report-summary-purchase-profit dl div {
 .print-challan.print-report .print-logo {
   max-width: 20mm;
   max-height: 18mm;
-}
-.print-challan.print-report .print-company h1 {
-  margin: 0 0 1mm;
-  font-size: 10pt;
 }
 .print-challan.print-report .print-company-details {
   display: grid;
