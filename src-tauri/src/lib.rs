@@ -346,7 +346,7 @@ fn connect_office_server(host:&str,port:u16)->Result<TcpStream,String>{
     }
   }
   let guidance=if timed_out==addresses.len(){
-    format!("All connection attempts timed out. On the server PC, confirm shared office access is running, the address is the server's current LAN IP, and inbound TCP port {port} is allowed in Windows Firewall (Database Tools > Share this office database > Allow through Windows Firewall).")
+    format!("All connection attempts timed out. On the server computer, confirm shared office access is running, the address is the server's current LAN IP, and inbound TCP port {port} is allowed in the firewall (Windows Firewall, ufw, or firewalld).")
   }else{
     format!("Check that the server is running, the server address and port are correct, and firewall allows TCP port {port}.")
   };
@@ -456,19 +456,27 @@ fn remote_event_loop(app:tauri::AppHandle,token:String,generation:u64){
     while std::time::Instant::now()<sleep_until{let state=app.state::<RemoteAuthState>();if state.event_generation.load(Ordering::SeqCst)!=generation||state.token.lock().ok().and_then(|value|value.clone()).as_deref()!=Some(&token){return}drop(state);thread::sleep(Duration::from_millis(200));}
   }
 }
+fn remote_response_clears_token(channel:&str,request_token:Option<&str>,stored_token:Option<&str>,value:&serde_json::Value)->bool{
+  request_token.is_some()&&request_token==stored_token&&(channel=="auth:logout"||(channel=="auth:status"&&value["session"].is_null()))
+}
 #[tauri::command(rename="connection:invoke-remote")]
 async fn connection_invoke_remote(app:tauri::AppHandle,request:RemoteRpcInput,remote:tauri::State<'_,RemoteAuthState>)->Result<serde_json::Value,String>{
-  let token=remote.token.lock().map_err(|e|e.to_string())?.clone();
+  let request_token=remote.token.lock().map_err(|e|e.to_string())?.clone();
+  let token=request_token.clone();
   let request_channel=request.channel.clone();
   let app_for_request=app.clone();
   let result=tauri::async_runtime::spawn_blocking(move||remote_rpc_request(&app_for_request,request,token)).await.map_err(|e|e.to_string())?;
   match result {
     Ok((value,issued_token))=>{
       let mut stored=remote.token.lock().map_err(|e|e.to_string())?;
-      if request_channel=="auth:login"||request_channel=="auth:setup"{*stored=issued_token.clone();let generation=remote.event_generation.fetch_add(1,Ordering::SeqCst)+1;if let Some(token)=issued_token{let app=app.clone();let _=thread::Builder::new().name("tradeledger-office-events".into()).spawn(move||remote_event_loop(app,token,generation));}}else if request_channel=="auth:logout"||request_channel=="auth:status"&&value["session"].is_null(){*stored=None;remote.event_generation.fetch_add(1,Ordering::SeqCst);}
+      if request_channel=="auth:login"||request_channel=="auth:setup"{*stored=issued_token.clone();let generation=remote.event_generation.fetch_add(1,Ordering::SeqCst)+1;if let Some(token)=issued_token{let app=app.clone();let _=thread::Builder::new().name("tradeledger-office-events".into()).spawn(move||remote_event_loop(app,token,generation));}}else if remote_response_clears_token(&request_channel,request_token.as_deref(),stored.as_deref(),&value){*stored=None;remote.event_generation.fetch_add(1,Ordering::SeqCst);}
       Ok(value)
     },
-    Err(error) if error.starts_with("OFFICE_AUTH_EXPIRED:")=>{*remote.token.lock().map_err(|e|e.to_string())?=None;remote.event_generation.fetch_add(1,Ordering::SeqCst);let _=app.emit("auth:session-expired",());Err(error.trim_start_matches("OFFICE_AUTH_EXPIRED:").to_owned())},
+    Err(error) if error.starts_with("OFFICE_AUTH_EXPIRED:")=>{
+      let mut stored=remote.token.lock().map_err(|e|e.to_string())?;
+      if request_token.is_some()&&request_token==*stored{*stored=None;remote.event_generation.fetch_add(1,Ordering::SeqCst);let _=app.emit("auth:session-expired",());}
+      Err(error.trim_start_matches("OFFICE_AUTH_EXPIRED:").to_owned())
+    },
     Err(error)=>Err(error),
   }
 }
@@ -1963,6 +1971,16 @@ mod accounting_tests {
     assert_eq!(active_admin_unlock_expiry(&auth, "admin", 199), Some(200));
     assert_eq!(active_admin_unlock_expiry(&auth, "admin", 200), None);
     assert_eq!(active_admin_unlock_expiry(&auth, "other", 199), None);
+  }
+  #[test]
+  fn stale_remote_status_response_does_not_clear_new_login_token() {
+    let null_session = serde_json::json!({"session":null});
+    let active_session = serde_json::json!({"session":{"username":"admin"}});
+    assert!(!remote_response_clears_token("auth:status", None, Some("new-token"), &null_session));
+    assert!(!remote_response_clears_token("auth:status", Some("old-token"), Some("new-token"), &null_session));
+    assert!(remote_response_clears_token("auth:status", Some("same-token"), Some("same-token"), &null_session));
+    assert!(!remote_response_clears_token("auth:status", Some("same-token"), Some("same-token"), &active_session));
+    assert!(remote_response_clears_token("auth:logout", Some("same-token"), Some("same-token"), &null_session));
   }
   #[test]
   fn permission_preset_save_and_remove_return_updated_lists() {
