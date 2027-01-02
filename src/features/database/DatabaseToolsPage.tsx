@@ -16,6 +16,7 @@ import type {
   DatabaseVerification,
   OfficeConnection,
   OfficeServerInfo,
+  OfficeSyncStatus,
 } from "@/types";
 import { formatDateTime, formatMoney } from "@/lib/formatters";
 
@@ -43,8 +44,31 @@ export function DatabaseToolsPage({
   const [firewallWorking, setFirewallWorking] = useState(false);
   const [autoStart, setAutoStart] = useState(false);
   const [backupDirectory, setBackupDirectory] = useState("");
+  const [syncStatus, setSyncStatus] = useState<OfficeSyncStatus | null>(null);
   const isRemoteConnection = connection.mode === "remote";
   const isWindows = /Windows/i.test(navigator.userAgent);
+
+  useEffect(() => {
+    let active = true;
+    const load = () => {
+      void officeBridge.sync
+        .status()
+        .then((status) => {
+          if (active) setSyncStatus(status);
+        })
+        .catch(() => {});
+    };
+    load();
+    const timer = window.setInterval(load, 3000);
+    const unsubscribe = officeBridge.sync.onStatusChanged((status) => {
+      if (active) setSyncStatus(status);
+    });
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      unsubscribe();
+    };
+  }, [connection.mode]);
 
   if (!isAdministrator)
     return (
@@ -119,6 +143,70 @@ export function DatabaseToolsPage({
   return (
     <section className="flex flex-col gap-4">
       <PageHeader title="Database Tools" description="Back up, verify, and manage the office database on this computer." />
+      <Card>
+        <CardHeader>
+          <Mdl2Icon name="sync" className="mb-1 size-5 text-primary" />
+          <CardTitle className="text-base">Live synchronization</CardTitle>
+          <CardDescription>
+            {isRemoteConnection
+              ? "Changes from the office host arrive automatically. This connection also reconciles periodically."
+              : "Connected client windows receive database change notifications automatically."}
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="grid gap-2 text-sm">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-medium">Status:</span>
+            <Badge variant={syncStatus?.connected ? "default" : "secondary"}>
+              {syncStatus?.state === "hosting"
+                ? "Hosting shared office"
+                : syncStatus?.state === "connected"
+                  ? "Connected and synced"
+                  : syncStatus?.state === "reconnecting"
+                    ? "Reconnecting"
+                    : syncStatus?.state === "connecting"
+                      ? "Connecting"
+                      : syncStatus?.state === "signed_out"
+                        ? "Signed out"
+                        : syncStatus?.state === "local"
+                          ? "Local office data"
+                          : "Checking…"}
+            </Badge>
+          </div>
+          <p>
+            Last synchronization:{" "}
+            {syncStatus?.lastSyncedAt
+              ? new Date(syncStatus.lastSyncedAt).toLocaleString()
+              : "No changes synchronized yet"}
+          </p>
+          <p>Revision: {syncStatus?.revision ?? 0}</p>
+          {isRemoteConnection ? (
+            <p>
+              Host connection:{" "}
+              {syncStatus?.connected
+                ? "Live updates connected"
+                : syncStatus?.retryInMs
+                  ? `Retrying in ${Math.max(1, Math.round(syncStatus.retryInMs / 1000))} seconds`
+                  : "Waiting for live updates"}
+            </p>
+          ) : (
+            <>
+              <p>
+                Connected clients:{" "}
+                {syncStatus?.host?.connectedClients ?? 0}
+              </p>
+              <p>
+                Last change source:{" "}
+                {syncStatus?.host?.lastChangeChannel ?? "None yet"}
+              </p>
+            </>
+          )}
+          {syncStatus?.lastError && (
+            <p role="status" className="text-destructive">
+              Sync issue: {syncStatus.lastError}
+            </p>
+          )}
+        </CardContent>
+      </Card>
       {connection.mode === "remote" ? (
         <Card>
           <CardHeader>

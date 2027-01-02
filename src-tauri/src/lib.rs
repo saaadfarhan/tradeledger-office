@@ -11,7 +11,6 @@ use std::time::Duration;
 use openssl::ssl::{SslAcceptor, SslConnector, SslFiletype, SslMethod, SslVerifyMode};
 use tauri::Manager;
 use tauri::Emitter;
-use tauri::Listener;
 use tauri::webview::DownloadEvent;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use rand::RngCore;
@@ -42,12 +41,30 @@ struct RunningOfficeServer { info: OfficeServerInfo, stop: Arc<AtomicBool>, thre
 struct RemoteConnectionInput { url: String, fingerprint: String }
 #[derive(Deserialize)]
 struct RemoteRpcInput { channel: String, args: Vec<serde_json::Value> }
+#[derive(Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct RemoteSyncStatus {
+  state: String,
+  connected: bool,
+  last_synced_at: Option<u64>,
+  last_error: Option<String>,
+  retry_in_ms: Option<u64>,
+  revision: Option<u64>,
+}
 #[derive(Default)]
-struct RemoteAuthState { token:Mutex<Option<String>>, event_generation:std::sync::atomic::AtomicU64 }
+struct RemoteAuthState { token:Mutex<Option<String>>, event_generation:std::sync::atomic::AtomicU64, sync:Mutex<RemoteSyncStatus> }
 #[derive(Clone,Default)]
 struct OfficeRpcEventState(Arc<OfficeRpcEventBus>);
 #[derive(Default)]
-struct OfficeRpcEventBus { listeners:Mutex<HashMap<u64,std::sync::mpsc::Sender<()>>>, next_id:std::sync::atomic::AtomicU64 }
+struct OfficeRpcEventBus {
+  listeners:Mutex<HashMap<u64,std::sync::mpsc::Sender<()>>>,
+  next_id:std::sync::atomic::AtomicU64,
+  revision:AtomicU64,
+  last_change_at:AtomicU64,
+  last_change_channel:Mutex<Option<String>>,
+}
+const RPC_BODY_LIMIT: usize = 32 * 1024 * 1024;
+const RPC_RESPONSE_HEADER_LIMIT: usize = 64 * 1024;
 #[derive(Default)]
 struct RpcAdminUnlockState(Mutex<HashMap<String,(u64,u32,u64)>>);
 #[derive(Default)]
@@ -242,7 +259,9 @@ fn connection_configure_remote(app: tauri::AppHandle, value: RemoteConnectionInp
   let bytes = serde_json::to_vec(&serde_json::json!({"url":url,"fingerprint":value.fingerprint.trim()})).map_err(|e| e.to_string())?;
   atomic_config_write(&path, &bytes).map_err(|error|format!("Could not save office connection to {}: {error}",path.display()))?;
   *remote.token.lock().map_err(|e|e.to_string())?=None;remote.event_generation.fetch_add(1,Ordering::SeqCst);
+  if let Ok(mut status)=remote.sync.lock(){*status=RemoteSyncStatus{state:"signed_out".into(),..RemoteSyncStatus::default()};}
   auth.0.lock().map_err(|e|e.to_string())?.session=None;
+  emit_sync_status(&app);
   Ok(serde_json::json!({"mode":"remote","url":url,"fingerprint":value.fingerprint.trim()}))
 }
 #[tauri::command(rename="connection:use-local")]
@@ -250,8 +269,71 @@ fn connection_use_local(app: tauri::AppHandle, remote:tauri::State<'_,RemoteAuth
   let path = config_directory(&app)?.join("office-connection.json");
   if path.exists() { std::fs::remove_file(&path).map_err(|error|format!("Could not remove saved office connection at {}: {error}",path.display()))?; }
   *remote.token.lock().map_err(|e|e.to_string())?=None;remote.event_generation.fetch_add(1,Ordering::SeqCst);
+  if let Ok(mut status)=remote.sync.lock(){*status=RemoteSyncStatus::default();}
   auth.0.lock().map_err(|e|e.to_string())?.session=None;
+  emit_sync_status(&app);
   Ok(serde_json::json!({"mode":"local"}))
+}
+fn sync_status_value(app:&tauri::AppHandle)->serde_json::Value {
+  let mode=connection_get(app.clone()).ok().and_then(|value|value["mode"].as_str().map(str::to_owned)).unwrap_or_else(||"local".to_owned());
+  if mode=="remote" {
+    let status=app.state::<RemoteAuthState>().sync.lock().map(|value|value.clone()).unwrap_or_default();
+    let state=if status.state.is_empty(){"signed_out"}else{status.state.as_str()};
+    serde_json::json!({
+      "mode":"remote",
+      "state":state,
+      "connected":status.connected,
+      "lastSyncedAt":status.last_synced_at,
+      "lastError":status.last_error,
+      "retryInMs":status.retry_in_ms,
+      "revision":status.revision,
+    })
+  } else {
+    let running=app.state::<OfficeServerState>().0.lock().ok().and_then(|value|value.as_ref().map(|server|server.info.clone()));
+    let events=app.state::<OfficeRpcEventState>();
+    let connected_clients=events.0.listeners.lock().map(|listeners|listeners.len()).unwrap_or(0);
+    let revision=events.0.revision.load(Ordering::SeqCst);
+    let last_change=events.0.last_change_at.load(Ordering::SeqCst);
+    let last_channel=events.0.last_change_channel.lock().ok().and_then(|value|value.clone());
+    let last_change_at=if last_change>0{Some(last_change)}else{None::<u64>};
+    let host=running.map(|info|serde_json::json!({
+      "urls":info.urls,
+      "port":info.port,
+      "fingerprint":info.fingerprint,
+      "connectedClients":connected_clients,
+      "revision":revision,
+      "lastChangeAt":last_change_at,
+      "lastChangeChannel":last_channel,
+    }));
+    serde_json::json!({
+      "mode":"local",
+      "state":if host.is_some(){"hosting"}else{"local"},
+      "connected":true,
+      "lastSyncedAt":last_change_at,
+      "lastError":null,
+      "retryInMs":null,
+      "revision":revision,
+      "hosting":host.is_some(),
+      "host":host,
+    })
+  }
+}
+fn emit_sync_status(app:&tauri::AppHandle) {
+  let _=app.emit("sync:status-changed",sync_status_value(app));
+}
+fn update_remote_sync(app:&tauri::AppHandle, update:impl FnOnce(&mut RemoteSyncStatus)) {
+  {
+    let state=app.state::<RemoteAuthState>();
+    if let Ok(mut status)=state.sync.lock(){update(&mut status);}
+  }
+  emit_sync_status(app);
+}
+#[tauri::command(rename="sync:status")]
+fn sync_status(app:tauri::AppHandle)->serde_json::Value { sync_status_value(&app) }
+#[tauri::command(rename="sync:broadcast")]
+fn sync_broadcast(app:tauri::AppHandle) {
+  let events=app.state::<OfficeRpcEventState>().inner().clone();
+  rpc_publish_change(&app,&events,"local");
 }
 fn clear_legacy_auto_login_scope(scope: &str) {
   if scope.is_empty() || scope.len() > 1024 { return; }
@@ -395,15 +477,20 @@ fn remote_rpc_request(app:&tauri::AppHandle,request:RemoteRpcInput,token:Option<
   headers.push_str("\r\n");
   stream.write_all(headers.as_bytes()).and_then(|_|stream.write_all(&body)).and_then(|_|stream.flush()).map_err(|error|format!("Could not send '{channel}' request to office server {server}: {}",error_chain(&error)))?;
   let mut response=Vec::new();
-  stream.read_to_end(&mut response).map_err(|error|format!("Could not read response for '{channel}' from office server {server}: {}",error_chain(&error)))?;
-  if response.len()>2*1024*1024+16_384{return Err(format!("Office server {server} response for '{channel}' exceeds the 2 MB limit ({} bytes)",response.len()))}
+  let mut read_chunk=[0u8;64*1024];
+  loop {
+    let count=stream.read(&mut read_chunk).map_err(|error|format!("Could not read response for '{channel}' from office server {server}: {}",error_chain(&error)))?;
+    if count==0{break}
+    response.extend_from_slice(&read_chunk[..count]);
+    if response.len()>RPC_BODY_LIMIT+RPC_RESPONSE_HEADER_LIMIT{return Err(format!("Office server {server} response for '{channel}' exceeds the 32 MB limit ({} bytes received)",response.len()))}
+  }
   let boundary=response.windows(4).position(|w|w==b"\r\n\r\n").ok_or_else(||format!("Office server {server} returned an invalid HTTP response for '{channel}': missing header terminator after {} bytes",response.len()))?;
   let header=String::from_utf8_lossy(&response[..boundary]);
   let status_line=header.lines().next().unwrap_or("").trim();
   let status=status_line.split_whitespace().nth(1).and_then(|value|value.parse::<u16>().ok()).ok_or_else(||format!("Office server {server} returned an invalid HTTP status line for '{channel}': '{status_line}'"))?;
   let content_length=header.lines().find_map(|line|line.to_ascii_lowercase().strip_prefix("content-length:").and_then(|n|n.trim().parse::<usize>().ok())).ok_or_else(||format!("Office server {server} response for '{channel}' (HTTP {status}) is missing the Content-Length header"))?;
   let body_start=boundary+4;
-  if content_length>2*1024*1024{return Err(format!("Office server {server} response for '{channel}' (HTTP {status}) declares {content_length} body bytes, exceeding the 2 MB limit"))}
+  if content_length>RPC_BODY_LIMIT{return Err(format!("Office server {server} response for '{channel}' (HTTP {status}) declares {content_length} body bytes, exceeding the 32 MB limit"))}
   if response.len()<body_start+content_length{return Err(format!("Office server {server} response for '{channel}' (HTTP {status}) is incomplete: expected {content_length} body bytes, received {}",response.len().saturating_sub(body_start)))}
   let payload:serde_json::Value=serde_json::from_slice(&response[body_start..body_start+content_length]).map_err(|error|format!("Office server {server} returned invalid JSON for '{channel}' (HTTP {status}): {error}"))?;
   if status==401{return Err(format!("OFFICE_AUTH_EXPIRED:{}",payload["error"].as_str().unwrap_or("Sign-in expired. Please sign in again.")))}
@@ -413,9 +500,18 @@ fn remote_rpc_request(app:&tauri::AppHandle,request:RemoteRpcInput,token:Option<
   }
   Ok((payload["value"].clone(),payload["token"].as_str().map(str::to_owned)))
 }
+fn sse_event_sequence(event:&str)->Option<u64>{
+  event.lines().find_map(|line|line.strip_prefix("data:"))
+    .and_then(|data|serde_json::from_str::<serde_json::Value>(data.trim()).ok())
+    .and_then(|value|value["sequence"].as_u64())
+}
+fn remote_token_matches(app:&tauri::AppHandle,token:&str,generation:u64)->bool{
+  let state=app.state::<RemoteAuthState>();
+  state.event_generation.load(Ordering::SeqCst)==generation&&state.token.lock().ok().and_then(|value|value.clone()).as_deref()==Some(token)
+}
 fn remote_event_connection(app:&tauri::AppHandle,token:&str)->Result<bool,String>{
   let connection=connection_get(app.clone())?;
-  let (mut stream,server)=open_office_connection(app,&connection,"Saved office device credential is unavailable. Import the device credential again.",Duration::from_secs(25))?;
+  let (mut stream,server)=open_office_connection(app,&connection,"Saved office device credential is unavailable. Import the device credential again.",Duration::from_secs(40))?;
   let request=format!("GET /events HTTP/1.1\r\nHost: {server}\r\naccept: text/event-stream\r\nauthorization: Bearer {token}\r\nconnection: keep-alive\r\n\r\n");
   stream.write_all(request.as_bytes()).map_err(|error|format!("Could not open the update stream to office server {server}: {}",error_chain(&error)))?;
   stream.flush().map_err(|error|format!("Could not flush the update stream request to office server {server}: {}",error_chain(&error)))?;
@@ -424,7 +520,7 @@ fn remote_event_connection(app:&tauri::AppHandle,token:&str)->Result<bool,String
     let count=stream.read(&mut chunk).map_err(|error|format!("Could not read update stream headers from office server {server}: {}",error_chain(&error)))?;
     if count==0{return Err(format!("Office server {server} closed the update stream before sending response headers"))}
     response.extend_from_slice(&chunk[..count]);
-    if response.len()>16_384{return Err(format!("Office server {server} update stream response headers exceed 16 KB"))}
+    if response.len()>RPC_RESPONSE_HEADER_LIMIT{return Err(format!("Office server {server} update stream response headers exceed 64 KB"))}
     if let Some(index)=response.windows(4).position(|window|window==b"\r\n\r\n"){break index}
   };
   let header=String::from_utf8_lossy(&response[..boundary]);
@@ -432,9 +528,29 @@ fn remote_event_connection(app:&tauri::AppHandle,token:&str)->Result<bool,String
   let status=status_line.split_whitespace().nth(1).and_then(|value|value.parse::<u16>().ok()).ok_or_else(||format!("Office server {server} returned an invalid HTTP status line for the update stream: '{status_line}'"))?;
   if status==401{return Ok(true)}
   if status!=200{return Err(format!("Office server {server} update stream returned HTTP {status}"))}
+  update_remote_sync(app,|sync|{
+    sync.state="connected".into();
+    sync.connected=true;
+    sync.last_error=None;
+    sync.retry_in_ms=None;
+  });
   let mut buffer=String::from_utf8_lossy(&response[boundary+4..]).into_owned();
   loop{
-    while let Some(end)=buffer.find("\n\n") {let event=buffer[..end].to_owned();buffer.drain(..end+2);if event.lines().any(|line|line=="event: ready"||line=="event: changed"){let _=app.emit("sync:data-changed",());}}
+    while let Some(end)=buffer.find("\n\n") {
+      let event=buffer[..end].to_owned();buffer.drain(..end+2);
+      if event.lines().any(|line|line=="event: ready"||line=="event: changed"){
+        let sequence=sse_event_sequence(&event);
+        update_remote_sync(app,|sync|{
+          sync.state="connected".into();
+          sync.connected=true;
+          sync.last_synced_at=Some(now_ms());
+          sync.last_error=None;
+          sync.retry_in_ms=None;
+          if sequence.is_some(){sync.revision=sequence;}
+        });
+        let _=app.emit("sync:data-changed",());
+      }
+    }
     let count=stream.read(&mut chunk).map_err(|error|format!("Could not read update event from office server {server}: {}",error_chain(&error)))?;
     if count==0{return Ok(false)}
     buffer.push_str(&String::from_utf8_lossy(&chunk[..count]));
@@ -448,9 +564,40 @@ fn remote_event_loop(app:tauri::AppHandle,token:String,generation:u64){
     if state.event_generation.load(Ordering::SeqCst)!=generation||state.token.lock().ok().and_then(|value|value.clone()).as_deref()!=Some(&token){return}
     drop(state);
     match remote_event_connection(&app,&token){
-      Ok(true)=>{let state=app.state::<RemoteAuthState>();if state.event_generation.load(Ordering::SeqCst)==generation{if let Ok(mut current)=state.token.lock(){if current.as_deref()==Some(&token){*current=None;state.event_generation.fetch_add(1,Ordering::SeqCst);let _=app.emit("auth:session-expired",());}}}return},
-      Ok(false)=>delay=Duration::from_secs(1),
-      Err(_)=>delay=std::cmp::min(delay.saturating_mul(2),Duration::from_secs(30)),
+      Ok(true)=>{
+        if remote_token_matches(&app,&token,generation){
+          if let Ok(mut current)=app.state::<RemoteAuthState>().token.lock(){if current.as_deref()==Some(&token){*current=None;app.state::<RemoteAuthState>().event_generation.fetch_add(1,Ordering::SeqCst);}}
+          update_remote_sync(&app,|sync|{
+            sync.state="signed_out".into();
+            sync.connected=false;
+            sync.last_error=Some("Sign-in expired. Please sign in again.".into());
+            sync.retry_in_ms=None;
+          });
+          let _=app.emit("auth:session-expired",());
+        }
+        return
+      },
+      Ok(false)=>{
+        if !remote_token_matches(&app,&token,generation){return}
+        delay=Duration::from_secs(1);
+        update_remote_sync(&app,|sync|{
+          sync.state="reconnecting".into();
+          sync.connected=false;
+          sync.last_error=Some("Office update connection closed; reconnecting".into());
+          sync.retry_in_ms=Some(delay.as_millis() as u64);
+        });
+      },
+      Err(error)=>{
+        if !remote_token_matches(&app,&token,generation){return}
+        let was_connected=app.state::<RemoteAuthState>().sync.lock().map(|sync|sync.connected).unwrap_or(false);
+        if was_connected{delay=Duration::from_secs(1);}else{delay=std::cmp::min(delay.saturating_mul(2),Duration::from_secs(30));}
+        update_remote_sync(&app,|sync|{
+          sync.state="reconnecting".into();
+          sync.connected=false;
+          sync.last_error=Some(error);
+          sync.retry_in_ms=Some(delay.as_millis() as u64);
+        });
+      },
     }
     let sleep_until=std::time::Instant::now()+delay;
     while std::time::Instant::now()<sleep_until{let state=app.state::<RemoteAuthState>();if state.event_generation.load(Ordering::SeqCst)!=generation||state.token.lock().ok().and_then(|value|value.clone()).as_deref()!=Some(&token){return}drop(state);thread::sleep(Duration::from_millis(200));}
@@ -469,15 +616,55 @@ async fn connection_invoke_remote(app:tauri::AppHandle,request:RemoteRpcInput,re
   match result {
     Ok((value,issued_token))=>{
       let mut stored=remote.token.lock().map_err(|e|e.to_string())?;
-      if request_channel=="auth:login"||request_channel=="auth:setup"{*stored=issued_token.clone();let generation=remote.event_generation.fetch_add(1,Ordering::SeqCst)+1;if let Some(token)=issued_token{let app=app.clone();let _=thread::Builder::new().name("tradeledger-office-events".into()).spawn(move||remote_event_loop(app,token,generation));}}else if remote_response_clears_token(&request_channel,request_token.as_deref(),stored.as_deref(),&value){*stored=None;remote.event_generation.fetch_add(1,Ordering::SeqCst);}
+      let mut signed_in=false;
+      let mut signed_out=false;
+      if request_channel=="auth:login"||request_channel=="auth:setup"{*stored=issued_token.clone();signed_in=true;let generation=remote.event_generation.fetch_add(1,Ordering::SeqCst)+1;if let Some(token)=issued_token{let app=app.clone();let _=thread::Builder::new().name("tradeledger-office-events".into()).spawn(move||remote_event_loop(app,token,generation));}}else if remote_response_clears_token(&request_channel,request_token.as_deref(),stored.as_deref(),&value){*stored=None;remote.event_generation.fetch_add(1,Ordering::SeqCst);signed_out=true;}
+      drop(stored);
+      if signed_in {
+        update_remote_sync(&app,|sync|{
+          sync.state="connecting".into();
+          sync.connected=false;
+          sync.last_error=None;
+          sync.retry_in_ms=None;
+          sync.last_synced_at=Some(now_ms());
+        });
+      } else if signed_out {
+        update_remote_sync(&app,|sync|{
+          sync.state="signed_out".into();
+          sync.connected=false;
+          sync.last_error=None;
+          sync.retry_in_ms=None;
+        });
+      } else {
+        let had_error=if let Ok(mut sync)=remote.sync.lock(){
+          let had=sync.last_error.is_some();
+          sync.last_synced_at=Some(now_ms());
+          sync.last_error=None;
+          had
+        }else{false};
+        if had_error{emit_sync_status(&app);}
+      }
       Ok(value)
     },
     Err(error) if error.starts_with("OFFICE_AUTH_EXPIRED:")=>{
       let mut stored=remote.token.lock().map_err(|e|e.to_string())?;
-      if request_token.is_some()&&request_token==*stored{*stored=None;remote.event_generation.fetch_add(1,Ordering::SeqCst);let _=app.emit("auth:session-expired",());}
+      let expired=if request_token.is_some()&&request_token==*stored{*stored=None;remote.event_generation.fetch_add(1,Ordering::SeqCst);true}else{false};
+      drop(stored);
+      if expired {
+        update_remote_sync(&app,|sync|{
+          sync.state="signed_out".into();
+          sync.connected=false;
+          sync.last_error=Some("Sign-in expired. Please sign in again.".into());
+          sync.retry_in_ms=None;
+        });
+        let _=app.emit("auth:session-expired",());
+      }
       Err(error.trim_start_matches("OFFICE_AUTH_EXPIRED:").to_owned())
     },
-    Err(error)=>Err(error),
+    Err(error)=>{
+      update_remote_sync(&app,|sync|{sync.last_error=Some(error.clone());});
+      Err(error)
+    },
   }
 }
 fn require_server_admin(state: &AuthState, unlocked: bool) -> Result<(), String> {
@@ -552,6 +739,14 @@ fn rpc_tls_acceptor(app: &tauri::AppHandle, ca: &X509) -> Result<SslAcceptor, St
   Ok(builder.build())
 }
 fn rpc_broadcast(events:&OfficeRpcEventState){if let Ok(mut listeners)=events.0.listeners.lock(){listeners.retain(|_,listener|listener.send(()).is_ok());}}
+fn rpc_publish_change(app:&tauri::AppHandle,events:&OfficeRpcEventState,channel:&str){
+  events.0.revision.fetch_add(1,Ordering::SeqCst);
+  events.0.last_change_at.store(now_ms(),Ordering::SeqCst);
+  if let Ok(mut last)=events.0.last_change_channel.lock(){*last=Some(channel.to_owned());}
+  rpc_broadcast(events);
+  let _=app.emit("sync:data-changed",());
+  emit_sync_status(app);
+}
 fn rpc_accept_loop(listener: TcpListener, tls: SslAcceptor, db: Arc<Mutex<Connection>>, stop: Arc<AtomicBool>, app: tauri::AppHandle, events:OfficeRpcEventState) {
   let sessions = Arc::new(Mutex::new(HashMap::<String, (OfficeSession, String, u64)>::new()));
   let admin_unlocks=Arc::new(RpcAdminUnlockState::default());
@@ -563,7 +758,7 @@ fn serve_rpc_request(stream: &mut openssl::ssl::SslStream<TcpStream>, db: &Arc<M
   let _ = stream.get_ref().set_read_timeout(Some(Duration::from_secs(15)));
   let mut bytes = Vec::new(); let mut chunk = [0u8; 4096]; let mut end = None; let mut length = 0usize;
   loop { let Ok(n) = stream.read(&mut chunk) else { return }; if n == 0 { return }; bytes.extend_from_slice(&chunk[..n]);
-    if end.is_none() { end = bytes.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4); if let Some(pos) = end { let header = String::from_utf8_lossy(&bytes[..pos]).to_ascii_lowercase(); length = header.lines().find_map(|line| line.strip_prefix("content-length:").and_then(|v| v.trim().parse().ok())).unwrap_or(0); if length > 2 * 1024 * 1024 { return rpc_send(stream, 413, serde_json::json!({"error":"Request is too large"})); } } }
+    if end.is_none() { end = bytes.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4); if let Some(pos) = end { let header = String::from_utf8_lossy(&bytes[..pos]).to_ascii_lowercase(); length = header.lines().find_map(|line| line.strip_prefix("content-length:").and_then(|v| v.trim().parse().ok())).unwrap_or(0); if length > RPC_BODY_LIMIT { return rpc_send(stream, 413, serde_json::json!({"error":"Request is too large"})); } } }
     if let Some(pos) = end { if bytes.len() >= pos + length { break; } }
   }
   let pos = end.unwrap_or(0); let header = String::from_utf8_lossy(&bytes[..pos]); let request = header.lines().next().unwrap_or("");
@@ -579,7 +774,7 @@ fn serve_rpc_request(stream: &mut openssl::ssl::SslStream<TcpStream>, db: &Arc<M
   let device: Option<(String,String,String)> = db.lock().ok().and_then(|conn| conn.query_row("SELECT device_id,username,name FROM authorized_devices WHERE lower(replace(certificate_fingerprint,':',''))=?1 AND revoked_at=''", [&fp], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().ok().flatten());
   let Some((device_id, device_username, _)) = device else { return rpc_send(stream, 401, serde_json::json!({"error":"This device certificate is revoked or is not registered with the office."})); };
   let bearer = bearer_token(&header);
-  if event_request{return serve_rpc_events(stream,bearer,db,sessions,events,&device_id,&device_username,&fp)}
+  if event_request{return serve_rpc_events(stream,bearer,db,sessions,events,app,&device_id,&device_username,&fp)}
   if channel == "auth:login" { let value=args.first().cloned().unwrap_or_default(); let username=value["username"].as_str().unwrap_or(""); let password=value["password"].as_str().unwrap_or(""); if username != device_username { return rpc_send(stream,401,serde_json::json!({"error":"This device is authorized for a different user account"})); }
     let result = (|| -> Result<OfficeSession,String> { let conn=db.lock().map_err(|e|e.to_string())?; let (user,hash,permissions,admin):(String,String,String,i64)=conn.query_row("SELECT username,password_hash,permissions,is_admin FROM users WHERE username=?1",[username],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(|_|"User name or password is incorrect")?; if !verify_password(password,&hash) { return Err("User name or password is incorrect".into()); } conn.execute("INSERT INTO audit_events(event_time,username,action,details) VALUES(strftime('%Y-%m-%dT%H:%M:%fZ','now'),?1,'LOGIN',?1)",[&user]).map_err(|e|e.to_string())?; Ok(OfficeSession{username:user,permissions:normalize_permissions(permissions),is_administrator:admin!=0}) })();
     return match result { Ok(session)=>{ let token=hex::encode(rand::random::<[u8;32]>()); if let Ok(mut map)=sessions.lock(){map.insert(token.clone(),(session.clone(),device_id,now_ms()+28_800_000));} rpc_send(stream,200,serde_json::json!({"value":session,"token":token})) },Err(e)=>rpc_send(stream,400,serde_json::json!({"error":e})) };
@@ -603,11 +798,11 @@ fn serve_rpc_request(stream: &mut openssl::ssl::SslStream<TcpStream>, db: &Arc<M
   if let Some(required)=permission { if !required.is_empty() && !session.permissions.iter().any(|p| required.contains(&p.as_str())) { return rpc_send(stream,403,serde_json::json!({"error":"Your account does not have permission for this operation"})); } }
   if let Ok(mut map)=sessions.lock(){map.insert(token.clone(),(session.clone(),session_device,now_ms()+28_800_000));}
   let result = rpc_dispatch(&channel, &args, &session, db,admin_unlocks,app);
-  match result { Ok(value)=>{if matches!(channel.as_str(),"company:save"|"users:save"|"users:remove"|"devices:create"|"devices:revoke"|"presets:save"|"presets:remove"|"dashboard:preferences:save"|"security:configure-admin-tools-password"|"accounts:save"|"accounts:remove"|"items:save"|"items:remove"|"items:attribute:add"|"items:brand:usage"|"items:brand:rename"|"items:brand:delete"|"items:category:save"|"items:category:rename"|"items:category:delete"|"items:unit:rename"|"items:unit:delete"|"challans:post"|"challans:update"|"challans:remove"|"cheques:save"|"cheques:remove"|"vouchers:save"|"vouchers:remove"|"stock:opening:add"|"stock:opening:update"|"stock:opening:remove"|"stock:transfer"|"stock:transfer:update"|"stock:transfer:remove"|"locations:save"|"locations:remove"|"pendingGoods:save"|"pendingGoods:remove"){let _=app.emit("sync:data-changed",());}if channel=="auth:logout"{if let Ok(mut map)=sessions.lock(){map.remove(&token);}}rpc_send(stream,200,serde_json::json!({"value":value}));}, Err(error)=>rpc_send(stream,400,serde_json::json!({"error":error})) }
+  match result { Ok(value)=>{if matches!(channel.as_str(),"company:save"|"users:save"|"users:remove"|"devices:create"|"devices:revoke"|"presets:save"|"presets:remove"|"dashboard:preferences:save"|"security:configure-admin-tools-password"|"accounts:save"|"accounts:remove"|"items:save"|"items:remove"|"items:attribute:add"|"items:brand:usage"|"items:brand:rename"|"items:brand:delete"|"items:category:save"|"items:category:rename"|"items:category:delete"|"items:unit:rename"|"items:unit:delete"|"challans:post"|"challans:update"|"challans:remove"|"cheques:save"|"cheques:remove"|"vouchers:save"|"vouchers:remove"|"stock:opening:add"|"stock:opening:update"|"stock:opening:remove"|"stock:transfer"|"stock:transfer:update"|"stock:transfer:remove"|"locations:save"|"locations:remove"|"pendingGoods:save"|"pendingGoods:remove"){rpc_publish_change(app,events,&channel);}if channel=="auth:logout"{if let Ok(mut map)=sessions.lock(){map.remove(&token);}}rpc_send(stream,200,serde_json::json!({"value":value}));}, Err(error)=>rpc_send(stream,400,serde_json::json!({"error":error})) }
 }
 fn rpc_device_registered(db:&Arc<Mutex<Connection>>,device_id:&str,fingerprint:&str)->bool{let normalized=fingerprint.chars().filter(|c|*c!=':').collect::<String>().to_ascii_lowercase();let Ok(conn)=db.lock() else{return false};conn.query_row("SELECT EXISTS(SELECT 1 FROM authorized_devices WHERE device_id=?1 AND lower(replace(certificate_fingerprint,':',''))=?2 AND COALESCE(revoked_at,'')='')",[device_id,normalized.as_str()],|r|r.get::<_,i64>(0)).map(|value|value!=0).unwrap_or(false)}
 fn rpc_refresh_session(db:&Arc<Mutex<Connection>>,mut session:OfficeSession)->Option<OfficeSession>{let refreshed=db.lock().ok()?.query_row("SELECT permissions,is_admin FROM users WHERE username=?1",[&session.username],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?))).optional().ok().flatten()?;session.permissions=normalize_permissions(refreshed.0);session.is_administrator=refreshed.1!=0;Some(session)}
-fn serve_rpc_events(stream:&mut openssl::ssl::SslStream<TcpStream>,bearer:Option<String>,db:&Arc<Mutex<Connection>>,sessions:&Arc<Mutex<HashMap<String,(OfficeSession,String,u64)>>>,events:&OfficeRpcEventState,device_id:&str,device_username:&str,fingerprint:&str){
+fn serve_rpc_events(stream:&mut openssl::ssl::SslStream<TcpStream>,bearer:Option<String>,db:&Arc<Mutex<Connection>>,sessions:&Arc<Mutex<HashMap<String,(OfficeSession,String,u64)>>>,events:&OfficeRpcEventState,app:&tauri::AppHandle,device_id:&str,device_username:&str,fingerprint:&str){
   let Some(token)=bearer else{return rpc_send(stream,401,serde_json::json!({"error":"Sign-in expired. Please sign in again."}))};
   let current=sessions.lock().ok().and_then(|map|map.get(&token).cloned().filter(|(session,id,expires)|*expires>now_ms()&&id==device_id&&session.username==device_username));
   let Some((session,_,_))=current else{return rpc_send(stream,401,serde_json::json!({"error":"Sign-in expired. Please sign in again."}))};
@@ -618,12 +813,14 @@ fn serve_rpc_events(stream:&mut openssl::ssl::SslStream<TcpStream>,bearer:Option
   let listener_id=events.0.next_id.fetch_add(1,Ordering::SeqCst);
   if let Ok(mut listeners)=events.0.listeners.lock(){if listeners.len()>=256{return rpc_send(stream,503,serde_json::json!({"error":"Too many office update connections"}))}listeners.insert(listener_id,sender);}else{return rpc_send(stream,503,serde_json::json!({"error":"Office update service is unavailable"}))}
   if let Ok(mut map)=sessions.lock(){map.insert(token.clone(),(session,device_id.to_owned(),now_ms()+28_800_000));}
-  let headers="HTTP/1.1 200 OK\r\ncontent-type: text/event-stream; charset=utf-8\r\ncache-control: no-cache, no-transform\r\nconnection: keep-alive\r\nx-accel-buffering: no\r\nx-content-type-options: nosniff\r\n\r\nretry: 3000\nevent: ready\ndata: {\"sequence\":0}\n\n";
-  if stream.write_all(headers.as_bytes()).and_then(|_|stream.flush()).is_err(){if let Ok(mut listeners)=events.0.listeners.lock(){listeners.remove(&listener_id);}return}
+  emit_sync_status(app);
+  let revision=events.0.revision.load(Ordering::SeqCst);
+  let headers=format!("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream; charset=utf-8\r\ncache-control: no-cache, no-transform\r\nconnection: keep-alive\r\nx-accel-buffering: no\r\nx-content-type-options: nosniff\r\n\r\nretry: 3000\nevent: ready\ndata: {{\"sequence\":{revision}}}\n\n");
+  if stream.write_all(headers.as_bytes()).and_then(|_|stream.flush()).is_err(){if let Ok(mut listeners)=events.0.listeners.lock(){listeners.remove(&listener_id);}emit_sync_status(app);return}
   let _=stream.get_ref().set_write_timeout(Some(Duration::from_secs(15)));
   loop{
-    match receiver.recv_timeout(Duration::from_secs(20)){
-      Ok(())=>{if stream.write_all(b"event: changed\ndata: {}\n\n").and_then(|_|stream.flush()).is_err(){break}},
+    match receiver.recv_timeout(Duration::from_secs(15)){
+      Ok(())=>{let sequence=events.0.revision.load(Ordering::SeqCst);if stream.write_all(format!("event: changed\ndata: {{\"sequence\":{sequence}}}\n\n").as_bytes()).and_then(|_|stream.flush()).is_err(){break}},
       Err(std::sync::mpsc::RecvTimeoutError::Disconnected)=>break,
       Err(std::sync::mpsc::RecvTimeoutError::Timeout)=>{
         let live=sessions.lock().ok().and_then(|map|map.get(&token).cloned().filter(|(s,id,expires)|*expires>now_ms()&&id==device_id&&s.username==device_username));
@@ -637,6 +834,7 @@ fn serve_rpc_events(stream:&mut openssl::ssl::SslStream<TcpStream>,bearer:Option
     }
   }
   if let Ok(mut listeners)=events.0.listeners.lock(){listeners.remove(&listener_id);}
+  emit_sync_status(app);
 }
 fn rpc_admin_only(channel:&str)->bool{channel=="company:save"||channel.starts_with("security:")||channel.starts_with("users:")||channel.starts_with("devices:")||channel.starts_with("database:")||channel.starts_with("presets:")||channel.starts_with("server:")}
 fn rpc_admin_unlock_required(channel:&str)->bool{channel.starts_with("users:")||channel.starts_with("devices:")||channel.starts_with("presets:")||channel.starts_with("database:")||channel.starts_with("server:")||channel=="security:configure-admin-tools-password"}
@@ -683,7 +881,7 @@ fn rpc_dispatch(channel:&str,args:&[serde_json::Value],session:&OfficeSession,db
   if channel=="security:lock-admin-tools" {admin_unlocks.0.lock().map_err(|e|e.to_string())?.remove(&session.username);return Ok(serde_json::Value::Null);}
   if channel=="security:configure-admin-tools-password" {let value=args.first().ok_or("Password settings are required")?;let current=value.get("currentPassword").and_then(|v|v.as_str()).unwrap_or("");let new=value.get("newPassword").and_then(|v|v.as_str()).unwrap_or("");if new.chars().count()<12{return Err("Admin-tools password must be at least 12 characters".into());}let conn=db.lock().map_err(|e|e.to_string())?;let stored:String=conn.query_row("SELECT admin_tools_password_hash FROM app_security WHERE id=1",[],|r|r.get(0)).map_err(|e|e.to_string())?;if !stored.is_empty()&&!verify_password(current,&stored){return Err("Current admin-tools password is incorrect".into());}let mut q=conn.prepare("SELECT password_hash FROM users").map_err(|e|e.to_string())?;let hashes=q.query_map([],|r|r.get::<_,String>(0)).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;if hashes.iter().any(|hash|verify_password(new,hash)){return Err("Choose an admin-tools password that is different from every user sign-in password".into());}conn.execute("UPDATE app_security SET admin_tools_password_hash=?1 WHERE id=1",[hash_password(new)]).map_err(|e|e.to_string())?;conn.execute("INSERT INTO audit_events(event_time,username,action,details) VALUES(strftime('%Y-%m-%dT%H:%M:%fZ','now'),?1,?2,'Admin-only pages')",rusqlite::params![session.username,if stored.is_empty(){"ADMIN_TOOLS_PASSWORD_SET"}else{"ADMIN_TOOLS_PASSWORD_UPDATE"}]).map_err(|e|e.to_string())?;admin_unlocks.0.lock().map_err(|e|e.to_string())?.clear();return Ok(serde_json::Value::Null);}
   if channel=="server:start" {let info=start_office_server_impl(app,&app.state::<OfficeDb>(),&app.state::<OfficeServerState>(),&app.state::<OfficeRpcEventState>())?;return serde_json::to_value(info).map_err(|e|e.to_string());}
-  if channel=="server:stop" {let server_state=app.state::<OfficeServerState>();let mut running=server_state.0.lock().map_err(|e|e.to_string())?;if let Some(mut current)=running.take(){current.stop.store(true,Ordering::SeqCst);if let Some(handle)=current.thread.take(){let _=handle.join();}}return Ok(serde_json::Value::Null);}
+  if channel=="server:stop" {stop_office_server_impl(app,&app.state::<OfficeServerState>())?;return Ok(serde_json::Value::Null);}
   if channel=="server:status" {let value=app.state::<OfficeServerState>().0.lock().map_err(|e|e.to_string())?.as_ref().map(|running|running.info.clone());return serde_json::to_value(value).map_err(|e|e.to_string());}
   if channel=="server:get-autostart" {return app.autolaunch().is_enabled().map(serde_json::Value::Bool).map_err(|e|e.to_string());}
   if channel=="server:set-autostart" {let enabled=args.first().and_then(|v|v.as_bool()).ok_or("Autostart value is required")?;if enabled{app.autolaunch().enable().map_err(|e|e.to_string())?;start_office_server_impl(app,&app.state::<OfficeDb>(),&app.state::<OfficeServerState>(),&app.state::<OfficeRpcEventState>())?;}else{app.autolaunch().disable().map_err(|e|e.to_string())?;}return app.autolaunch().is_enabled().map(serde_json::Value::Bool).map_err(|e|e.to_string());}
@@ -853,12 +1051,18 @@ fn attach_main_window_download_handler(app: &mut tauri::App) -> Result<(), Box<d
 fn server_status(state: tauri::State<'_, AuthState>, server: tauri::State<'_, OfficeServerState>) -> Result<Option<OfficeServerInfo>, String> {
   require_server_admin(&state, true)?; Ok(server.0.lock().map_err(|e| e.to_string())?.as_ref().map(|running| running.info.clone()))
 }
-#[tauri::command(rename="server:stop")]
-fn server_stop(state: tauri::State<'_, AuthState>, server: tauri::State<'_, OfficeServerState>) -> Result<(), String> {
-  require_server_admin(&state, true)?;
-  let mut running = server.0.lock().map_err(|e| e.to_string())?;
-  if let Some(mut current) = running.take() { current.stop.store(true, Ordering::SeqCst); if let Some(handle) = current.thread.take() { let _ = handle.join(); } }
+fn stop_office_server_impl(app:&tauri::AppHandle, server:&OfficeServerState)->Result<(),String>{
+  {
+    let mut running=server.0.lock().map_err(|e|e.to_string())?;
+    if let Some(mut current)=running.take(){current.stop.store(true,Ordering::SeqCst);if let Some(handle)=current.thread.take(){let _=handle.join();}}
+  }
+  emit_sync_status(app);
   Ok(())
+}
+#[tauri::command(rename="server:stop")]
+fn server_stop(app: tauri::AppHandle, state: tauri::State<'_, AuthState>, server: tauri::State<'_, OfficeServerState>) -> Result<(), String> {
+  require_server_admin(&state, true)?;
+  stop_office_server_impl(&app,&server)
 }
 #[tauri::command(rename="server:start")]
 fn server_start(app: tauri::AppHandle, state: tauri::State<'_, AuthState>, db: tauri::State<'_, OfficeDb>, server: tauri::State<'_, OfficeServerState>, events:tauri::State<'_,OfficeRpcEventState>) -> Result<OfficeServerInfo, String> {
@@ -880,6 +1084,8 @@ fn start_office_server_impl(app: &tauri::AppHandle, db: &OfficeDb, server: &Offi
   let thread_events=events.clone();
   let thread = thread::Builder::new().name("tradeledger-office-rpc".into()).spawn(move || rpc_accept_loop(listener, tls, thread_db, thread_stop, thread_app, thread_events)).map_err(|error| error.to_string())?;
   *running = Some(RunningOfficeServer { info: info.clone(), stop, thread: Some(thread) });
+  drop(running);
+  emit_sync_status(app);
   Ok(info)
 }
 #[tauri::command(rename="server:get-autostart")]
@@ -1981,6 +2187,13 @@ mod accounting_tests {
     assert_eq!(active_admin_unlock_expiry(&auth, "admin", 199), Some(200));
     assert_eq!(active_admin_unlock_expiry(&auth, "admin", 200), None);
     assert_eq!(active_admin_unlock_expiry(&auth, "other", 199), None);
+  }
+  #[test]
+  fn sse_event_sequence_reads_revision_from_ready_and_changed_events() {
+    assert_eq!(sse_event_sequence("event: ready\ndata: {\"sequence\":42}"), Some(42));
+    assert_eq!(sse_event_sequence("event: changed\ndata: {\"sequence\":7}"), Some(7));
+    assert_eq!(sse_event_sequence(": keep-alive"), None);
+    assert_eq!(sse_event_sequence("event: ready\ndata: invalid"), None);
   }
   #[test]
   fn bearer_token_extracts_only_the_token() {
@@ -3206,8 +3419,6 @@ pub fn run() {
           log::error!("Could not start shared-office server at login: {error}");
         }
       }
-      let events=app.state::<OfficeRpcEventState>().inner().clone();
-      let _sync_listener=app.listen("sync:data-changed",move |_|rpc_broadcast(&events));
       if cfg!(debug_assertions) {
         app.handle().plugin(
           tauri_plugin_log::Builder::default()
@@ -3217,7 +3428,7 @@ pub fn run() {
       }
       Ok(())
     })
-    .invoke_handler(tauri::generate_handler![connection_get, connection_configure_remote, connection_use_local, connection_invoke_remote, server_start, server_stop, server_status, server_get_autostart, server_set_autostart, server_allow_firewall, auth_status, auth_download_bootstrap_request, auth_authorize_bootstrap, auth_setup, auth_login, auth_logout, security_unlock_admin_tools, security_lock_admin_tools, security_configure_admin_tools_password, app_quit, app_can_open_dev_tools, app_open_external_url, app_menu_action, theme_wallpaper, presets_list, presets_save, presets_remove, audit_list, audit_dependencies, stock_locations, stock_quantity, stock_movements, stock_openings, items_attributes, items_categories, items_brand_usage, users_list, users_save, users_remove, devices_list, devices_create, devices_revoke, device_import_credential, dashboard_get, dashboard_preferences_get, dashboard_preferences_save, company_get, company_logo, accounts_list, items_list, challans_list, challans_post, challans_update, challans_remove, cheques_list, cheques_save, cheques_remove, vouchers_list, vouchers_save, vouchers_remove, database_backup_directory, database_backup, database_choose_backup_directory, database_export, database_open_backups, database_restore, database_verify, ids_next, company_save, company_path_for_file, reports_run, reports_export_pdf, reports_export_csv, reports_export_excel, locations_save, locations_remove, stock_add_opening, stock_update_opening, stock_remove_opening, stock_transfer, stock_transfer_update, stock_transfer_remove, accounts_save, accounts_remove, items_save_category, items_add_attribute, items_rename_brand, items_delete_brand, items_rename_category, items_delete_category, items_rename_unit, items_delete_unit, items_save, items_remove, pending_goods_list_command, pending_goods_save, pending_goods_remove])
+    .invoke_handler(tauri::generate_handler![connection_get, connection_configure_remote, connection_use_local, connection_invoke_remote, sync_status, sync_broadcast, server_start, server_stop, server_status, server_get_autostart, server_set_autostart, server_allow_firewall, auth_status, auth_download_bootstrap_request, auth_authorize_bootstrap, auth_setup, auth_login, auth_logout, security_unlock_admin_tools, security_lock_admin_tools, security_configure_admin_tools_password, app_quit, app_can_open_dev_tools, app_open_external_url, app_menu_action, theme_wallpaper, presets_list, presets_save, presets_remove, audit_list, audit_dependencies, stock_locations, stock_quantity, stock_movements, stock_openings, items_attributes, items_categories, items_brand_usage, users_list, users_save, users_remove, devices_list, devices_create, devices_revoke, device_import_credential, dashboard_get, dashboard_preferences_get, dashboard_preferences_save, company_get, company_logo, accounts_list, items_list, challans_list, challans_post, challans_update, challans_remove, cheques_list, cheques_save, cheques_remove, vouchers_list, vouchers_save, vouchers_remove, database_backup_directory, database_backup, database_choose_backup_directory, database_export, database_open_backups, database_restore, database_verify, ids_next, company_save, company_path_for_file, reports_run, reports_export_pdf, reports_export_csv, reports_export_excel, locations_save, locations_remove, stock_add_opening, stock_update_opening, stock_remove_opening, stock_transfer, stock_transfer_update, stock_transfer_remove, accounts_save, accounts_remove, items_save_category, items_add_attribute, items_rename_brand, items_delete_brand, items_rename_category, items_delete_category, items_rename_unit, items_delete_unit, items_save, items_remove, pending_goods_list_command, pending_goods_save, pending_goods_remove])
     .run({
       let mut context = tauri::generate_context!();
       if let Some(main_window) = context.config_mut().app.windows.iter_mut().find(|window| window.label == "main") {

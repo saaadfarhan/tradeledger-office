@@ -14,6 +14,7 @@ const LOCAL_TAURI_COMMANDS = new Set([
   "reports:export-pdf", "reports:export-excel",
   "reports:export-csv", "theme:wallpaper",
   "database:choose-backup-directory", "database:export", "database:open-backups", "database:restore",
+  "sync:status", "sync:broadcast",
 ]);
 
 function rpcArguments(command: string, args?: Record<string, unknown>) {
@@ -74,11 +75,25 @@ function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> 
   });
 }
 
-function invokeMutation<T>(command: string, args?: Record<string, unknown>) {
-  return invoke<T>(command, args).then(async (result) => {
-    await emit("sync:data-changed");
-    return result;
-  });
+async function resolveConnectionMode() {
+  if (!connectionMode) {
+    const connection = await invokeNative<{ mode?: "local" | "remote" }>("connection:get");
+    connectionMode = connection.mode ?? "local";
+  }
+  return connectionMode;
+}
+
+async function invokeMutation<T>(command: string, args?: Record<string, unknown>) {
+  const result = await invoke<T>(command, args);
+  if ((await resolveConnectionMode()) !== "remote") {
+    try {
+      await invokeNative("sync:broadcast");
+    } catch {
+      /* The local refresh below still updates this window. */
+    }
+  }
+  await emit("sync:data-changed");
+  return result;
 }
 
 function isTauriRuntime() {
@@ -137,6 +152,7 @@ function makeForwarder(methodName: string): BridgeMethod {
       if (methodName === "server.getAutostart") return invoke<boolean>("server:get-autostart");
       if (methodName === "server.setAutostart") return invoke<boolean>("server:set-autostart", { enabled: args[0] });
       if (methodName === "server.allowFirewall") return invoke<string>("server:allow-firewall");
+      if (methodName === "sync.status") return invoke("sync:status");
       if (methodName === "presets.list") {
         return invoke("presets:list");
       }
@@ -283,11 +299,17 @@ function makeNamespace(namespace: string) {
       get(_target, property) {
         if (typeof property !== "string") return undefined;
         const eventMethod = `${namespace}.${property}`;
-        if (isTauriRuntime() && ["auth.onSessionExpired", "sync.onDataChanged", "app.onScreenshotDownloadComplete"].includes(eventMethod)) {
+        const eventNames: Record<string, string> = {
+          "auth.onSessionExpired": "auth:session-expired",
+          "sync.onDataChanged": "sync:data-changed",
+          "sync.onStatusChanged": "sync:status-changed",
+          "app.onScreenshotDownloadComplete": "app:screenshot-download-complete",
+        };
+        if (isTauriRuntime() && Object.hasOwn(eventNames, eventMethod)) {
           return (callback: (event?: any) => void) => {
             let active = true;
             let unlisten: (() => void) | undefined;
-            const eventName = eventMethod === "auth.onSessionExpired" ? "auth:session-expired" : eventMethod === "sync.onDataChanged" ? "sync:data-changed" : "app:screenshot-download-complete";
+            const eventName = eventNames[eventMethod];
             void listen(eventName, (event) => { if (active) callback(event.payload); }).then((dispose) => { if (active) unlisten = dispose; else dispose(); });
             return () => { active = false; unlisten?.(); };
           };

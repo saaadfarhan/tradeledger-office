@@ -78,6 +78,7 @@ import type {
   Item,
   OfficeConnection,
   OfficeSession,
+  OfficeSyncStatus,
   OfficeUser,
   PendingGood,
   StockMovement,
@@ -490,6 +491,9 @@ export function App() {
   const [query, setQuery] = useState("");
   const [itemFocusCode, setItemFocusCode] = useState("");
   const [busy, setBusy] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<OfficeSyncStatus | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const lastSyncErrorRef = useRef<string | null>(null);
   const [contextMenu, setContextMenu] = useState<AppContextMenuState | null>(
     null,
   );
@@ -674,6 +678,25 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    let active = true;
+    void (async () => {
+      try {
+        const status = await officeBridge.sync.status();
+        if (active) setSyncStatus(status);
+      } catch {
+        /* Sign-in still works even if sync status is unavailable. */
+      }
+    })();
+    const unsubscribe = officeBridge.sync.onStatusChanged((status) => {
+      if (active) setSyncStatus(status);
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
+
+  useEffect(() => {
     void (async () => {
       try {
         const connection = await officeBridge.connection.get();
@@ -838,13 +861,11 @@ export function App() {
 
   const refresh = useCallback(
     async (currentSession = session) => {
+      if (!currentSession) return;
       setBusy(true);
       try {
         const can = (name: Page) =>
-          Boolean(
-            currentSession &&
-            hasPagePermission(currentSession.permissions, name),
-          );
+          Boolean(hasPagePermission(currentSession.permissions, name));
         const canPrint = [
           "company",
           "purchase",
@@ -852,48 +873,39 @@ export function App() {
           "payment",
           "reports",
         ].some((name) => can(name as Page));
-        const [
-          summary,
-          profile,
-          logo,
-          accountRows,
-          itemRows,
-          pendingRows,
-          challanRows,
-          chequeRows,
-          places,
-          movements,
-          voucherRows,
-        ] = await Promise.all([
-          can("home") ? officeBridge.dashboard() : null,
-          canPrint ? officeBridge.company.get() : null,
-          canPrint ? officeBridge.company.logo() : null,
+        const loadChallans = () => {
+          if (can("reports") || can("payment") || (can("purchase") && can("sale")))
+            return officeBridge.challans.list();
+          return Promise.all([
+            can("purchase")
+              ? officeBridge.challans.list("PURCHASE")
+              : Promise.resolve([]),
+            can("sale")
+              ? officeBridge.challans.list("SALE")
+              : Promise.resolve([]),
+          ]).then((groups) => groups.flat());
+        };
+        const results = await Promise.allSettled([
+          can("home") ? officeBridge.dashboard() : Promise.resolve(null),
+          canPrint ? officeBridge.company.get() : Promise.resolve(null),
+          canPrint ? officeBridge.company.logo() : Promise.resolve(null),
           can("accounts") ||
           can("purchase") ||
           can("sale") ||
           can("payment") ||
           can("reports")
             ? officeBridge.accounts.list()
-            : [],
+            : Promise.resolve([]),
           can("items") || can("rateList") || can("purchase") || can("sale") || can("reports")
             ? officeBridge.items.list()
-            : [],
+            : Promise.resolve([]),
           can("pendingGoods") || can("items")
             ? officeBridge.pendingGoods.list()
-            : [],
-          can("reports") || can("payment") || (can("purchase") && can("sale"))
-            ? officeBridge.challans.list()
-            : Promise.all([
-                can("purchase")
-                  ? officeBridge.challans.list("PURCHASE")
-                  : Promise.resolve([]),
-                can("sale")
-                  ? officeBridge.challans.list("SALE")
-                  : Promise.resolve([]),
-              ]).then((groups) => groups.flat()),
+            : Promise.resolve([]),
+          loadChallans(),
           can("cheques") || can("payment") || can("reports")
             ? officeBridge.cheques.list()
-            : [],
+            : Promise.resolve([]),
           can("items") ||
           can("purchase") ||
           can("sale") ||
@@ -901,33 +913,48 @@ export function App() {
           can("reports") ||
           can("locations")
             ? officeBridge.stock.locations()
-            : [],
+            : Promise.resolve([]),
           can("reports") ||
           can("purchase") ||
           can("sale") ||
           can("transfer") ||
           can("locations")
             ? officeBridge.stock.movements()
-            : [],
+            : Promise.resolve([]),
           can("reports") || can("payment")
             ? officeBridge.vouchers.list()
-            : [],
+            : Promise.resolve([]),
         ]);
-        setDashboard(summary);
-        if (profile) setCompanyProfile(profile);
-        setCompanyLogo(logo);
-        setAccounts(accountRows);
-        setItems(itemRows);
-        setPendingGoods(pendingRows);
-        setChallans(challanRows);
-        setCheques(chequeRows);
-        setLocations(places);
-        setStockMovements(movements);
-        setVouchers(voucherRows);
-      } catch (error) {
-        toast.error(
-          error instanceof Error ? error.message : "Could not load office data",
+        const fulfilled = <T,>(index: number, fallback: T): T => {
+          const result = results[index];
+          return result.status === "fulfilled" ? (result.value as T) : fallback;
+        };
+        const loaded = (index: number) => results[index].status === "fulfilled";
+        if (loaded(0)) setDashboard(fulfilled<Dashboard | null>(0, null));
+        if (loaded(1)) setCompanyProfile(fulfilled<CompanyProfile | null>(1, null));
+        if (loaded(2)) setCompanyLogo(fulfilled<string | null>(2, null));
+        if (loaded(3)) setAccounts(fulfilled<Account[]>(3, []));
+        if (loaded(4)) setItems(fulfilled<Item[]>(4, []));
+        if (loaded(5)) setPendingGoods(fulfilled<PendingGood[]>(5, []));
+        if (loaded(6)) setChallans(fulfilled<Challan[]>(6, []));
+        if (loaded(7)) setCheques(fulfilled<Cheque[]>(7, []));
+        if (loaded(8)) setLocations(fulfilled<string[]>(8, []));
+        if (loaded(9)) setStockMovements(fulfilled<StockMovement[]>(9, []));
+        if (loaded(10)) setVouchers(fulfilled<Voucher[]>(10, []));
+        const rejected = results.find(
+          (result): result is PromiseRejectedResult => result.status === "rejected",
         );
+        if (rejected) {
+          const message = errorMessage(rejected.reason, "Could not load office data");
+          setSyncError(message);
+          if (lastSyncErrorRef.current !== message) {
+            lastSyncErrorRef.current = message;
+            toast.error(message);
+          }
+        } else {
+          setSyncError(null);
+          lastSyncErrorRef.current = null;
+        }
       } finally {
         setBusy(false);
       }
@@ -970,6 +997,23 @@ export function App() {
   useEffect(() => {
     if (session) void refresh();
   }, [refresh, session]);
+
+  useEffect(() => {
+    if (!session || officeConnection.mode !== "remote") return;
+    const syncNow = () => void refresh(session);
+    const timer = window.setInterval(syncNow, 30_000);
+    const handleFocus = () => syncNow();
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") syncNow();
+    };
+    window.addEventListener("focus", handleFocus);
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", handleFocus);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
+  }, [officeConnection.mode, refresh, session]);
 
   useEffect(() => {
     if (!session) return;
@@ -3321,6 +3365,9 @@ export function App() {
             connection={officeConnection}
             username={session.username}
             busy={busy}
+            syncStatus={syncStatus}
+            syncError={syncError}
+            onSyncNow={() => void refresh(session)}
           />
           <RecordInspectorDialog
             target={inspectTarget}

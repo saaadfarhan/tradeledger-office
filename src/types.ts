@@ -259,6 +259,26 @@ export type OfficeServerInfo = {
   fingerprint: string;
   port: number;
 };
+export type OfficeHostSyncInfo = {
+  urls: string[];
+  port: number;
+  fingerprint: string;
+  connectedClients: number;
+  revision: number;
+  lastChangeAt: number | null;
+  lastChangeChannel: string | null;
+};
+export type OfficeSyncStatus = {
+  mode: "local" | "remote";
+  state: "local" | "hosting" | "signed_out" | "connecting" | "connected" | "reconnecting";
+  connected: boolean;
+  lastSyncedAt: number | null;
+  lastError: string | null;
+  retryInMs: number | null;
+  revision: number | null;
+  hosting?: boolean;
+  host?: OfficeHostSyncInfo | null;
+};
 export type DatabaseVerification = {
   ok: boolean;
   integrity: string[];
@@ -317,7 +337,11 @@ export type OfficeBridge = {
     logout: () => Promise<void>;
     onSessionExpired?: (callback: () => void) => () => void;
   };
-  sync: { onDataChanged: (callback: () => void) => () => void };
+  sync: {
+    onDataChanged: (callback: () => void) => () => void;
+    onStatusChanged: (callback: (status: OfficeSyncStatus) => void) => () => void;
+    status: () => Promise<OfficeSyncStatus>;
+  };
   app: {
     quit: () => Promise<void>;
     canOpenDevTools: () => Promise<boolean>;
