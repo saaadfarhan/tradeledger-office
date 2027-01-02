@@ -335,13 +335,22 @@ fn connect_office_server(host:&str,port:u16)->Result<TcpStream,String>{
   let addresses=(host,port).to_socket_addrs().map_err(|error|format!("Could not resolve office server address {host}:{port}: {}",error_chain(&error)))?.collect::<Vec<_>>();
   if addresses.is_empty(){return Err(format!("Office server address {host}:{port} did not resolve to any IP address"))}
   let mut failures=Vec::new();
+  let mut timed_out=0usize;
   for address in &addresses{
     match TcpStream::connect_timeout(address,Duration::from_secs(10)){
       Ok(stream)=>return Ok(stream),
-      Err(error)=>failures.push(format!("{address}: {}",error_chain(&error))),
+      Err(error)=>{
+        if error.kind()==std::io::ErrorKind::TimedOut{timed_out+=1;}
+        failures.push(format!("{address}: {}",error_chain(&error)));
+      },
     }
   }
-  Err(format!("Could not connect to office server {host}:{port}. Attempted {}: {}. Check that the server is running, the server address and port are correct, and firewall allows TCP port {port}.",if addresses.len()==1{"1 address".to_owned()}else{format!("{} addresses",addresses.len())},failures.join("; ")))
+  let guidance=if timed_out==addresses.len(){
+    format!("All connection attempts timed out. On the server PC, confirm shared office access is running, the address is the server's current LAN IP, and inbound TCP port {port} is allowed in Windows Firewall (Database Tools > Share this office database > Allow through Windows Firewall).")
+  }else{
+    format!("Check that the server is running, the server address and port are correct, and firewall allows TCP port {port}.")
+  };
+  Err(format!("Could not connect to office server {host}:{port}. Attempted {}: {}. {guidance}",if addresses.len()==1{"1 address".to_owned()}else{format!("{} addresses",addresses.len())},failures.join("; ")))
 }
 fn open_office_connection(app:&tauri::AppHandle,connection:&serde_json::Value,missing_credential:&str,read_timeout:Duration)->Result<(openssl::ssl::SslStream<TcpStream>,String),String>{
   let raw_url=connection["url"].as_str().ok_or("Saved shared-office connection is missing the server address. Open Office connection and enter the server details again.")?;
@@ -470,6 +479,38 @@ fn require_server_admin(state: &AuthState, unlocked: bool) -> Result<(), String>
   if unlocked && data.admin_unlocks.get(&session.username).copied().unwrap_or(0) <= now_ms() { return Err("Unlock Database Tools with the separate admin-tools password first".into()); }
   Ok(())
 }
+fn local_ipv4_addresses() -> Vec<String> {
+  let mut hosts = Vec::new();
+  #[cfg(not(target_os = "windows"))]
+  if let Ok(output) = std::process::Command::new("hostname").arg("-I").output() {
+    if output.status.success() {
+      if let Ok(value) = String::from_utf8(output.stdout) {
+        for text in value.split_whitespace() {
+          if let Ok(ip) = text.parse::<std::net::Ipv4Addr>() {
+            if !ip.is_loopback() && !ip.is_link_local() && !hosts.contains(&ip.to_string()) {
+              hosts.push(ip.to_string());
+            }
+          }
+        }
+      }
+    }
+  }
+  for target in ["8.8.8.8:80", "1.1.1.1:80"] {
+    if let Ok(socket) = std::net::UdpSocket::bind("0.0.0.0:0") {
+      if socket.connect(target).is_ok() {
+        if let Ok(local) = socket.local_addr() {
+          if let std::net::IpAddr::V4(ip) = local.ip() {
+            let text = ip.to_string();
+            if !ip.is_loopback() && !ip.is_link_local() && !hosts.contains(&text) {
+              hosts.push(text);
+            }
+          }
+        }
+      }
+    }
+  }
+  hosts
+}
 fn rpc_certificate_paths(app: &tauri::AppHandle) -> Result<(PathBuf, PathBuf), String> {
   let directory = app.path().app_data_dir().map_err(|e| e.to_string())?.join("office-server");
   std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
@@ -492,8 +533,7 @@ fn start_rpc_server(app: &tauri::AppHandle, _db: Arc<Mutex<Connection>>) -> Resu
   let cert = X509::from_pem(&std::fs::read(&cert_path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
   let digest = openssl::sha::sha256(&cert.to_der().map_err(|e| e.to_string())?);
   let fingerprint = digest.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":");
-  let mut hosts = std::process::Command::new("hostname").arg("-I").output().ok().and_then(|output| String::from_utf8(output.stdout).ok()).map(|value| value.split_whitespace().filter(|ip| ip.parse::<std::net::Ipv4Addr>().is_ok()).map(str::to_owned).collect::<Vec<_>>()).unwrap_or_default();
-  if hosts.is_empty() { hosts.push("127.0.0.1".into()); }
+  let hosts = local_ipv4_addresses();
   Ok(OfficeServerInfo { urls: hosts.into_iter().map(|host| format!("https://{host}:48391")).collect(), fingerprint, port: 48391 })
 }
 fn rpc_tls_acceptor(app: &tauri::AppHandle, ca: &X509) -> Result<SslAcceptor, String> {
@@ -839,6 +879,33 @@ fn server_set_autostart(app: tauri::AppHandle, enabled: bool, state: tauri::Stat
     app.autolaunch().disable().map_err(|e| e.to_string())?;
   }
   app.autolaunch().is_enabled().map_err(|e| e.to_string())
+}
+#[tauri::command(rename="server:allow-firewall")]
+async fn server_allow_firewall(state: tauri::State<'_, AuthState>) -> Result<String, String> {
+  require_server_admin(&state, true)?;
+  #[cfg(target_os = "windows")]
+  {
+    tauri::async_runtime::spawn_blocking(|| {
+      let script = "Remove-NetFirewallRule -DisplayName 'TradeLedger Office Shared Server' -ErrorAction SilentlyContinue; New-NetFirewallRule -DisplayName 'TradeLedger Office Shared Server' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 48391 -Profile Any | Out-Null";
+      let encoded = BASE64.encode(script.encode_utf16().flat_map(|unit| unit.to_le_bytes()).collect::<Vec<u8>>());
+      let command = format!("Start-Process -FilePath powershell.exe -Verb RunAs -Wait -ArgumentList '-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-EncodedCommand','{encoded}'");
+      let output = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &command])
+        .output()
+        .map_err(|error| format!("Could not start Windows Firewall setup: {error}"))?;
+      if output.status.success() {
+        Ok("Windows Firewall rule added for inbound TCP port 48391".to_owned())
+      } else {
+        let detail = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        Err(format!("Windows Firewall rule was not added{}. Approve the administrator prompt, then try again.", if detail.is_empty() { String::new() } else { format!(": {detail}") }))
+      }
+    }).await.map_err(|error| error.to_string())?
+  }
+  #[cfg(not(target_os = "windows"))]
+  {
+    let _ = state;
+    Err("Windows Firewall setup is only available on Windows".into())
+  }
 }
 fn bootstrap_identity(app: &tauri::AppHandle) -> Result<(BootstrapRequest, SigningKey), String> {
   fn load_identity(path: &Path, malformed_is_error: bool) -> Result<Option<(BootstrapRequest, SigningKey)>, String> {
@@ -3114,7 +3181,7 @@ pub fn run() {
       }
       Ok(())
     })
-    .invoke_handler(tauri::generate_handler![connection_get, connection_configure_remote, connection_use_local, connection_invoke_remote, server_start, server_stop, server_status, server_get_autostart, server_set_autostart, auth_status, auth_download_bootstrap_request, auth_authorize_bootstrap, auth_setup, auth_login, auth_logout, security_unlock_admin_tools, security_lock_admin_tools, security_configure_admin_tools_password, app_quit, app_can_open_dev_tools, app_open_external_url, app_menu_action, theme_wallpaper, presets_list, presets_save, presets_remove, audit_list, audit_dependencies, stock_locations, stock_quantity, stock_movements, stock_openings, items_attributes, items_categories, items_brand_usage, users_list, users_save, users_remove, devices_list, devices_create, devices_revoke, device_import_credential, dashboard_get, dashboard_preferences_get, dashboard_preferences_save, company_get, company_logo, accounts_list, items_list, challans_list, challans_post, challans_update, challans_remove, cheques_list, cheques_save, cheques_remove, vouchers_list, vouchers_save, vouchers_remove, database_backup_directory, database_backup, database_choose_backup_directory, database_export, database_open_backups, database_restore, database_verify, ids_next, company_save, company_path_for_file, reports_run, reports_export_pdf, reports_export_csv, reports_export_excel, locations_save, locations_remove, stock_add_opening, stock_update_opening, stock_remove_opening, stock_transfer, stock_transfer_update, stock_transfer_remove, accounts_save, accounts_remove, items_save_category, items_add_attribute, items_rename_brand, items_delete_brand, items_rename_category, items_delete_category, items_rename_unit, items_delete_unit, items_save, items_remove, pending_goods_list_command, pending_goods_save, pending_goods_remove])
+    .invoke_handler(tauri::generate_handler![connection_get, connection_configure_remote, connection_use_local, connection_invoke_remote, server_start, server_stop, server_status, server_get_autostart, server_set_autostart, server_allow_firewall, auth_status, auth_download_bootstrap_request, auth_authorize_bootstrap, auth_setup, auth_login, auth_logout, security_unlock_admin_tools, security_lock_admin_tools, security_configure_admin_tools_password, app_quit, app_can_open_dev_tools, app_open_external_url, app_menu_action, theme_wallpaper, presets_list, presets_save, presets_remove, audit_list, audit_dependencies, stock_locations, stock_quantity, stock_movements, stock_openings, items_attributes, items_categories, items_brand_usage, users_list, users_save, users_remove, devices_list, devices_create, devices_revoke, device_import_credential, dashboard_get, dashboard_preferences_get, dashboard_preferences_save, company_get, company_logo, accounts_list, items_list, challans_list, challans_post, challans_update, challans_remove, cheques_list, cheques_save, cheques_remove, vouchers_list, vouchers_save, vouchers_remove, database_backup_directory, database_backup, database_choose_backup_directory, database_export, database_open_backups, database_restore, database_verify, ids_next, company_save, company_path_for_file, reports_run, reports_export_pdf, reports_export_csv, reports_export_excel, locations_save, locations_remove, stock_add_opening, stock_update_opening, stock_remove_opening, stock_transfer, stock_transfer_update, stock_transfer_remove, accounts_save, accounts_remove, items_save_category, items_add_attribute, items_rename_brand, items_delete_brand, items_rename_category, items_delete_category, items_rename_unit, items_delete_unit, items_save, items_remove, pending_goods_list_command, pending_goods_save, pending_goods_remove])
     .run({
       let mut context = tauri::generate_context!();
       if let Some(main_window) = context.config_mut().app.windows.iter_mut().find(|window| window.label == "main") {

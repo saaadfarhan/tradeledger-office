@@ -375,6 +375,7 @@ export type OfficeBridge = {
     status: () => Promise<OfficeServerInfo | null>;
     getAutostart: () => Promise<boolean>;
     setAutostart: (enabled: boolean) => Promise<boolean>;
+    allowFirewall: () => Promise<string>;
   };
   users: {
     list: () => Promise<OfficeUser[]>;

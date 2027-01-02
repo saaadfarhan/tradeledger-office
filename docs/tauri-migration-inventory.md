@@ -51,6 +51,7 @@ This inventory records the former Electron bridge contract and the current Tauri
 | `server.status(): Promise<OfficeServerInfo \| null>` | `server:status` | `main.cjs`; in-memory server info | **Ported.** Returns the managed listener's current address and certificate fingerprint, or `null` when stopped. |
 | `server.getAutostart(): Promise<boolean>` | `server:get-autostart` | Electron `app.getLoginItemSettings`; Windows-only logic | **Ported.** Reads the native OS autostart plugin state after requiring an administrator session and an active admin-tools unlock. |
 | `server.setAutostart(enabled: boolean): Promise<boolean>` | `server:set-autostart` | Electron `app.setLoginItemSettings`, `app.isPackaged`; server startup | **Ported.** Enables/disables native OS launch-at-login through `tauri-plugin-autostart`; enabling starts the shared-office server immediately, and Tauri startup starts it again when native autostart is enabled. Requires administrator session and admin-tools unlock. |
+| `server.allowFirewall(): Promise<string>` | `server:allow-firewall` | Windows Defender Firewall | **Ported (Tauri-only, Windows).** Prompts for administrator approval and adds an inbound TCP 48391 rule for the shared-office server. Requires administrator session and admin-tools unlock. |
 
 ## User administration, audit, and database tools
 

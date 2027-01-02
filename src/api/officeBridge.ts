@@ -136,6 +136,7 @@ function makeForwarder(methodName: string): BridgeMethod {
       if (methodName === "server.status") return invoke("server:status");
       if (methodName === "server.getAutostart") return invoke<boolean>("server:get-autostart");
       if (methodName === "server.setAutostart") return invoke<boolean>("server:set-autostart", { enabled: args[0] });
+      if (methodName === "server.allowFirewall") return invoke<string>("server:allow-firewall");
       if (methodName === "presets.list") {
         return invoke("presets:list");
       }

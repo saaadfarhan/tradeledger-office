@@ -40,9 +40,11 @@ export function DatabaseToolsPage({
   );
   const [server, setServer] = useState<OfficeServerInfo | null>(null);
   const [serverWorking, setServerWorking] = useState(false);
+  const [firewallWorking, setFirewallWorking] = useState(false);
   const [autoStart, setAutoStart] = useState(false);
   const [backupDirectory, setBackupDirectory] = useState("");
   const isRemoteConnection = connection.mode === "remote";
+  const isWindows = /Windows/i.test(navigator.userAgent);
 
   if (!isAdministrator)
     return (
@@ -270,6 +272,41 @@ export function DatabaseToolsPage({
               <p className="text-xs text-muted-foreground">
                 An administrator must start or stop shared access.
               </p>
+            )}
+            {isWindows && (
+              <div className="grid gap-2 rounded-md border p-3 text-xs text-muted-foreground">
+                <p>
+                  Other computers cannot connect and see{" "}
+                  <q>connection timed out</q>? Confirm the server is running,
+                  the client uses the LAN address shown above, and inbound TCP
+                  port 48391 is allowed in Windows Firewall.
+                </p>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="w-fit"
+                  disabled={firewallWorking}
+                  onClick={() => {
+                    setFirewallWorking(true);
+                    void officeBridge.server
+                      .allowFirewall()
+                      .then((message) => toast.success(message))
+                      .catch((error) =>
+                        toast.error(
+                          error instanceof Error
+                            ? error.message
+                            : "Could not add the Windows Firewall rule",
+                        ),
+                      )
+                      .finally(() => setFirewallWorking(false));
+                  }}
+                >
+                  <Mdl2Icon name="shield" data-icon="inline-start" />
+                  {firewallWorking
+                    ? "Waiting for permission…"
+                    : "Allow through Windows Firewall"}
+                </Button>
+              </div>
             )}
           </CardContent>
         </Card>
