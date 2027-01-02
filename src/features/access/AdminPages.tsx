@@ -64,10 +64,8 @@ function groupPermissionPages(
   return groups;
 }
 
-const userPermissionGroups = groupPermissionPages(
-  permissionPages.filter((page) => page !== "database"),
-);
-const adminOnlyPermissionPages = new Set<Page>(["company", "users", "database"]);
+const userPermissionGroups = groupPermissionPages(permissionPages);
+const adminOnlyPermissionPages = new Set<Page>(["company", "users"]);
 const adminOnlyPresetPermissions = new Set(
   [...adminOnlyPermissionPages].map((page) => permissionPageNames[page]),
 );

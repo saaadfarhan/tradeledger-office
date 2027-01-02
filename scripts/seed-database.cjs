@@ -518,7 +518,7 @@ function createOfficeStore(db, setSqlAuditActor) {
     const name = required(input.name, 'Preset name').trim()
     const originalName = String(input.originalName || '').trim()
     const description = String(input.description || '').trim()
-    const permissions = normalizePermissions((input.permissions || []).map(String)).filter((permission) => !['User Rights', 'Company Profile', 'Database Tools'].includes(permission))
+    const permissions = normalizePermissions((input.permissions || []).map(String)).filter((permission) => !['User Rights', 'Company Profile'].includes(permission))
     if (name.length > 60) throw new Error('Preset name must be 60 characters or fewer')
     if (description.length > 180) throw new Error('Preset description must be 180 characters or fewer')
     if (!permissions.some((permission) => !['Overview', 'Manual'].includes(permission))) throw new Error('Choose at least one page for this preset')
@@ -548,7 +548,7 @@ function createOfficeStore(db, setSqlAuditActor) {
     const password = String(input.password || '')
     if (!existing && password.length < 8) throw new Error('New user passwords must be at least 8 characters')
     if (password && password.length < 8) throw new Error('Passwords must be at least 8 characters')
-    const requestedPermissions = (input.permissions || []).map(String).filter((permission) => !['Company Profile', 'Database Tools'].includes(permission))
+    const requestedPermissions = (input.permissions || []).map(String).filter((permission) => !['Company Profile'].includes(permission))
     const permissions = normalizePermissions(requestedPermissions)
     if (permissions.length <= 2) throw new Error('Select at least one page permission')
     if (existing?.permissions?.split('\u001f').includes('User Rights') && !permissions.includes('User Rights')) {

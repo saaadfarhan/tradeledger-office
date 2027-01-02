@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
 use std::io::{Read, Write};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use openssl::ssl::{SslAcceptor, SslConnector, SslFiletype, SslMethod, SslVerifyMode};
 use tauri::Manager;
 use tauri::Emitter;
@@ -50,9 +50,17 @@ struct RemoteSyncStatus {
   last_error: Option<String>,
   retry_in_ms: Option<u64>,
   revision: Option<u64>,
+  using_cached_data: bool,
 }
 #[derive(Default)]
-struct RemoteAuthState { token:Mutex<Option<String>>, event_generation:std::sync::atomic::AtomicU64, sync:Mutex<RemoteSyncStatus> }
+struct RemoteAuthState {
+  token: Mutex<Option<String>>,
+  session: Mutex<Option<OfficeSession>>,
+  auth_required: AtomicBool,
+  loaded: AtomicBool,
+  event_generation: std::sync::atomic::AtomicU64,
+  sync: Mutex<RemoteSyncStatus>,
+}
 #[derive(Clone,Default)]
 struct OfficeRpcEventState(Arc<OfficeRpcEventBus>);
 #[derive(Default)]
@@ -71,7 +79,7 @@ struct RpcAdminUnlockState(Mutex<HashMap<String,(u64,u32,u64)>>);
 struct AuthState(Arc<Mutex<AuthData>>);
 #[derive(Default)]
 struct AuthData { session: Option<OfficeSession>, login_failures: HashMap<String, (u32, u64)>, admin_failures: HashMap<String, (u32, u64)>, admin_unlocks: HashMap<String, u64> }
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct OfficeSession { username: String, permissions: Vec<String>, is_administrator: bool }
 
@@ -258,7 +266,13 @@ fn connection_configure_remote(app: tauri::AppHandle, value: RemoteConnectionInp
   let path = config_directory(&app)?.join("office-connection.json");
   let bytes = serde_json::to_vec(&serde_json::json!({"url":url,"fingerprint":value.fingerprint.trim()})).map_err(|e| e.to_string())?;
   atomic_config_write(&path, &bytes).map_err(|error|format!("Could not save office connection to {}: {error}",path.display()))?;
-  *remote.token.lock().map_err(|e|e.to_string())?=None;remote.event_generation.fetch_add(1,Ordering::SeqCst);
+  *remote.token.lock().map_err(|e|e.to_string())?=None;
+  if let Ok(mut saved)=remote.session.lock(){*saved=None;}
+  remote.auth_required.store(false,Ordering::SeqCst);
+  remote.loaded.store(true,Ordering::SeqCst);
+  remote.event_generation.fetch_add(1,Ordering::SeqCst);
+  clear_remote_session(&app);
+  clear_remote_cache(&app);
   if let Ok(mut status)=remote.sync.lock(){*status=RemoteSyncStatus{state:"signed_out".into(),..RemoteSyncStatus::default()};}
   auth.0.lock().map_err(|e|e.to_string())?.session=None;
   emit_sync_status(&app);
@@ -268,7 +282,13 @@ fn connection_configure_remote(app: tauri::AppHandle, value: RemoteConnectionInp
 fn connection_use_local(app: tauri::AppHandle, remote:tauri::State<'_,RemoteAuthState>, auth:tauri::State<'_,AuthState>) -> Result<serde_json::Value, String> {
   let path = config_directory(&app)?.join("office-connection.json");
   if path.exists() { std::fs::remove_file(&path).map_err(|error|format!("Could not remove saved office connection at {}: {error}",path.display()))?; }
-  *remote.token.lock().map_err(|e|e.to_string())?=None;remote.event_generation.fetch_add(1,Ordering::SeqCst);
+  *remote.token.lock().map_err(|e|e.to_string())?=None;
+  if let Ok(mut saved)=remote.session.lock(){*saved=None;}
+  remote.auth_required.store(false,Ordering::SeqCst);
+  remote.loaded.store(true,Ordering::SeqCst);
+  remote.event_generation.fetch_add(1,Ordering::SeqCst);
+  clear_remote_session(&app);
+  clear_remote_cache(&app);
   if let Ok(mut status)=remote.sync.lock(){*status=RemoteSyncStatus::default();}
   auth.0.lock().map_err(|e|e.to_string())?.session=None;
   emit_sync_status(&app);
@@ -287,6 +307,7 @@ fn sync_status_value(app:&tauri::AppHandle)->serde_json::Value {
       "lastError":status.last_error,
       "retryInMs":status.retry_in_ms,
       "revision":status.revision,
+      "usingCachedData":status.using_cached_data,
     })
   } else {
     let running=app.state::<OfficeServerState>().0.lock().ok().and_then(|value|value.as_ref().map(|server|server.info.clone()));
@@ -416,23 +437,39 @@ fn error_chain(error:&(dyn std::error::Error+'static))->String{
 fn connect_office_server(host:&str,port:u16)->Result<TcpStream,String>{
   let addresses=(host,port).to_socket_addrs().map_err(|error|format!("Could not resolve office server address {host}:{port}: {}",error_chain(&error)))?.collect::<Vec<_>>();
   if addresses.is_empty(){return Err(format!("Office server address {host}:{port} did not resolve to any IP address"))}
+  let (sender,receiver)=std::sync::mpsc::channel();
+  for address in &addresses{
+    let sender=sender.clone();
+    let address=*address;
+    let _=thread::Builder::new().name("tradeledger-office-connect".into()).spawn(move||{
+      let result=TcpStream::connect_timeout(&address,Duration::from_secs(4));
+      let _=sender.send((address,result));
+    });
+  }
+  drop(sender);
+  let deadline=Instant::now()+Duration::from_secs(5);
   let mut failures=Vec::new();
   let mut timed_out=0usize;
-  for address in &addresses{
-    match TcpStream::connect_timeout(address,Duration::from_secs(10)){
-      Ok(stream)=>return Ok(stream),
-      Err(error)=>{
-        if error.kind()==std::io::ErrorKind::TimedOut{timed_out+=1;}
+  for _ in 0..addresses.len(){
+    let remaining=deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero(){timed_out+=1;continue}
+    match receiver.recv_timeout(remaining){
+      Ok((_,Ok(stream)))=>{let _=stream.set_nodelay(true);return Ok(stream)}
+      Ok((address,Err(error)))=>{
+        if error.kind()==std::io::ErrorKind::TimedOut||error.kind()==std::io::ErrorKind::WouldBlock{timed_out+=1;}
         failures.push(format!("{address}: {}",error_chain(&error)));
-      },
+      }
+      Err(_)=>{timed_out+=1;break}
     }
   }
-  let guidance=if timed_out==addresses.len(){
-    format!("All connection attempts timed out. On the server computer, confirm shared office access is running, the address is the server's current LAN IP, and inbound TCP port {port} is allowed in the firewall (Windows Firewall, ufw, or firewalld).")
+  if failures.is_empty(){failures.push(format!("connection attempts did not complete within 5 seconds"));}
+  let all_timed_out=timed_out>=addresses.len();
+  let guidance=if all_timed_out{
+    format!("Connection attempts timed out. On the server computer, confirm shared office access is running, the address is the server's current LAN IP, and inbound TCP port {port} is allowed in the firewall (Windows Firewall, ufw, or firewalld).")
   }else{
     format!("Check that the server is running, the server address and port are correct, and firewall allows TCP port {port}.")
   };
-  Err(format!("Could not connect to office server {host}:{port}. Attempted {}: {}. {guidance}",if addresses.len()==1{"1 address".to_owned()}else{format!("{} addresses",addresses.len())},failures.join("; ")))
+  Err(format!("Could not connect to office server {host}:{port}. Attempted {} in parallel: {}. {guidance}",if addresses.len()==1{"1 address".to_owned()}else{format!("{} addresses",addresses.len())},failures.join("; ")))
 }
 fn open_office_connection(app:&tauri::AppHandle,connection:&serde_json::Value,missing_credential:&str,read_timeout:Duration)->Result<(openssl::ssl::SslStream<TcpStream>,String),String>{
   let raw_url=connection["url"].as_str().ok_or("Saved shared-office connection is missing the server address. Open Office connection and enter the server details again.")?;
@@ -466,6 +503,124 @@ fn open_office_connection(app:&tauri::AppHandle,connection:&serde_json::Value,mi
   }
   let host_header=endpoint.host().map(|value|value.to_string()).unwrap_or_else(||host.to_owned());
   Ok((stream,format!("{host_header}:{port}")))
+}
+fn remote_session_path(app:&tauri::AppHandle)->Result<PathBuf,String>{
+  Ok(bootstrap_dir(app)?.join("office-remote-session.json"))
+}
+fn remote_session_key()->Option<[u8;32]>{
+  let entry=keyring::Entry::new("TradeLedger","office-remote-session-key").ok()?;
+  if let Ok(encoded)=entry.get_password(){
+    if let Ok(bytes)=BASE64.decode(encoded.trim()){
+      if let Ok(key)=bytes.try_into(){return Some(key)}
+    }
+  }
+  let mut key=[0u8;32];
+  rand::thread_rng().fill_bytes(&mut key);
+  if entry.set_password(&BASE64.encode(key)).is_ok(){Some(key)}else{None}
+}
+fn save_remote_session(app:&tauri::AppHandle,token:Option<&str>,session:&OfficeSession){
+  let Ok(path)=remote_session_path(app) else{return};
+  let Some(key)=remote_session_key() else{return};
+  let Ok(plain)=serde_json::to_vec(&serde_json::json!({"version":1,"token":token,"session":session})) else{return};
+  let Ok(cipher)=XChaCha20Poly1305::new_from_slice(&key) else{return};
+  let mut nonce=[0u8;24];
+  rand::thread_rng().fill_bytes(&mut nonce);
+  let Ok(ciphertext)=cipher.encrypt(XNonce::from_slice(&nonce),plain.as_ref()) else{return};
+  let Ok(envelope)=serde_json::to_vec(&serde_json::json!({"version":1,"nonce":BASE64.encode(nonce),"ciphertext":BASE64.encode(ciphertext)})) else{return};
+  let _=atomic_config_write(&path,&envelope);
+}
+fn load_remote_session(app:&tauri::AppHandle)->Option<(Option<String>,OfficeSession)>{
+  let path=remote_session_path(app).ok()?;
+  if !path.is_file(){return None}
+  let bytes=std::fs::read(&path).ok()?;
+  let envelope:serde_json::Value=serde_json::from_slice(&bytes).ok()?;
+  if envelope["version"].as_i64()!=Some(1){return None}
+  let nonce=BASE64.decode(envelope["nonce"].as_str()?).ok()?;
+  let ciphertext=BASE64.decode(envelope["ciphertext"].as_str()?).ok()?;
+  if nonce.len()!=24{return None}
+  let key=remote_session_key()?;
+  let cipher=XChaCha20Poly1305::new_from_slice(&key).ok()?;
+  let plain=cipher.decrypt(XNonce::from_slice(&nonce),ciphertext.as_ref()).ok()?;
+  let value:serde_json::Value=serde_json::from_slice(&plain).ok()?;
+  let session:OfficeSession=serde_json::from_value(value["session"].clone()).ok()?;
+  let token=value["token"].as_str().map(str::to_owned);
+  Some((token,session))
+}
+fn clear_remote_session(app:&tauri::AppHandle){
+  if let Ok(path)=remote_session_path(app){let _=std::fs::remove_file(path);}
+}
+fn remote_cache_directory(app:&tauri::AppHandle)->Result<PathBuf,String>{
+  let directory=bootstrap_dir(app)?.join("remote-cache");
+  std::fs::create_dir_all(&directory).map_err(|e|e.to_string())?;
+  Ok(directory)
+}
+fn clear_remote_cache(app:&tauri::AppHandle){
+  if let Ok(directory)=remote_cache_directory(app){let _=std::fs::remove_dir_all(directory);}
+}
+fn is_cacheable_channel(channel:&str)->bool{
+  matches!(channel,
+    "auth:status"|
+    "company:get"|"company:logo"|
+    "dashboard:get"|"dashboard:preferences:get"|
+    "accounts:list"|"items:list"|"items:attributes"|"items:categories"|"items:brand:usage"|
+    "pendingGoods:list"|"challans:list"|"cheques:list"|"vouchers:list"|
+    "stock:locations"|"stock:quantity"|"stock:movements"|"stock:openings"|
+    "audit:list"|"audit:dependencies"|"reports:run")
+}
+fn remote_cache_path(app:&tauri::AppHandle,username:&str,channel:&str,args:&[serde_json::Value])->Result<PathBuf,String>{
+  let args=serde_json::to_string(args).map_err(|e|e.to_string())?;
+  let digest=hex::encode(sha2::Sha256::digest(format!("{username}\0{channel}\0{args}").as_bytes()));
+  Ok(remote_cache_directory(app)?.join(format!("{digest}.json")))
+}
+fn save_remote_cache(app:&tauri::AppHandle,username:&str,channel:&str,args:&[serde_json::Value],value:&serde_json::Value){
+  if !is_cacheable_channel(channel){return}
+  let Ok(path)=remote_cache_path(app,username,channel,args) else{return};
+  let Ok(bytes)=serde_json::to_vec(&serde_json::json!({"version":1,"username":username,"channel":channel,"savedAt":now_ms(),"value":value})) else{return};
+  let _=atomic_config_write(&path,&bytes);
+}
+fn load_remote_cache(app:&tauri::AppHandle,username:&str,channel:&str,args:&[serde_json::Value])->Option<(serde_json::Value,u64)>{
+  if !is_cacheable_channel(channel){return None}
+  let path=remote_cache_path(app,username,channel,args).ok()?;
+  let bytes=std::fs::read(&path).ok()?;
+  let envelope:serde_json::Value=serde_json::from_slice(&bytes).ok()?;
+  if envelope["version"].as_i64()!=Some(1)||envelope["username"].as_str()!=Some(username)||envelope["channel"].as_str()!=Some(channel){return None}
+  Some((envelope["value"].clone(),envelope["savedAt"].as_u64().unwrap_or(0)))
+}
+fn remote_cached_value(app:&tauri::AppHandle,channel:&str,args:&[serde_json::Value])->Option<(serde_json::Value,u64)>{
+  let state=app.state::<RemoteAuthState>();
+  let session=state.session.lock().ok()?.clone()?;
+  load_remote_cache(app,&session.username,channel,args)
+}
+fn ensure_remote_session_loaded(app:&tauri::AppHandle){
+  let state=app.state::<RemoteAuthState>();
+  if state.loaded.swap(true,Ordering::SeqCst){return}
+  let mode=connection_get(app.clone()).ok().and_then(|value|value["mode"].as_str().map(str::to_owned)).unwrap_or_else(||"local".to_owned());
+  if mode!="remote"{return}
+  let Some((token,session))=load_remote_session(app) else{return};
+  if let Ok(mut saved)=state.session.lock(){*saved=Some(session.clone());}
+  if let Ok(mut stored)=state.token.lock(){*stored=token.clone();}
+  if let Some(token)=token{
+    let generation=state.event_generation.fetch_add(1,Ordering::SeqCst)+1;
+    let app=app.clone();
+    let _=thread::Builder::new().name("tradeledger-office-events".into()).spawn(move||remote_event_loop(app,token,generation));
+  }else{
+    state.auth_required.store(true,Ordering::SeqCst);
+    update_remote_sync(app,|sync|{
+      sync.state="auth_required".into();
+      sync.connected=false;
+      sync.last_error=Some("Sign-in expired on the office server. Sign out and sign in again to resume live sync.".into());
+      sync.retry_in_ms=None;
+      sync.using_cached_data=true;
+    });
+  }
+}
+fn remote_error_is_transport(error:&str)->bool{
+  error.starts_with("Could not connect to office server")||
+  error.starts_with("Could not resolve office server")||
+  error.starts_with("Could not send ")||
+  error.starts_with("Could not read response")||
+  error.starts_with("TLS handshake")||
+  (error.starts_with("Office server ")&&(error.contains("response for")||error.contains("update stream")||error.contains("closed")||error.contains("did not present")))
 }
 fn remote_rpc_request(app:&tauri::AppHandle,request:RemoteRpcInput,token:Option<String>)->Result<(serde_json::Value,Option<String>),String>{
   let connection=connection_get(app.clone())?;
@@ -528,11 +683,13 @@ fn remote_event_connection(app:&tauri::AppHandle,token:&str)->Result<bool,String
   let status=status_line.split_whitespace().nth(1).and_then(|value|value.parse::<u16>().ok()).ok_or_else(||format!("Office server {server} returned an invalid HTTP status line for the update stream: '{status_line}'"))?;
   if status==401{return Ok(true)}
   if status!=200{return Err(format!("Office server {server} update stream returned HTTP {status}"))}
+  app.state::<RemoteAuthState>().auth_required.store(false,Ordering::SeqCst);
   update_remote_sync(app,|sync|{
     sync.state="connected".into();
     sync.connected=true;
     sync.last_error=None;
     sync.retry_in_ms=None;
+    sync.using_cached_data=false;
   });
   let mut buffer=String::from_utf8_lossy(&response[boundary+4..]).into_owned();
   loop{
@@ -546,6 +703,7 @@ fn remote_event_connection(app:&tauri::AppHandle,token:&str)->Result<bool,String
           sync.last_synced_at=Some(now_ms());
           sync.last_error=None;
           sync.retry_in_ms=None;
+          sync.using_cached_data=false;
           if sequence.is_some(){sync.revision=sequence;}
         });
         let _=app.emit("sync:data-changed",());
@@ -565,15 +723,23 @@ fn remote_event_loop(app:tauri::AppHandle,token:String,generation:u64){
     drop(state);
     match remote_event_connection(&app,&token){
       Ok(true)=>{
-        if remote_token_matches(&app,&token,generation){
-          if let Ok(mut current)=app.state::<RemoteAuthState>().token.lock(){if current.as_deref()==Some(&token){*current=None;app.state::<RemoteAuthState>().event_generation.fetch_add(1,Ordering::SeqCst);}}
-          update_remote_sync(&app,|sync|{
-            sync.state="signed_out".into();
-            sync.connected=false;
-            sync.last_error=Some("Sign-in expired. Please sign in again.".into());
-            sync.retry_in_ms=None;
-          });
-          let _=app.emit("auth:session-expired",());
+        let state=app.state::<RemoteAuthState>();
+        let current=state.token.lock().ok();
+        if let Some(mut current)=current{
+          if current.as_deref()==Some(&token)&&state.event_generation.load(Ordering::SeqCst)==generation{
+            *current=None;
+            state.event_generation.fetch_add(1,Ordering::SeqCst);
+            state.auth_required.store(true,Ordering::SeqCst);
+            let retained=state.session.lock().ok().and_then(|value|value.clone());
+            if let Some(session)=retained{let _=save_remote_session(&app,None,&session);}
+            update_remote_sync(&app,|sync|{
+              sync.state="auth_required".into();
+              sync.connected=false;
+              sync.last_error=Some("Sign-in expired on the office server. Sign out and sign in again to resume live sync.".into());
+              sync.retry_in_ms=None;
+              sync.using_cached_data=true;
+            });
+          }
         }
         return
       },
@@ -603,43 +769,158 @@ fn remote_event_loop(app:tauri::AppHandle,token:String,generation:u64){
     while std::time::Instant::now()<sleep_until{let state=app.state::<RemoteAuthState>();if state.event_generation.load(Ordering::SeqCst)!=generation||state.token.lock().ok().and_then(|value|value.clone()).as_deref()!=Some(&token){return}drop(state);thread::sleep(Duration::from_millis(200));}
   }
 }
-fn remote_response_clears_token(channel:&str,request_token:Option<&str>,stored_token:Option<&str>,value:&serde_json::Value)->bool{
-  request_token.is_some()&&request_token==stored_token&&(channel=="auth:logout"||(channel=="auth:status"&&value["session"].is_null()))
+fn remote_response_clears_token(channel:&str,request_token:Option<&str>,stored_token:Option<&str>,_value:&serde_json::Value)->bool{
+  request_token.is_some()&&request_token==stored_token&&channel=="auth:logout"
+}
+fn retained_remote_session(app:&tauri::AppHandle)->Option<OfficeSession>{
+  app.state::<RemoteAuthState>().session.lock().ok().and_then(|value|value.clone())
+}
+fn mark_remote_auth_required(app:&tauri::AppHandle,message:&str){
+  let state=app.state::<RemoteAuthState>();
+  state.auth_required.store(true,Ordering::SeqCst);
+  let retained=state.session.lock().ok().and_then(|value|value.clone());
+  if let Some(session)=retained{let _=save_remote_session(app,None,&session);}
+  update_remote_sync(app,|sync|{
+    sync.state="auth_required".into();
+    sync.connected=false;
+    sync.last_error=Some(message.to_owned());
+    sync.retry_in_ms=None;
+    sync.using_cached_data=true;
+  });
+}
+fn mark_remote_cached_offline(app:&tauri::AppHandle,error:&str,cached_at:u64,message:Option<&str>){
+  let auth_required=app.state::<RemoteAuthState>().auth_required.load(Ordering::SeqCst);
+  update_remote_sync(app,|sync|{
+    sync.state=if auth_required{"auth_required".into()}else{"offline".into()};
+    sync.connected=false;
+    sync.using_cached_data=true;
+    if cached_at>0{sync.last_synced_at=Some(cached_at);}
+    sync.last_error=Some(message.unwrap_or(error).to_owned());
+    sync.retry_in_ms=None;
+  });
 }
 #[tauri::command(rename="connection:invoke-remote")]
 async fn connection_invoke_remote(app:tauri::AppHandle,request:RemoteRpcInput,remote:tauri::State<'_,RemoteAuthState>)->Result<serde_json::Value,String>{
+  ensure_remote_session_loaded(&app);
+  let request_channel=request.channel.clone();
+  let request_args=request.args.clone();
+  if request_channel=="auth:logout"{
+    let token=remote.token.lock().map_err(|e|e.to_string())?.clone();
+    let app_for_request=app.clone();
+    let logout_args=request_args.clone();
+    let result=tauri::async_runtime::spawn_blocking(move||remote_rpc_request(&app_for_request,RemoteRpcInput{channel:"auth:logout".into(),args:logout_args},token)).await.map_err(|e|e.to_string())?;
+    if let Err(error)=&result{
+      if !error.starts_with("OFFICE_AUTH_EXPIRED:")&&!remote_error_is_transport(error){return Err(error.clone());}
+    }
+    if let Ok(mut stored)=remote.token.lock(){*stored=None;}
+    if let Ok(mut saved)=remote.session.lock(){*saved=None;}
+    remote.auth_required.store(false,Ordering::SeqCst);
+    remote.event_generation.fetch_add(1,Ordering::SeqCst);
+    clear_remote_session(&app);
+    clear_remote_cache(&app);
+    update_remote_sync(&app,|sync|{*sync=RemoteSyncStatus{state:"signed_out".into(),..RemoteSyncStatus::default()};});
+    return Ok(serde_json::Value::Null);
+  }
+  let auth_required=remote.auth_required.load(Ordering::SeqCst);
+  if request_channel!="auth:status"{
+    if auth_required{
+      if let Some((value,cached_at))=remote_cached_value(&app,&request_channel,&request_args){
+        mark_remote_cached_offline(&app,"Sign-in expired on the office server. Sign out and sign in again to resume live sync.",cached_at,None);
+        return Ok(value);
+      }
+      return Err("Sign-in expired on the office server. Sign out and sign in again to resume live sync.".into());
+    }
+    let offline=remote.sync.lock().map(|status|status.state=="offline"&&status.using_cached_data).unwrap_or(false);
+    if offline{
+      if is_cacheable_channel(&request_channel){
+        if let Some((value,_))=remote_cached_value(&app,&request_channel,&request_args){return Ok(value);}
+      }
+      let detail=remote.sync.lock().ok().and_then(|status|status.last_error.clone()).unwrap_or_else(||"Office server unavailable".to_owned());
+      return Err(format!("Office server unavailable; changes cannot be saved while offline. {detail}"));
+    }
+  }
   let request_token=remote.token.lock().map_err(|e|e.to_string())?.clone();
   let token=request_token.clone();
-  let request_channel=request.channel.clone();
   let app_for_request=app.clone();
-  let result=tauri::async_runtime::spawn_blocking(move||remote_rpc_request(&app_for_request,request,token)).await.map_err(|e|e.to_string())?;
+  let channel_for_request=request_channel.clone();
+  let args_for_request=request_args.clone();
+  let result=tauri::async_runtime::spawn_blocking(move||remote_rpc_request(&app_for_request,RemoteRpcInput{channel:channel_for_request,args:args_for_request},token)).await.map_err(|e|e.to_string())?;
   match result {
-    Ok((value,issued_token))=>{
+    Ok((mut value,issued_token))=>{
       let mut stored=remote.token.lock().map_err(|e|e.to_string())?;
-      let mut signed_in=false;
-      let mut signed_out=false;
-      if request_channel=="auth:login"||request_channel=="auth:setup"{*stored=issued_token.clone();signed_in=true;let generation=remote.event_generation.fetch_add(1,Ordering::SeqCst)+1;if let Some(token)=issued_token{let app=app.clone();let _=thread::Builder::new().name("tradeledger-office-events".into()).spawn(move||remote_event_loop(app,token,generation));}}else if remote_response_clears_token(&request_channel,request_token.as_deref(),stored.as_deref(),&value){*stored=None;remote.event_generation.fetch_add(1,Ordering::SeqCst);signed_out=true;}
-      drop(stored);
-      if signed_in {
+      if request_channel=="auth:login"||request_channel=="auth:setup"{
+        let session=serde_json::from_value::<OfficeSession>(value.clone()).map_err(|e|format!("Office server returned an invalid sign-in session: {e}"))?;
+        *stored=issued_token.clone();
+        if let Ok(mut saved)=remote.session.lock(){*saved=Some(session.clone());}
+        remote.auth_required.store(false,Ordering::SeqCst);
+        remote.loaded.store(true,Ordering::SeqCst);
+        if let Some(token)=issued_token.as_ref(){save_remote_session(&app,Some(token),&session);}
+        let generation=remote.event_generation.fetch_add(1,Ordering::SeqCst)+1;
+        if let Some(token)=issued_token{let app=app.clone();let _=thread::Builder::new().name("tradeledger-office-events".into()).spawn(move||remote_event_loop(app,token,generation));}
+        drop(stored);
         update_remote_sync(&app,|sync|{
           sync.state="connecting".into();
           sync.connected=false;
           sync.last_error=None;
           sync.retry_in_ms=None;
           sync.last_synced_at=Some(now_ms());
+          sync.using_cached_data=false;
         });
-      } else if signed_out {
+        return Ok(value);
+      }
+      let mut signed_out=false;
+      let mut active_session:Option<OfficeSession>=None;
+      if request_channel=="auth:status"{
+        if value["session"].is_null(){
+          if let Some(session)=retained_remote_session(&app){
+            if request_token==*stored{
+              *stored=None;
+              remote.event_generation.fetch_add(1,Ordering::SeqCst);
+            }
+            value["session"]=serde_json::to_value(&session).map_err(|e|e.to_string())?;
+            mark_remote_auth_required(&app,"Sign-in expired on the office server. Sign out and sign in again to resume live sync.");
+            save_remote_cache(&app,&session.username,&request_channel,&request_args,&value);
+            return Ok(value);
+          }else if remote_response_clears_token(&request_channel,request_token.as_deref(),stored.as_deref(),&value){
+            *stored=None;remote.event_generation.fetch_add(1,Ordering::SeqCst);signed_out=true;
+          }
+        }else if let Ok(session)=serde_json::from_value::<OfficeSession>(value["session"].clone()){
+          let previous_session=remote.session.lock().map_err(|e|e.to_string())?.clone();
+          let session_changed=previous_session.as_ref()!=Some(&session)||issued_token.is_some();
+          if session_changed{
+            if let Ok(mut saved)=remote.session.lock(){*saved=Some(session.clone());}
+            if let Some(token)=issued_token.as_ref(){*stored=Some(token.clone());}
+            let current_token=stored.clone();
+            if current_token.is_some(){save_remote_session(&app,current_token.as_deref(),&session);}
+          }
+          remote.auth_required.store(false,Ordering::SeqCst);
+          if let Some(token)=issued_token.as_ref(){*stored=Some(token.clone());}
+          active_session=Some(session);
+        }
+      }
+      if let Some(session)=active_session.as_ref(){
+        save_remote_cache(&app,&session.username,&request_channel,&request_args,&value);
+      } else if let Some(session)=retained_remote_session(&app){
+        save_remote_cache(&app,&session.username,&request_channel,&request_args,&value);
+      }
+      if signed_out {
+        drop(stored);
         update_remote_sync(&app,|sync|{
           sync.state="signed_out".into();
           sync.connected=false;
           sync.last_error=None;
           sync.retry_in_ms=None;
+          sync.using_cached_data=false;
         });
       } else {
+        let _=remote_response_clears_token(&request_channel,request_token.as_deref(),stored.as_deref(),&value);
+        drop(stored);
         let had_error=if let Ok(mut sync)=remote.sync.lock(){
-          let had=sync.last_error.is_some();
+          let had=sync.last_error.is_some()||sync.using_cached_data;
           sync.last_synced_at=Some(now_ms());
           sync.last_error=None;
+          sync.using_cached_data=false;
+          if sync.state=="offline"{sync.state="connecting".into();}
           had
         }else{false};
         if had_error{emit_sync_status(&app);}
@@ -647,22 +928,57 @@ async fn connection_invoke_remote(app:tauri::AppHandle,request:RemoteRpcInput,re
       Ok(value)
     },
     Err(error) if error.starts_with("OFFICE_AUTH_EXPIRED:")=>{
+      let message=error.trim_start_matches("OFFICE_AUTH_EXPIRED:").to_owned();
       let mut stored=remote.token.lock().map_err(|e|e.to_string())?;
       let expired=if request_token.is_some()&&request_token==*stored{*stored=None;remote.event_generation.fetch_add(1,Ordering::SeqCst);true}else{false};
-      drop(stored);
       if expired {
-        update_remote_sync(&app,|sync|{
-          sync.state="signed_out".into();
-          sync.connected=false;
-          sync.last_error=Some("Sign-in expired. Please sign in again.".into());
-          sync.retry_in_ms=None;
-        });
-        let _=app.emit("auth:session-expired",());
+        let has_session=retained_remote_session(&app).is_some();
+        if has_session{
+          mark_remote_auth_required(&app,&message);
+          if is_cacheable_channel(&request_channel){
+            if let Some((value,cached_at))=remote_cached_value(&app,&request_channel,&request_args){
+              mark_remote_cached_offline(&app,&message,cached_at,None);
+              return Ok(value);
+            }
+          }
+        }else{
+          update_remote_sync(&app,|sync|{
+            sync.state="signed_out".into();
+            sync.connected=false;
+            sync.last_error=Some(message.clone());
+            sync.retry_in_ms=None;
+            sync.using_cached_data=false;
+          });
+        }
       }
-      Err(error.trim_start_matches("OFFICE_AUTH_EXPIRED:").to_owned())
+      drop(stored);
+      Err(message)
     },
     Err(error)=>{
-      update_remote_sync(&app,|sync|{sync.last_error=Some(error.clone());});
+      if remote_error_is_transport(&error)&&is_cacheable_channel(&request_channel){
+        if let Some((value,cached_at))=remote_cached_value(&app,&request_channel,&request_args){
+          mark_remote_cached_offline(&app,&error,cached_at,None);
+          return Ok(value);
+        }
+        if request_channel=="auth:status"{
+          if let Some(session)=retained_remote_session(&app){
+            let value=serde_json::json!({
+              "hasUsers":true,
+              "hasCompanyProfile":true,
+              "hasAdminToolsPassword":true,
+              "adminToolsUnlockedUntil":null,
+              "companyProfile":null,
+              "session":session,
+            });
+            let message=if remote.auth_required.load(Ordering::SeqCst){
+              "Sign-in expired on the office server. Sign out and sign in again to resume live sync."
+            }else{&error};
+            mark_remote_cached_offline(&app,&error,0,Some(message));
+            return Ok(value);
+          }
+        }
+      }
+      update_remote_sync(&app,|sync|{sync.last_error=Some(error.clone());sync.connected=false;});
       Err(error)
     },
   }
@@ -836,13 +1152,14 @@ fn serve_rpc_events(stream:&mut openssl::ssl::SslStream<TcpStream>,bearer:Option
   if let Ok(mut listeners)=events.0.listeners.lock(){listeners.remove(&listener_id);}
   emit_sync_status(app);
 }
-fn rpc_admin_only(channel:&str)->bool{channel=="company:save"||channel.starts_with("security:")||channel.starts_with("users:")||channel.starts_with("devices:")||channel.starts_with("database:")||channel.starts_with("presets:")||channel.starts_with("server:")}
-fn rpc_admin_unlock_required(channel:&str)->bool{channel.starts_with("users:")||channel.starts_with("devices:")||channel.starts_with("presets:")||channel.starts_with("database:")||channel.starts_with("server:")||channel=="security:configure-admin-tools-password"}
+fn rpc_admin_only(channel:&str)->bool{channel=="company:save"||channel.starts_with("security:")||channel.starts_with("users:")||channel.starts_with("devices:")||channel.starts_with("presets:")||channel.starts_with("server:")}
+fn rpc_admin_unlock_required(channel:&str)->bool{channel.starts_with("users:")||channel.starts_with("devices:")||channel.starts_with("presets:")||channel.starts_with("server:")||channel=="security:configure-admin-tools-password"}
 fn rpc_admin_is_unlocked(state:&RpcAdminUnlockState,username:&str)->bool{state.0.lock().ok().and_then(|map|map.get(username).map(|(expires,_,_)|*expires>now_ms())).unwrap_or(false)}
 fn rpc_unlock_admin_tools(state:&RpcAdminUnlockState,db:&Arc<Mutex<Connection>>,username:&str,password:&str)->Result<serde_json::Value,String>{let now=now_ms();{let map=state.0.lock().map_err(|e|e.to_string())?;if map.get(username).is_some_and(|(_,_,locked_until)|*locked_until>now){return Err("Too many incorrect admin-tools passwords. Wait 5 minutes and try again.".into());}}let hash=db.lock().map_err(|e|e.to_string())?.query_row("SELECT admin_tools_password_hash FROM app_security WHERE id=1",[],|r|r.get::<_,String>(0)).map_err(|e|e.to_string())?;if hash.is_empty()||!verify_password(password,&hash){let mut map=state.0.lock().map_err(|e|e.to_string())?;let entry=map.entry(username.to_owned()).or_insert((0,0,0));entry.1+=1;if entry.1>=5{entry.2=now+300_000;}return Err(if entry.2>now{"Too many incorrect admin-tools passwords. Wait 5 minutes and try again."}else{"Admin-tools password is incorrect"}.into());}let expires=now+600_000;state.0.lock().map_err(|e|e.to_string())?.insert(username.to_owned(),(expires,0,0));Ok(serde_json::json!({"expiresAt":expires}))}
 fn rpc_permission(channel: &str, args: &[serde_json::Value], db: &Arc<Mutex<Connection>>) -> Option<Vec<&'static str>> { Some(match channel {
   "reports:run"|"reports:authorize-export"=>vec!["Reports"],
-  "security:unlock"|"security:lock-admin-tools"|"security:configure-admin-tools-password"|"server:start"|"server:stop"|"server:status"|"server:get-autostart"|"server:set-autostart"|"database:backup"|"database:backup-directory"|"database:verify"=>vec![],
+  "security:unlock"|"security:lock-admin-tools"|"security:configure-admin-tools-password"|"server:start"|"server:stop"|"server:status"|"server:get-autostart"|"server:set-autostart"=>vec![],
+  "database:backup"|"database:backup-directory"|"database:verify"=>vec!["Database Tools"],
   "users:list"|"users:save"|"users:remove"|"devices:list"|"devices:create"|"devices:revoke"|"presets:list"|"presets:save"|"presets:remove"=>vec!["User Rights"],
   "accounts:list"=>vec!["Chart of Accounts","Purchase Challans","Sale Challans","Cheque Register","Cheque Detail","Journal Voucher","Payment / Receipt","Payment / Receipt (view only)","Reports"],
   "audit:dependencies"=>vec!["Audit Log"],
@@ -885,7 +1202,7 @@ fn rpc_dispatch(channel:&str,args:&[serde_json::Value],session:&OfficeSession,db
   if channel=="server:status" {let value=app.state::<OfficeServerState>().0.lock().map_err(|e|e.to_string())?.as_ref().map(|running|running.info.clone());return serde_json::to_value(value).map_err(|e|e.to_string());}
   if channel=="server:get-autostart" {return app.autolaunch().is_enabled().map(serde_json::Value::Bool).map_err(|e|e.to_string());}
   if channel=="server:set-autostart" {let enabled=args.first().and_then(|v|v.as_bool()).ok_or("Autostart value is required")?;if enabled{app.autolaunch().enable().map_err(|e|e.to_string())?;start_office_server_impl(app,&app.state::<OfficeDb>(),&app.state::<OfficeServerState>(),&app.state::<OfficeRpcEventState>())?;}else{app.autolaunch().disable().map_err(|e|e.to_string())?;}return app.autolaunch().is_enabled().map(serde_json::Value::Bool).map_err(|e|e.to_string());}
-  if channel=="database:backup-directory" {return database_backup_directory(app.clone());}
+  if channel=="database:backup-directory" {return database_backup_directory_impl(app);}
   if channel=="database:verify" {return serde_json::to_value(database_verify_impl(&OfficeDb(db.clone()))?).map_err(|e|e.to_string());}
   if channel=="database:choose-backup-directory" {let fallback=database_backup_dir(app)?;let Some(selected)=app.dialog().file().set_title("Choose backup folder").blocking_pick_folder() else{return Ok(serde_json::json!({"canceled":true,"directory":fallback.to_string_lossy()}));};let directory=selected.into_path().map_err(|e|e.to_string())?;std::fs::create_dir_all(&directory).map_err(|e|e.to_string())?;let base=app.path().app_data_dir().map_err(|e|e.to_string())?;std::fs::create_dir_all(&base).map_err(|e|e.to_string())?;atomic_config_write(&base.join("backup-directory.json"),&serde_json::to_vec(&serde_json::json!({"directory":directory})).map_err(|e|e.to_string())?)?;return Ok(serde_json::json!({"canceled":false,"directory":directory.to_string_lossy()}));}
   if channel=="database:backup" {let directory=database_backup_dir(app)?;std::fs::create_dir_all(&directory).map_err(|e|e.to_string())?;let name=format!("purchase-sale-{}.sqlite",database_timestamp());let path=directory.join(&name);let conn=db.lock().map_err(|e|e.to_string())?;backup_connection(&conn,&path)?;conn.execute("INSERT INTO audit_events(event_time,username,action,details) VALUES(strftime('%Y-%m-%dT%H:%M:%fZ','now'),?1,'DATABASE_BACKUP',?2)",rusqlite::params![session.username,name]).map_err(|e|e.to_string())?;let bytes=std::fs::metadata(&path).map_err(|e|e.to_string())?.len();return Ok(serde_json::json!({"fileName":name,"bytes":bytes,"path":path.to_string_lossy()}));}
@@ -1435,12 +1752,20 @@ fn authorize_admin(state: &tauri::State<'_, AuthState>, needs_unlock: bool) -> R
   }
   Ok(session.username.clone())
 }
+fn authorize_database_tools(state: &tauri::State<'_, AuthState>) -> Result<String, String> {
+  let data = state.0.lock().map_err(|e| e.to_string())?;
+  let session = data.session.as_ref().ok_or("Please sign in to continue")?;
+  if !session.is_administrator && !session.permissions.iter().any(|permission| permission == "Database Tools") {
+    return Err("Your account does not have Database Tools permission".into());
+  }
+  Ok(session.username.clone())
+}
 fn active_admin_unlock_expiry(data: &AuthData, username: &str, now: u64) -> Option<u64> {
   data.admin_unlocks.get(username).copied().filter(|expires| *expires > now)
 }
 fn encode_permissions(values: &[String]) -> Vec<String> {
   let mut output = Vec::new();
-  for value in values.iter().map(|p| p.trim()).filter(|p| !p.is_empty() && *p != "Company Profile" && *p != "Database Tools") {
+  for value in values.iter().map(|p| p.trim()).filter(|p| !p.is_empty() && *p != "Company Profile") {
     let normalized = match value { "Home" => "Overview", "Voucher" => "Journal Voucher", "Search Payment" => "Payment / Receipt (view only)", other => other };
     if !output.iter().any(|p| p == normalized) { output.push(normalized.to_owned()); }
   }
@@ -2204,14 +2529,31 @@ mod accounting_tests {
     assert_eq!(bearer_token("host: example"), None);
   }
   #[test]
-  fn stale_remote_status_response_does_not_clear_new_login_token() {
+  fn remote_status_null_session_retains_session_instead_of_clearing_token() {
     let null_session = serde_json::json!({"session":null});
     let active_session = serde_json::json!({"session":{"username":"admin"}});
     assert!(!remote_response_clears_token("auth:status", None, Some("new-token"), &null_session));
     assert!(!remote_response_clears_token("auth:status", Some("old-token"), Some("new-token"), &null_session));
-    assert!(remote_response_clears_token("auth:status", Some("same-token"), Some("same-token"), &null_session));
+    assert!(!remote_response_clears_token("auth:status", Some("same-token"), Some("same-token"), &null_session));
     assert!(!remote_response_clears_token("auth:status", Some("same-token"), Some("same-token"), &active_session));
     assert!(remote_response_clears_token("auth:logout", Some("same-token"), Some("same-token"), &null_session));
+  }
+  #[test]
+  fn database_tools_is_a_grantable_permission() {
+    let permissions = encode_permissions(&["Overview".into(), "Database Tools".into(), "Company Profile".into()]);
+    assert!(permissions.iter().any(|permission| permission == "Database Tools"));
+    assert!(!permissions.iter().any(|permission| permission == "Company Profile"));
+    let db = test_db();
+    let backup = rpc_permission("database:backup", &[], &db.0).expect("backup RPC");
+    let directory = rpc_permission("database:backup-directory", &[], &db.0).expect("backup directory RPC");
+    let verify = rpc_permission("database:verify", &[], &db.0).expect("verify RPC");
+    assert_eq!(backup, vec!["Database Tools"]);
+    assert_eq!(directory, vec!["Database Tools"]);
+    assert_eq!(verify, vec!["Database Tools"]);
+    assert!(!rpc_admin_only("database:backup"));
+    assert!(!rpc_admin_unlock_required("database:verify"));
+    assert!(rpc_admin_only("server:start"));
+    assert!(rpc_admin_unlock_required("server:start"));
   }
   #[test]
   fn permission_preset_save_and_remove_return_updated_lists() {
@@ -2523,11 +2865,12 @@ mod accounting_tests {
 
 }
 
+fn database_backup_directory_impl(app: &tauri::AppHandle) -> Result<serde_json::Value, String> { let base=app.path().app_data_dir().map_err(|e|e.to_string())?; let config=base.join("backup-directory.json"); if let Ok(contents)=std::fs::read_to_string(config) { if let Ok(value)=serde_json::from_str::<serde_json::Value>(&contents) { if let Some(dir)=value.get("directory").and_then(|v|v.as_str()) { let p=Path::new(dir); if p.is_absolute(){return Ok(serde_json::json!({"directory":dir}));} } } } Ok(serde_json::json!({"directory":base.join("backups").to_string_lossy()})) }
 #[tauri::command(rename = "database:backup-directory")]
-fn database_backup_directory(app: tauri::AppHandle) -> Result<serde_json::Value, String> { let base=app.path().app_data_dir().map_err(|e|e.to_string())?; let config=base.join("backup-directory.json"); if let Ok(contents)=std::fs::read_to_string(config) { if let Ok(value)=serde_json::from_str::<serde_json::Value>(&contents) { if let Some(dir)=value.get("directory").and_then(|v|v.as_str()) { let p=Path::new(dir); if p.is_absolute(){return Ok(serde_json::json!({"directory":dir}));} } } } Ok(serde_json::json!({"directory":base.join("backups").to_string_lossy()})) }
+fn database_backup_directory(app: tauri::AppHandle, state: tauri::State<'_, AuthState>) -> Result<serde_json::Value, String> { authorize_database_tools(&state)?; database_backup_directory_impl(&app) }
 
 fn database_backup_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-  let value=database_backup_directory(app.clone())?;
+  let value=database_backup_directory_impl(app)?;
   Ok(PathBuf::from(value["directory"].as_str().ok_or("Backup directory is invalid")?))
 }
 fn database_timestamp() -> String { now_ms().to_string() }
@@ -2556,9 +2899,9 @@ fn validate_restore_database(path: &Path) -> Result<(), String> {
 }
 #[tauri::command(rename="database:backup")]
 fn database_backup(app:tauri::AppHandle,db:tauri::State<'_,OfficeDb>,state:tauri::State<'_,AuthState>)->Result<serde_json::Value,String>{
-  authorize_admin(&state,true)?; let dir=database_backup_dir(&app)?;std::fs::create_dir_all(&dir).map_err(|e|e.to_string())?;
+  let actor=authorize_database_tools(&state)?; let dir=database_backup_dir(&app)?;std::fs::create_dir_all(&dir).map_err(|e|e.to_string())?;
   let name=format!("purchase-sale-{}.sqlite",database_timestamp());let path=dir.join(&name);let c=db.0.lock().map_err(|e|e.to_string())?;
-  backup_connection(&c,&path)?;c.execute("INSERT INTO audit_events(event_time,username,action,details) VALUES(strftime('%Y-%m-%dT%H:%M:%fZ','now'),?1,'DATABASE_BACKUP',?2)",rusqlite::params![authorize_admin(&state,true)?,name]).map_err(|e|e.to_string())?;
+  backup_connection(&c,&path)?;c.execute("INSERT INTO audit_events(event_time,username,action,details) VALUES(strftime('%Y-%m-%dT%H:%M:%fZ','now'),?1,'DATABASE_BACKUP',?2)",rusqlite::params![actor,name]).map_err(|e|e.to_string())?;
   let bytes=std::fs::metadata(&path).map_err(|e|e.to_string())?.len();Ok(serde_json::json!({"fileName":name,"bytes":bytes,"path":path.to_string_lossy()}))
 }
 #[tauri::command(rename="database:choose-backup-directory")]
@@ -2599,7 +2942,7 @@ fn database_restore(app:tauri::AppHandle,db:tauri::State<'_,OfficeDb>,state:taur
 }
 
 #[tauri::command(rename = "database:verify")]
-fn database_verify(db: tauri::State<'_, OfficeDb>) -> Result<DatabaseVerification, String> { database_verify_impl(&db) }
+fn database_verify(db: tauri::State<'_, OfficeDb>, state: tauri::State<'_, AuthState>) -> Result<DatabaseVerification, String> { authorize_database_tools(&state)?; database_verify_impl(&db) }
 fn database_verify_impl(db:&OfficeDb)->Result<DatabaseVerification,String>{ let c=db.0.lock().map_err(|e|e.to_string())?; let mut st=c.prepare("PRAGMA integrity_check").map_err(|e|e.to_string())?; let integrity=st.query_map([],|r|r.get(0)).map_err(|e|e.to_string())?.collect::<Result<Vec<String>,_>>().map_err(|e|e.to_string())?; let mut fk=c.prepare("PRAGMA foreign_key_check").map_err(|e|e.to_string())?; let foreign_key_violations=fk.query_map([],|r|Ok(serde_json::json!({"table":r.get::<_,String>(0)?,"rowid":r.get::<_,Option<i64>>(1)?,"parent":r.get::<_,String>(2)?,"fkid":r.get::<_,i64>(3)?}))).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?; let (debits,credits):(f64,f64)=c.query_row("SELECT COALESCE(SUM(CASE WHEN opening_balance_side='DEBIT' THEN opening_balance ELSE 0 END),0),COALESCE(SUM(CASE WHEN opening_balance_side='CREDIT' THEN opening_balance ELSE 0 END),0) FROM accounts",[],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|e|e.to_string())?; let mut tables=c.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").map_err(|e|e.to_string())?; let names=tables.query_map([],|r|r.get::<_,String>(0)).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?; let mut table_counts=std::collections::BTreeMap::new(); for name in names {let count=c.query_row(&format!("SELECT COUNT(*) FROM \"{}\"",name.replace('"',"\"\"")),[],|r|r.get(0)).map_err(|e|e.to_string())?;table_counts.insert(name,count);} let checked_at:String=c.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')",[],|r|r.get(0)).map_err(|e|e.to_string())?; Ok(DatabaseVerification{ok:integrity.len()==1&&integrity[0]=="ok"&&foreign_key_violations.is_empty(),integrity,foreign_key_violations,opening_balance_check:OpeningBalanceCheck{debits,credits,difference:debits-credits},table_counts,checked_at}) }
 
 #[tauri::command(rename = "users:list")]

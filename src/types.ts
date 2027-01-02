@@ -270,12 +270,21 @@ export type OfficeHostSyncInfo = {
 };
 export type OfficeSyncStatus = {
   mode: "local" | "remote";
-  state: "local" | "hosting" | "signed_out" | "connecting" | "connected" | "reconnecting";
+  state:
+    | "local"
+    | "hosting"
+    | "signed_out"
+    | "connecting"
+    | "connected"
+    | "reconnecting"
+    | "offline"
+    | "auth_required";
   connected: boolean;
   lastSyncedAt: number | null;
   lastError: string | null;
   retryInMs: number | null;
   revision: number | null;
+  usingCachedData?: boolean;
   hosting?: boolean;
   host?: OfficeHostSyncInfo | null;
 };

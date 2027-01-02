@@ -42,6 +42,16 @@ export function AppStatusBar({
   if (busy) {
     indicatorClass = "bg-chart-4/75";
     label = "Refreshing…";
+  } else if (remote && statusState === "offline") {
+    indicatorClass = "bg-chart-4/75";
+    label = lastSync
+      ? `Offline · retained copy ${lastSync}`
+      : "Offline · retained copy";
+    alertText = problem;
+  } else if (remote && statusState === "auth_required") {
+    indicatorClass = "bg-destructive";
+    label = "Sign-in expired · retained copy";
+    alertText = problem;
   } else if (
     problem &&
     (!remote || (statusState !== "reconnecting" && statusState !== "signed_out"))
@@ -55,7 +65,9 @@ export function AppStatusBar({
       label = lastSync ? `Synced · ${lastSync}` : "Synced";
     } else if (statusState === "reconnecting") {
       indicatorClass = "bg-chart-4/75";
-      label = "Reconnecting…";
+      label = syncStatus?.usingCachedData
+        ? "Reconnecting · retained copy"
+        : "Reconnecting…";
       alertText = problem;
     } else if (statusState === "connecting") {
       indicatorClass = "bg-chart-4/75";
@@ -74,6 +86,7 @@ export function AppStatusBar({
     const parts = [
       connection.url ? `Shared office at ${connection.url}` : "Shared office",
       lastSync ? `Last sync ${lastSync}` : null,
+      syncStatus?.usingCachedData ? "Using retained data copy" : null,
       statusState === "reconnecting" && syncStatus?.retryInMs
         ? `Retrying in ${Math.max(1, Math.round(syncStatus.retryInMs / 1000))}s`
         : null,

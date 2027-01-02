@@ -1225,27 +1225,29 @@ export function App() {
       toast.info("Set an administrator password in Company Profile first");
       return;
     }
-    if (
-      (nextPage === "users" || nextPage === "database") &&
-      !session?.isAdministrator
-    ) {
-      toast.error("Only an administrator can open this page");
+    if (nextPage === "users" && !isAdministrator) {
+      toast.error("Only an administrator can open User Rights");
       return;
     }
     if (
       !["settings", "keybindings"].includes(nextPage) &&
       nextPage !== "search" &&
       !(nextPage === "users" ||
-      nextPage === "database" ||
       nextPage === "company"
         ? isAdministrator
-        : session && hasPagePermission(session.permissions, nextPage))
+        : nextPage === "database"
+          ? isAdministrator ||
+            Boolean(
+              session && hasPagePermission(session.permissions, "database"),
+            )
+          : session && hasPagePermission(session.permissions, nextPage))
     ) {
       toast.error("Your account does not have access to that page");
       return;
     }
     if (
-      (nextPage === "users" || nextPage === "database") &&
+      (nextPage === "users" ||
+        (nextPage === "database" && isAdministrator)) &&
       !canOpenAdminTools()
     ) {
       setPendingAdminPage(nextPage);
@@ -1274,7 +1276,22 @@ export function App() {
       toast.error("Only an administrator can open Company Profile");
       return;
     }
-    if ((target === "users" || target === "database") && !canOpenAdminTools()) {
+    if (target === "users" && !session?.isAdministrator) {
+      setPage("home");
+      return;
+    }
+    if (
+      target === "database" &&
+      !session?.isAdministrator &&
+      !(session && hasPagePermission(session.permissions, "database"))
+    ) {
+      setPage("home");
+      return;
+    }
+    if (
+      (target === "users" || (target === "database" && session?.isAdministrator)) &&
+      !canOpenAdminTools()
+    ) {
       setPendingAdminPage(target);
       setPendingHistoryIndex(next);
       setAdminToolsPasswordInput("");
@@ -1324,7 +1341,10 @@ export function App() {
   }
 
   function cancelAdminToolsPrompt() {
-    if ((page === "users" || page === "database") && !canOpenAdminTools())
+    if (
+      (page === "users" || (page === "database" && session?.isAdministrator)) &&
+      !canOpenAdminTools()
+    )
       setPage("home");
     setAdminToolsPromptOpen(false);
     setAdminToolsPasswordInput("");
@@ -1338,17 +1358,24 @@ export function App() {
       () => {
         setAdminToolsUnlockedUntil(null);
         setPage((current) =>
-          current === "users" || current === "database" ? "home" : current,
+          current === "users" ||
+          (current === "database" && session?.isAdministrator)
+            ? "home"
+            : current,
         );
         toast.info("Admin-only page access has locked again");
       },
       Math.max(0, adminToolsUnlockedUntil - Date.now()),
     );
     return () => clearTimeout(timer);
-  }, [adminToolsUnlockedUntil]);
+  }, [adminToolsUnlockedUntil, session?.isAdministrator]);
 
   useEffect(() => {
     if (!session || (page !== "users" && page !== "database")) return;
+    if (page === "database" && !session.isAdministrator) {
+      if (!hasPagePermission(session.permissions, "database")) setPage("home");
+      return;
+    }
     if (!session.isAdministrator) {
       setPage("home");
       return;
@@ -1435,12 +1462,16 @@ export function App() {
   const isAdministrator = session.isAdministrator;
   const adminToolsUnlocked =
     adminToolsUnlockedUntil !== null && adminToolsUnlockedUntil > Date.now();
+  const canAccessDatabase =
+    isAdministrator || hasPagePermission(session.permissions, "database");
   const permittedNav = nav.filter(({ id }) =>
-    id === "users" || id === "database" || id === "company"
+    id === "users" || id === "company"
       ? isAdministrator
-      : id === "settings" ||
-        id === "keybindings" ||
-        hasPagePermission(session.permissions, id),
+      : id === "database"
+        ? canAccessDatabase
+        : id === "settings" ||
+          id === "keybindings" ||
+          hasPagePermission(session.permissions, id),
   ).sort((a, b) => a.label.localeCompare(b.label));
   const searchableRecords: SearchRecord[] = [
     ...accounts.map((row) => ({
@@ -2527,7 +2558,10 @@ export function App() {
                   )}
                 </section>
               )}
-              {targetPage === "database" && isAdministrator && adminToolsUnlocked && (
+              {targetPage === "database" &&
+                (isAdministrator
+                  ? adminToolsUnlocked
+                  : hasPagePermission(session.permissions, "database")) && (
                 <Suspense fallback={<PageLoading />}>
                   <DatabaseToolsPage
                     connection={officeConnection}
@@ -3719,8 +3753,9 @@ export function App() {
               <DialogHeader>
                 <DialogTitle>Administrator access</DialogTitle>
                 <DialogDescription>
-                  Enter your administrator password to open User Rights or
-                  Database Tools. These pages lock again after 10 minutes.
+                  Enter the separate admin-tools password to unlock User
+                  Rights and administrator Database Tools controls. These
+                  controls lock again after 10 minutes.
                 </DialogDescription>
               </DialogHeader>
               <form

@@ -70,16 +70,6 @@ export function DatabaseToolsPage({
     };
   }, [connection.mode]);
 
-  if (!isAdministrator)
-    return (
-      <section className="rounded-md border bg-card p-6">
-        <h1 className="text-xl font-semibold">Administrator access required</h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          Only an administrator can use database tools.
-        </p>
-      </section>
-    );
-
   useEffect(() => {
     void officeBridge.database
       .backupDirectory()
@@ -90,7 +80,7 @@ export function DatabaseToolsPage({
           error instanceof Error ? error.message : "Could not load backup folder",
         );
       });
-    if (connection.mode === "local") {
+    if (connection.mode === "local" && isAdministrator) {
       void officeBridge.server
         .status()
         .then(setServer)
@@ -99,8 +89,11 @@ export function DatabaseToolsPage({
         .getAutostart()
         .then(setAutoStart)
         .catch(() => setAutoStart(false));
-    } else setServer(null);
-  }, [connection.mode]);
+    } else {
+      setServer(null);
+      setAutoStart(false);
+    }
+  }, [connection.mode, isAdministrator]);
 
   async function changeAutoStart(enabled: boolean) {
     setServerWorking(true);
@@ -142,7 +135,7 @@ export function DatabaseToolsPage({
 
   return (
     <section className="flex flex-col gap-4">
-      <PageHeader title="Database Tools" description="Back up, verify, and manage the office database on this computer." />
+      <PageHeader title="Database Tools" description="Back up, verify, and manage the office database." />
       <Card>
         <CardHeader>
           <Mdl2Icon name="sync" className="mb-1 size-5 text-primary" />
@@ -165,11 +158,15 @@ export function DatabaseToolsPage({
                     ? "Reconnecting"
                     : syncStatus?.state === "connecting"
                       ? "Connecting"
-                      : syncStatus?.state === "signed_out"
-                        ? "Signed out"
-                        : syncStatus?.state === "local"
-                          ? "Local office data"
-                          : "Checking…"}
+                      : syncStatus?.state === "offline"
+                        ? "Offline · using retained copy"
+                        : syncStatus?.state === "auth_required"
+                          ? "Sign-in expired · using retained copy"
+                          : syncStatus?.state === "signed_out"
+                            ? "Signed out"
+                            : syncStatus?.state === "local"
+                              ? "Local office data"
+                              : "Checking…"}
             </Badge>
           </div>
           <p>
@@ -179,6 +176,12 @@ export function DatabaseToolsPage({
               : "No changes synchronized yet"}
           </p>
           <p>Revision: {syncStatus?.revision ?? 0}</p>
+          {syncStatus?.usingCachedData && (
+            <p className="text-muted-foreground">
+              You are viewing the client’s retained data copy. Changes are
+              paused until the live connection returns.
+            </p>
+          )}
           {isRemoteConnection ? (
             <p>
               Host connection:{" "}
@@ -224,9 +227,11 @@ export function DatabaseToolsPage({
               <code className="rounded bg-muted px-1">{connection.url}</code>
             </p>
             <p className="text-muted-foreground">
-              Backups and verification run on the host computer. Do not use
-              local database copies for shared work. Change or open the backup
-              folder and export data from the host computer.
+              Backups and verification run on the office host computer and use
+              the signed-in operator’s audit name. Backup files are saved on
+              the host. Changing or opening the host backup folder, exporting
+              data, and restoring the database remain host administrator
+              actions.
             </p>
           </CardContent>
         </Card>
@@ -289,7 +294,7 @@ export function DatabaseToolsPage({
                 <div>
                   <Button
                     variant="outline"
-                    disabled={serverWorking}
+                    disabled={serverWorking || !isAdministrator}
                     onClick={() => {
                       setServerWorking(true);
                       void officeBridge.server
@@ -361,7 +366,7 @@ export function DatabaseToolsPage({
                 An administrator must start or stop shared access.
               </p>
             )}
-            {isWindows && (
+            {isWindows && isAdministrator && (
               <div className="grid gap-2 rounded-md border p-3 text-xs text-muted-foreground">
                 <p>
                   Other computers cannot connect and see{" "}
@@ -444,7 +449,9 @@ export function DatabaseToolsPage({
               </Button>
               <Button
                 variant="outline"
-                disabled={working !== null || isRemoteConnection}
+                disabled={
+                  working !== null || isRemoteConnection || !isAdministrator
+                }
                 onClick={() =>
                   void officeBridge.database
                     .chooseBackupDirectory()
@@ -468,7 +475,9 @@ export function DatabaseToolsPage({
               </Button>
               <Button
                 variant="outline"
-                disabled={working !== null || isRemoteConnection}
+                disabled={
+                  working !== null || isRemoteConnection || !isAdministrator
+                }
                 onClick={() =>
                   void officeBridge.database
                     .openBackups()
@@ -504,7 +513,9 @@ export function DatabaseToolsPage({
             <Button
               className="mt-auto self-start"
               variant="outline"
-              disabled={working !== null || isRemoteConnection}
+              disabled={
+                working !== null || isRemoteConnection || !isAdministrator
+              }
               onClick={() =>
                 void run(
                   "export",
@@ -521,7 +532,7 @@ export function DatabaseToolsPage({
             </Button>
           </CardContent>
         </Card>
-        {connection.mode === "local" && (
+        {connection.mode === "local" && isAdministrator && (
           <Card className="order-2 lg:order-3">
             <CardHeader>
               <Mdl2Icon name="archive" className="mb-1 size-5 text-primary" />
