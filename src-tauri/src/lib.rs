@@ -578,7 +578,7 @@ fn serve_rpc_request(stream: &mut openssl::ssl::SslStream<TcpStream>, db: &Arc<M
   let fp = openssl::sha::sha256(&peer).iter().map(|b| format!("{b:02x}")).collect::<String>();
   let device: Option<(String,String,String)> = db.lock().ok().and_then(|conn| conn.query_row("SELECT device_id,username,name FROM authorized_devices WHERE lower(replace(certificate_fingerprint,':',''))=?1 AND revoked_at=''", [&fp], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().ok().flatten());
   let Some((device_id, device_username, _)) = device else { return rpc_send(stream, 401, serde_json::json!({"error":"This device certificate is revoked or is not registered with the office."})); };
-  let bearer = header.lines().find_map(|line| { let lower=line.to_ascii_lowercase(); lower.strip_prefix("authorization: bearer ").map(|_| line.split_once(' ').map(|(_,v)|v.trim().to_owned()).unwrap_or_default()) });
+  let bearer = bearer_token(&header);
   if event_request{return serve_rpc_events(stream,bearer,db,sessions,events,&device_id,&device_username,&fp)}
   if channel == "auth:login" { let value=args.first().cloned().unwrap_or_default(); let username=value["username"].as_str().unwrap_or(""); let password=value["password"].as_str().unwrap_or(""); if username != device_username { return rpc_send(stream,401,serde_json::json!({"error":"This device is authorized for a different user account"})); }
     let result = (|| -> Result<OfficeSession,String> { let conn=db.lock().map_err(|e|e.to_string())?; let (user,hash,permissions,admin):(String,String,String,i64)=conn.query_row("SELECT username,password_hash,permissions,is_admin FROM users WHERE username=?1",[username],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(|_|"User name or password is incorrect")?; if !verify_password(password,&hash) { return Err("User name or password is incorrect".into()); } conn.execute("INSERT INTO audit_events(event_time,username,action,details) VALUES(strftime('%Y-%m-%dT%H:%M:%fZ','now'),?1,'LOGIN',?1)",[&user]).map_err(|e|e.to_string())?; Ok(OfficeSession{username:user,permissions:normalize_permissions(permissions),is_administrator:admin!=0}) })();
@@ -780,6 +780,16 @@ fn rpc_dispatch(channel:&str,args:&[serde_json::Value],session:&OfficeSession,db
     _=>Err("Unsupported operation".into()) }
 }
 fn rpc_decode_arg<T: serde::de::DeserializeOwned>(args:&[serde_json::Value],index:usize,message:&str)->Result<T,String>{serde_json::from_value(args.get(index).cloned().ok_or_else(||message.to_owned())?).map_err(|e|e.to_string())}
+fn bearer_token(header:&str)->Option<String>{
+  header.lines().find_map(|line|{
+    let (name,value)=line.split_once(':')?;
+    if !name.trim().eq_ignore_ascii_case("authorization"){return None}
+    let (scheme,token)=value.trim().split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("bearer"){return None}
+    let token=token.trim();
+    if token.is_empty(){None}else{Some(token.to_owned())}
+  })
+}
 fn rpc_send(stream:&mut openssl::ssl::SslStream<TcpStream>, status:u16, value:serde_json::Value){let body=value.to_string();let text=format!("HTTP/1.1 {status} OK\r\ncontent-type: application/json; charset=utf-8\r\ncontent-length: {}\r\ncache-control: no-store\r\nconnection: close\r\nx-content-type-options: nosniff\r\n\r\n{body}",body.len());let _=stream.write_all(text.as_bytes());let _=stream.flush();}
 
 fn attach_main_window_download_handler(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
@@ -1971,6 +1981,14 @@ mod accounting_tests {
     assert_eq!(active_admin_unlock_expiry(&auth, "admin", 199), Some(200));
     assert_eq!(active_admin_unlock_expiry(&auth, "admin", 200), None);
     assert_eq!(active_admin_unlock_expiry(&auth, "other", 199), None);
+  }
+  #[test]
+  fn bearer_token_extracts_only_the_token() {
+    assert_eq!(bearer_token("GET /events HTTP/1.1\r\nauthorization: Bearer abc123\r\nhost: x").as_deref(), Some("abc123"));
+    assert_eq!(bearer_token("Authorization:Bearer  def456 ").as_deref(), Some("def456"));
+    assert_eq!(bearer_token("authorization: Basic abc123"), None);
+    assert_eq!(bearer_token("authorization: Bearer "), None);
+    assert_eq!(bearer_token("host: example"), None);
   }
   #[test]
   fn stale_remote_status_response_does_not_clear_new_login_token() {
